@@ -77,10 +77,10 @@ object LucideThin {
     val ChevronDown: ImageVector = Lucide.ChevronDown.withStrokeWidth(STROKE_WIDTH)
     val ChevronUp: ImageVector = Lucide.ChevronUp.withStrokeWidth(STROKE_WIDTH)
     val Download: ImageVector = Lucide.Download.withStrokeWidth(STROKE_WIDTH)
-    val ExternalLink: ImageVector = Lucide.ExternalLink.withStrokeWidth(STROKE_WIDTH)
+    val ExternalLink: ImageVector = Lucide.ExternalLink.withStrokeWidth(STROKE_WIDTH, autoMirror = true)
     val Eye: ImageVector = Lucide.Eye.withStrokeWidth(STROKE_WIDTH)
     val EyeOff: ImageVector = Lucide.EyeOff.withStrokeWidth(STROKE_WIDTH)
-    val FileOutput: ImageVector = Lucide.FileOutput.withStrokeWidth(STROKE_WIDTH)
+    val FileOutput: ImageVector = Lucide.FileOutput.withStrokeWidth(STROKE_WIDTH, autoMirror = true)
     val Folder: ImageVector = Lucide.Folder.withStrokeWidth(STROKE_WIDTH)
     val Hash: ImageVector = Lucide.Hash.withStrokeWidth(STROKE_WIDTH)
     val Keyboard: ImageVector = Lucide.Keyboard.withStrokeWidth(STROKE_WIDTH)
@@ -99,13 +99,17 @@ object LucideThin {
     val X: ImageVector = Lucide.X.withStrokeWidth(STROKE_WIDTH)
 }
 
-private fun ImageVector.withStrokeWidth(width: Float): ImageVector {
+private fun ImageVector.withStrokeWidth(
+    width: Float,
+    autoMirror: Boolean = this.autoMirror,
+): ImageVector {
     val builder = ImageVector.Builder(
         name = name,
         defaultWidth = defaultWidth,
         defaultHeight = defaultHeight,
         viewportWidth = viewportWidth,
         viewportHeight = viewportHeight,
+        autoMirror = autoMirror,
     )
 
     fun addNode(node: VectorNode) {

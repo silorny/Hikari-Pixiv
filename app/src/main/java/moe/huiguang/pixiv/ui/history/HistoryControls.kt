@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -159,6 +160,7 @@ internal fun HistoryControls(
             .widthIn(max = 372.dp)
             .fillMaxWidth()
             .height(124.dp),
+        contentAlignment = AbsoluteAlignment.TopLeft,
     ) {
         val width = constraints.maxWidth.toFloat()
         val height = constraints.maxHeight.toFloat()
@@ -274,6 +276,7 @@ internal fun HistoryControls(
             ) {
                 listOf(filterSurface(), barSurface(), topSurface())
             },
+            contentAlignment = AbsoluteAlignment.TopLeft,
         ) {
             if (filterPresent) {
                 Row(
@@ -352,6 +355,7 @@ internal fun HistoryControls(
             ) {
                 refreshSurface()
             },
+            contentAlignment = AbsoluteAlignment.TopLeft,
         ) {
             if (filterPresent) {
                 val source = remember { MutableInteractionSource() }

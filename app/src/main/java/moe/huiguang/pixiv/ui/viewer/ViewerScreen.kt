@@ -645,14 +645,14 @@ fun ImageViewerContent(
         when {
             pages.isEmpty() -> ""
             activeSinglePage != null -> if (activeDimSize != null && activeDimSize.width > 0 && activeDimSize.height > 0) {
-                "${activeDimSize.width} × ${activeDimSize.height}"
+                "\u2066${activeDimSize.width} × ${activeDimSize.height}\u2069"
             } else {
-                "${activeSinglePage + 1} / ${pages.size}"
+                "\u2066${activeSinglePage + 1} / ${pages.size}\u2069"
             }
-            pages.size > 1 -> "${currentPage + 1} / ${pages.size}"
+            pages.size > 1 -> "\u2066${currentPage + 1} / ${pages.size}\u2069"
             activeDimSize != null && activeDimSize.width > 0 && activeDimSize.height > 0 ->
-                "${activeDimSize.width} × ${activeDimSize.height}"
-            else -> "1 / 1"
+                "\u2066${activeDimSize.width} × ${activeDimSize.height}\u2069"
+            else -> "\u20661 / 1\u2069"
         }
     }
 

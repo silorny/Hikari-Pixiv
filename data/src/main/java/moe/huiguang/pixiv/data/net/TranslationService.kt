@@ -14,6 +14,7 @@ import moe.huiguang.pixiv.data.text.ChineseScriptConverter
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
 import okhttp3.FormBody
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -52,6 +53,7 @@ enum class TranslationTargetLanguage(
     ZH_TW("zh-TW", "zh-TW", "Traditional Chinese"),
     EN("en", "en", "English"),
     JA("ja", "ja", "Japanese"),
+    AR("ar", "ar", "Arabic"),
     ;
 
     companion object {
@@ -69,6 +71,7 @@ enum class TranslationTargetLanguage(
                 normalized.startsWith("zh") -> "zh-CN"
                 normalized.startsWith("ja") -> "ja"
                 normalized.startsWith("en") -> "en"
+                normalized.startsWith("ar") -> "ar"
                 else -> "zh-CN"
             }
         }
@@ -79,6 +82,7 @@ enum class TranslationTargetLanguage(
                 "zh-TW" -> "Traditional Chinese"
                 "ja" -> "Japanese"
                 "en" -> "English"
+                "ar" -> "Arabic"
                 else -> "Simplified Chinese"
             }
         }
@@ -216,6 +220,7 @@ class TranslationService internal constructor(
     private val cacheFile: File? = null,
     private val legacyCacheFile: File? = null,
     val tagEdits: TagNameEdits = TagNameEdits(InMemoryKeyValueStore()),
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     constructor() : this(DEFAULT_GOOGLE_ENDPOINT, false, null, null, null)
     constructor(
@@ -235,6 +240,28 @@ class TranslationService internal constructor(
         val result: TranslationResult,
         val updatedAt: Long,
     )
+
+    private data class HttpResponse(
+        val code: Int,
+        val body: String,
+        val location: String? = null,
+    )
+
+    private enum class GoogleRouteFormat {
+        SINGLE_ARRAY,
+        T_ARRAY,
+    }
+
+    private data class GoogleRoute(
+        val id: String,
+        val encodedPath: String,
+        val clientParam: String,
+        val format: GoogleRouteFormat,
+        val includeDt: Boolean,
+    )
+
+    private val googleRouteCooldownUntil = HashMap<String, Long>()
+    private val googleRouteLock = Any()
 
     private val http: OkHttpClient by lazy {
         customClient ?: OkHttpClient.Builder()
@@ -840,26 +867,100 @@ class TranslationService internal constructor(
         if (batchTexts.size == 1) {
             return mapOf(0 to translateWithGoogle(batchTexts[0], targetCode).copy(fallbackToMachine = true))
         }
-        val joined = buildString {
-            batchTexts.forEachIndexed { k, txt ->
-                if (k > 0) append("\n\n")
-                append("###").append(k).append("###\n")
-                append(txt)
+        val base = googleEndpoint.toHttpUrlOrNull()
+            ?: throw TranslationException("Invalid translation endpoint")
+        ensureAllowedScheme(base.scheme, base.host)
+
+        var batchSucceeded = false
+        var parsed: Map<Int, TranslationResult> = emptyMap()
+        var lastError: TranslationException? = null
+        val joined by lazy(LazyThreadSafetyMode.NONE) {
+            buildString {
+                batchTexts.forEachIndexed { k, txt ->
+                    if (k > 0) append("\n\n")
+                    append("###").append(k).append("###\n")
+                    append(txt)
+                }
             }
         }
-        val parsed = runCatching {
-            val batchResult = translateWithGoogle(joined, targetCode)
-            parseGoogleBatchMarkers(batchResult.translatedText, batchTexts.size)
-        }.getOrDefault(emptyMap())
+        val batchTSourceLang by lazy(LazyThreadSafetyMode.NONE) {
+            batchTexts.map { resolveGoogleSourceLang(it, targetCode) }.distinct().singleOrNull() ?: "auto"
+        }
+
+        for (route in orderedGoogleRoutes(buildGoogleRoutes(base))) {
+            val request = when (route.format) {
+                GoogleRouteFormat.T_ARRAY ->
+                    buildGoogleRequest(base, route, batchTSourceLang, targetCode, batchTexts)
+                GoogleRouteFormat.SINGLE_ARRAY ->
+                    buildGoogleRequest(base, route, resolveGoogleSourceLang(joined, targetCode), targetCode, listOf(joined))
+            }
+            val resp = executeRequestDetailed(request)
+            when {
+                resp.code == 200 -> {
+                    val routeResult = try {
+                        when (route.format) {
+                            GoogleRouteFormat.T_ARRAY -> {
+                                val items = parseGoogleTResponse(resp.body, expectedCount = batchTexts.size)
+                                val map = LinkedHashMap<Int, TranslationResult>(items.size)
+                                items.forEachIndexed { idx, res ->
+                                    if (res.translatedText.isNotBlank()) {
+                                        map[idx] = res.copy(fallbackToMachine = true)
+                                    }
+                                }
+                                map
+                            }
+                            GoogleRouteFormat.SINGLE_ARRAY -> {
+                                val batchResult = parseGoogleGtxResponse(resp.body)
+                                parseGoogleBatchMarkers(batchResult.translatedText, batchTexts.size)
+                                    .mapValues { (_, v) -> TranslationResult(translatedText = v, fallbackToMachine = true) }
+                            }
+                        }
+                    } catch (e: TranslationException) {
+                        if (isLikelyHtmlResponse(resp.body)) {
+                            markGoogleRouteCooldown(route.id)
+                        }
+                        if (lastError == null) lastError = e
+                        continue
+                    }
+                    clearGoogleRouteCooldown(route.id)
+                    parsed = routeResult
+                    batchSucceeded = true
+                    break
+                }
+                isGoogleRouteBlockedStatus(resp.code) -> {
+                    markGoogleRouteCooldown(route.id)
+                    if (lastError == null || !isGoogleRouteBlockedStatus(lastError.code)) {
+                        lastError = buildGoogleHttpError(resp)
+                    }
+                }
+                resp.code == 404 -> {
+                    if (lastError == null) {
+                        lastError = TranslationException("HTTP 404", 404)
+                    }
+                }
+                else -> {
+                    if (lastError == null || !isGoogleRouteBlockedStatus(lastError.code)) {
+                        lastError = TranslationException("HTTP ${resp.code}", resp.code)
+                    }
+                }
+            }
+        }
+
+        if (!batchSucceeded) {
+            throw lastError ?: TranslationException("Translation failed")
+        }
+
         val out = LinkedHashMap<Int, TranslationResult>(batchTexts.size)
         for (k in batchTexts.indices) {
-            val candidate = parsed[k]?.trim()?.takeIf { it.isNotEmpty() }
+            val candidate = parsed[k]?.takeIf { it.translatedText.isNotBlank() }
             if (candidate != null) {
-                out[k] = TranslationResult(translatedText = candidate, fallbackToMachine = true)
+                out[k] = candidate
             } else {
-                runCatching {
-                    translateWithGoogle(batchTexts[k], targetCode).copy(fallbackToMachine = true)
-                }.getOrNull()?.let { out[k] = it }
+                try {
+                    out[k] = translateWithGoogle(batchTexts[k], targetCode).copy(fallbackToMachine = true)
+                } catch (e: TranslationException) {
+                    if (isGoogleRouteBlockedStatus(e.code)) break
+                }
             }
         }
         return out
@@ -1056,29 +1157,142 @@ class TranslationService internal constructor(
         }.getOrDefault(emptyMap())
     }
 
-    private fun translateWithGoogle(text: String, targetCode: String): TranslationResult {
-        val base = googleEndpoint.toHttpUrlOrNull()
-            ?: throw TranslationException("Invalid translation endpoint")
-        ensureAllowedScheme(base.scheme, base.host)
+    private fun buildGoogleRoutes(base: HttpUrl): List<GoogleRoute> {
+        val path = base.encodedPath
+        return if (path.endsWith("/translate_a/single")) {
+            val prefix = path.removeSuffix("/translate_a/single")
+            listOf(
+                GoogleRoute("single:gtx", "$prefix/translate_a/single", "gtx", GoogleRouteFormat.SINGLE_ARRAY, includeDt = true),
+                GoogleRoute("t:dict-chrome-ex", "$prefix/translate_a/t", "dict-chrome-ex", GoogleRouteFormat.T_ARRAY, includeDt = false),
+                GoogleRoute("single:at", "$prefix/translate_a/single", "at", GoogleRouteFormat.SINGLE_ARRAY, includeDt = true),
+                GoogleRoute("t:gtx", "$prefix/translate_a/t", "gtx", GoogleRouteFormat.T_ARRAY, includeDt = false),
+            )
+        } else {
+            listOf(
+                GoogleRoute("single:gtx", path, "gtx", GoogleRouteFormat.SINGLE_ARRAY, includeDt = true),
+                GoogleRoute("single:at", path, "at", GoogleRouteFormat.SINGLE_ARRAY, includeDt = true),
+            )
+        }
+    }
+
+    private fun orderedGoogleRoutes(routes: List<GoogleRoute>): List<GoogleRoute> = synchronized(googleRouteLock) {
+        val now = nowMs()
+        val ready = ArrayList<GoogleRoute>(routes.size)
+        val cooled = ArrayList<Pair<GoogleRoute, Long>>()
+        for (route in routes) {
+            val until = googleRouteCooldownUntil[route.id] ?: 0L
+            if (until <= now) {
+                ready += route
+            } else {
+                cooled += route to until
+            }
+        }
+        if (cooled.size > 1) {
+            cooled.sortBy { it.second }
+        }
+        ready + cooled.map { it.first }
+    }
+
+    private fun markGoogleRouteCooldown(routeId: String) {
+        synchronized(googleRouteLock) {
+            googleRouteCooldownUntil[routeId] = nowMs() + GOOGLE_ROUTE_COOLDOWN_MS
+        }
+    }
+
+    private fun clearGoogleRouteCooldown(routeId: String) {
+        synchronized(googleRouteLock) {
+            googleRouteCooldownUntil.remove(routeId)
+        }
+    }
+
+    private fun isGoogleRouteBlockedStatus(code: Int): Boolean =
+        code in 300..399 || code == 403 || code == 429
+
+    private fun isLikelyHtmlResponse(body: String): Boolean =
+        body.trimStart().startsWith("<")
+
+    private fun buildGoogleHttpError(resp: HttpResponse): TranslationException {
+        val isRateLimited = resp.code == 429 ||
+            resp.location?.contains("/sorry", ignoreCase = true) == true ||
+            resp.body.contains("sorry/index", ignoreCase = true) ||
+            resp.body.contains("automated queries", ignoreCase = true)
+        val message = if (isRateLimited) {
+            "HTTP ${resp.code} (Google Translate rate-limited)"
+        } else {
+            "HTTP ${resp.code}"
+        }
+        return TranslationException(message, resp.code)
+    }
+
+    private fun buildGoogleRequest(
+        base: HttpUrl,
+        route: GoogleRoute,
+        sourceLang: String,
+        targetCode: String,
+        texts: List<String>,
+    ): Request {
         val url = base.newBuilder()
-            .addQueryParameter("client", "gtx")
-            .addQueryParameter("sl", resolveGoogleSourceLang(text, targetCode))
+            .encodedPath(route.encodedPath)
+            .addQueryParameter("client", route.clientParam)
+            .addQueryParameter("sl", sourceLang)
             .addQueryParameter("tl", targetCode)
-            .addQueryParameter("dt", "t")
+            .apply { if (route.includeDt) addQueryParameter("dt", "t") }
             .build()
-        val form = FormBody.Builder()
-            .add("q", text)
-            .build()
-        val request = Request.Builder()
+        val form = FormBody.Builder().apply {
+            for (t in texts) add("q", t)
+        }.build()
+        return Request.Builder()
             .url(url)
             .header("User-Agent", GOOGLE_UA)
             .post(form)
             .build()
-        val (code, body) = executeRequest(request)
-        if (code != 200) {
-            throw TranslationException("HTTP $code", code)
+    }
+
+    private fun translateWithGoogle(text: String, targetCode: String): TranslationResult {
+        val base = googleEndpoint.toHttpUrlOrNull()
+            ?: throw TranslationException("Invalid translation endpoint")
+        ensureAllowedScheme(base.scheme, base.host)
+        val sourceLang = resolveGoogleSourceLang(text, targetCode)
+        var lastError: TranslationException? = null
+        for (route in orderedGoogleRoutes(buildGoogleRoutes(base))) {
+            val request = buildGoogleRequest(base, route, sourceLang, targetCode, listOf(text))
+            val resp = executeRequestDetailed(request)
+            when {
+                resp.code == 200 -> {
+                    val result = try {
+                        when (route.format) {
+                            GoogleRouteFormat.SINGLE_ARRAY -> parseGoogleGtxResponse(resp.body)
+                            GoogleRouteFormat.T_ARRAY -> parseGoogleTResponse(resp.body, expectedCount = 1).first()
+                        }
+                    } catch (e: TranslationException) {
+                        if (isLikelyHtmlResponse(resp.body)) {
+                            markGoogleRouteCooldown(route.id)
+                        }
+                        if (lastError == null) lastError = e
+                        continue
+                    }
+                    clearGoogleRouteCooldown(route.id)
+                    return result
+                }
+                isGoogleRouteBlockedStatus(resp.code) -> {
+                    markGoogleRouteCooldown(route.id)
+                    if (lastError == null || !isGoogleRouteBlockedStatus(lastError.code)) {
+                        lastError = buildGoogleHttpError(resp)
+                    }
+                }
+                resp.code == 404 -> {
+                    if (lastError == null) {
+                        lastError = TranslationException("HTTP 404", 404)
+                    }
+                }
+                else -> {
+                    if (lastError == null || !isGoogleRouteBlockedStatus(lastError.code)) {
+                        lastError = TranslationException("HTTP ${resp.code}", resp.code)
+                    }
+                }
+            }
         }
-        return parseGoogleGtxResponse(body)
+        throw lastError ?: TranslationException("Translation failed")
     }
 
     private fun buildLlmRequest(
@@ -1249,15 +1463,24 @@ class TranslationService internal constructor(
         }
     }
 
-    private fun executeRequest(request: Request, secretToRedact: String = ""): Pair<Int, String> {
+    private fun executeRequestDetailed(request: Request, secretToRedact: String = ""): HttpResponse {
         return try {
             http.newCall(request).execute().use { resp ->
-                resp.code to resp.body.string()
+                HttpResponse(
+                    code = resp.code,
+                    body = resp.body.string(),
+                    location = resp.header("Location"),
+                )
             }
         } catch (e: IOException) {
             val sanitized = redactSecret(sanitizeUserFacingError(e.message, "Network error"), secretToRedact)
             throw TranslationException(sanitized)
         }
+    }
+
+    private fun executeRequest(request: Request, secretToRedact: String = ""): Pair<Int, String> {
+        val res = executeRequestDetailed(request, secretToRedact)
+        return res.code to res.body
     }
 
     private fun ensureAllowedScheme(scheme: String, host: String) {
@@ -1270,7 +1493,9 @@ class TranslationService internal constructor(
 
     companion object {
         const val DEFAULT_GOOGLE_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
-        private const val GOOGLE_UA = "Mozilla/5.0"
+        private const val GOOGLE_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        private const val GOOGLE_ROUTE_COOLDOWN_MS = 10 * 60_000L
         private const val CACHE_CAPACITY = 20_000
         private const val MAX_CACHE_CHARS = 6_000_000L
         private const val CACHE_SCHEMA_VERSION = 2
@@ -1351,6 +1576,11 @@ class TranslationService internal constructor(
             "不適切なコンテンツ",
             "ガイドラインに違反",
             "成人向け",
+            "لا أستطيع ترجمة",
+            "لا يمكنني ترجمة",
+            "محتوى جنسي",
+            "محتوى للبالغين",
+            "سياسة المحتوى",
         )
         private val APOLOGY_PREFIXES = listOf(
             "抱歉",
@@ -1362,6 +1592,10 @@ class TranslationService internal constructor(
             "sorry,",
             "i apologize",
             "申し訳",
+            "عذراً",
+            "عذرا",
+            "أعتذر",
+            "آسف",
         )
         private val REFUSAL_CONTEXT_NOUNS = listOf(
             "翻译",
@@ -1379,11 +1613,16 @@ class TranslationService internal constructor(
             "处理",
             "處理",
             "提供",
+            "ترجمة",
+            "الترجمة",
+            "محتوى",
+            "المحتوى",
+            "الطلب",
         )
 
         /**
          * Returns `true` when [text] appears to be written in a language different from
-         * [targetCode] (`zh-CN`, `zh-TW`, `ja`, `en`), ignoring URLs, `@handles`, and
+         * [targetCode] (`zh-CN`, `zh-TW`, `ja`, `en`, `ar`), ignoring URLs, `@handles`, and
          * optional tokens such as Pixiv comment emoji slugs.
          */
         fun needsTranslation(
@@ -1407,6 +1646,7 @@ class TranslationService internal constructor(
             var kana = 0
             var han = 0
             var hangul = 0
+            var arabic = 0
             var asciiLatin = 0
             var extendedLatin = 0
             var otherLetters = 0
@@ -1436,6 +1676,13 @@ class TranslationService internal constructor(
                     in 0x3130..0x318F, // Hangul Compatibility Jamo
                     -> hangul++
 
+                    in 0x0600..0x06FF, // Arabic
+                    in 0x0750..0x077F, // Arabic Supplement
+                    in 0x08A0..0x08FF, // Arabic Extended-A
+                    in 0xFB50..0xFDFF, // Arabic Presentation Forms-A
+                    in 0xFE70..0xFEFF, // Arabic Presentation Forms-B
+                    -> if (Character.isLetter(cp)) arabic++
+
                     in 'A'.code..'Z'.code,
                     in 'a'.code..'z'.code,
                     -> {
@@ -1452,7 +1699,7 @@ class TranslationService internal constructor(
                     else -> if (Character.isLetter(cp)) otherLetters++
                 }
             }
-            val totalLetters = kana + han + hangul + asciiLatin + extendedLatin + otherLetters
+            val totalLetters = kana + han + hangul + arabic + asciiLatin + extendedLatin + otherLetters
             if (totalLetters == 0) return false
             val latin = asciiLatin + extendedLatin
             val meaningfulAsciiLatin = asciiLatin >= 3 && !allAsciiLatinIsW
@@ -1461,7 +1708,7 @@ class TranslationService internal constructor(
             val isTraditionalTarget = isTraditionalChineseTarget(normalizedTarget)
             return when {
                 normalizedTarget.startsWith("zh") -> when {
-                    kana > 0 || hangul > 0 || otherLetters > 0 -> true
+                    kana > 0 || hangul > 0 || arabic > 0 || otherLetters > 0 -> true
                     han > 0 -> {
                         val needsScript = if (isTraditionalTarget) {
                             ChineseScriptConverter.needsTraditionalConversion(cleaned)
@@ -1473,13 +1720,18 @@ class TranslationService internal constructor(
                     else -> extendedLatin > 0 || meaningfulAsciiLatin
                 }
                 normalizedTarget.startsWith("ja") -> when {
-                    hangul > 0 || otherLetters > 0 -> true
+                    hangul > 0 || arabic > 0 || otherLetters > 0 -> true
                     kana > 0 -> latin >= 24 && latin > (kana + han) * 4
                     han >= 4 -> true
                     else -> extendedLatin > 0 || meaningfulAsciiLatin
                 }
                 normalizedTarget.startsWith("en") ->
-                    kana > 0 || han > 0 || hangul > 0 || otherLetters > 0 || extendedLatin > 0
+                    kana > 0 || han > 0 || hangul > 0 || arabic > 0 || otherLetters > 0 || extendedLatin > 0
+                normalizedTarget.startsWith("ar") -> when {
+                    kana > 0 || han > 0 || hangul > 0 || otherLetters > 0 -> true
+                    arabic > 0 -> latin >= 16 && latin > arabic * 4
+                    else -> extendedLatin > 0 || meaningfulAsciiLatin
+                }
                 else -> true
             }
         }
@@ -1761,6 +2013,52 @@ class TranslationService internal constructor(
                 translatedText = translated,
                 detectedSourceLang = detected,
             )
+        }
+
+        internal fun parseGoogleTResponse(body: String, expectedCount: Int = 1): List<TranslationResult> {
+            val root = runCatching { JSONArray(body) }.getOrNull()
+                ?: throw TranslationException("Invalid translation response")
+            if (root.length() == 0) {
+                throw TranslationException("Empty translation response")
+            }
+            if (expectedCount <= 1) {
+                val first = root.opt(0)
+                val result = when (first) {
+                    is JSONArray -> {
+                        val text = first.optString(0).trim()
+                        val lang = first.optString(1).takeUnless { it == "null" }.orEmpty()
+                        if (text.isEmpty()) throw TranslationException("Empty translation response")
+                        TranslationResult(translatedText = text, detectedSourceLang = lang)
+                    }
+                    is String -> {
+                        val text = first.trim()
+                        if (text.isEmpty()) throw TranslationException("Empty translation response")
+                        TranslationResult(translatedText = text)
+                    }
+                    else -> throw TranslationException("Invalid translation response")
+                }
+                return listOf(result)
+            }
+            if (root.length() != expectedCount) {
+                throw TranslationException("Unexpected translation batch size")
+            }
+            val results = ArrayList<TranslationResult>(expectedCount)
+            for (i in 0 until expectedCount) {
+                val item = root.opt(i)
+                val entry = when (item) {
+                    is JSONArray -> TranslationResult(
+                        translatedText = item.optString(0).trim(),
+                        detectedSourceLang = item.optString(1).takeUnless { it == "null" }.orEmpty(),
+                    )
+                    is String -> TranslationResult(translatedText = item.trim())
+                    else -> throw TranslationException("Invalid translation response")
+                }
+                results += entry
+            }
+            if (results.none { it.translatedText.isNotBlank() }) {
+                throw TranslationException("Empty translation response")
+            }
+            return results
         }
 
         internal fun parseOpenAiChatResponse(body: String): TranslationResult {

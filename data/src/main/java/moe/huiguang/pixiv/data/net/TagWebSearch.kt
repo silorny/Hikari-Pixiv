@@ -92,6 +92,7 @@ internal object TagWebSearch {
         val language = when {
             words.any { it in 'ぁ'..'ヿ' } -> "ja"
             words.any { it in '一'..'鿿' } -> "zh"
+            words.any { it in '\u0600'..'\u06FF' } -> "ar"
             else -> "en"
         }
         return "https://www.wikidata.org/w/api.php".toHttpUrl().newBuilder()

@@ -17,7 +17,7 @@
 | `Session` / `SessionHolder` | `net/Session.kt` | 登录态凭证持有者（OAuth2 Token 与兼容 Cookie）与 Cookie 头规范化工具（`normalizeCookieHeader`） |
 | `PixivisionParser` | `net/PixivisionParser.kt` | Pixivision 列表与特辑详情页面解析及官方封面回退构造 |
 | `AppUpdateService` | `net/AppUpdateService.kt` | 版本更新检查（GitHub Releases API / Atom 回退）、四语更新日志解析（支持 `<details><summary>` 折叠语言切换、标题与 HTML 语言注释标记）、APK 魔数校验与流式下载 |
-| `TranslationService` | `net/TranslationService.kt` | 独立隔离的文本翻译客户端（Google GTX 与自定义 OpenAI 兼容 LLM 流式/批量翻译、内容拦截自动降级机翻、HTTPS 强制与禁重定向、本机长期 V2 LRU 磁盘缓存） |
+| `TranslationService` | `net/TranslationService.kt` | 独立隔离的文本翻译客户端（Google 同主机 `/translate_a/single` 与 `/translate_a/t` 多路由回退、302/429 冷却熔断与原生多 `q` 批量请求，自定义 OpenAI 兼容 LLM 流式/批量翻译、内容拦截自动降级机翻、HTTPS 强制与禁重定向、本机长期 V2 LRU 磁盘缓存） |
 
 ### 1.2 领域模型与文本解析（`model/`、`text/`）
 
@@ -33,7 +33,7 @@
 | 分享格式引擎 | `model/ShareFormat.kt` | `ShareFormatter` 自定义作品与作者分享模板占位符展开 |
 | 简繁与语种识别 | `text/ChineseScriptConverter.kt`、`text/NovelLanguageDetector.kt` | 纯本地对照表与短语映射的中文简繁转换；基于字符脚本比例的小说语种识别（中文 / 日语 / 其他） |
 
-### 1.3 状态存储与交互同步（`store/`、`repo/`）
+### 1.3 状态存储与交互同步（`store/`、`repo/`、`sync/`）
 
 | 类型 | 文件 | 职责与约定 |
 | --- | --- | --- |
@@ -43,6 +43,7 @@
 | `ReadingStore` | `store/ReadingStore.kt` | 保存每部小说的阅读进度（`ReadingMark`）与中心段落书签列表（`ReaderBookmark`） |
 | `HomeFeedCache` | `store/HomeFeedCache.kt` | 按当前账号隔离的首页首屏离线缓存，退出登录时同步清理 |
 | `EngagementRepository` | `repo/EngagementRepository.kt` | 统一协调收藏与关注请求节流、并发去重及 HTTP 429 冷却退避，向界面播报 `EngagementEvent` |
+| `WebDavSyncSummary` | `sync/WebDavSyncSummary.kt` | 与语言无关的 WebDAV 同步摘要编码与解析（支持旧版多语言摘要文本兼容），确保切换应用语言后即时按当前语言重新渲染 |
 
 ### 1.4 媒体下载、离线索引与链接路由（`media/`、`search/`）
 
@@ -82,17 +83,17 @@
 .\gradlew.bat :data:testDebugUnitTest --offline
 ```
 
-当前共包含 **24 个测试类、260 项测试用例**：
+当前共包含 **30 个测试类、325 项测试用例**（以下列出核心测试类）：
 
 | 测试类 | 用例数 | 覆盖范围 |
 | --- | --- | --- |
 | `PixivApiHttpTest` | 40 | Ajax 接口解析、系列列表与回退、5xx 重试、跨站重定向脱敏、Cookie 宿主收窄、主机白名单、并发解析与取消语义 |
 | `StoreTest` | 37 | 设置项（含翻译与沉浸式阅览）与阅读排版持久化、登出清理、历史与书签去重与上限控制 |
-| `TranslationServiceTest` | 24 | Google GTX 与自定义 LLM 批量/流式翻译、拦截降级机翻、提示词锚点缓存前缀、V2 长期磁盘缓存与迁移、重定向拒绝与密钥脱敏 |
+| `TranslationServiceTest` | 32 | Google 同主机多路由回退（`/translate_a/single` + `/translate_a/t`）、302/429 冷却与批处理快速失败、原生多 `q` 解析、阿拉伯语识别与拒答判定、自定义 LLM 批量/流式翻译、拦截降级机翻、提示词锚点缓存前缀、V2 长期磁盘缓存与迁移、重定向拒绝与密钥脱敏 |
 | `CommentsApiHttpTest` | 16 | 作品评论与楼中楼分页、官方表情/贴图目录解析、留言发布与删除请求、429 限流及并发取消语义 |
 | `SearchIntentTest` | 16 | 数字 PID、各类 Pixiv URL 与纯关键词识别 |
 | `NovelBlocksTest` | 14 | 小说章节、`[newpage]`、内嵌插图、注音、空白缩进及全文搜索命中 |
-| `AppUpdateServiceTest` | 12 | 版本比较、GitHub Release JSON / Atom 解析、折叠语言切换与四语日志提取及下载校验 |
+| `AppUpdateServiceTest` | 13 | 版本比较、GitHub Release JSON / Atom 解析、折叠语言切换与五语（含阿拉伯语）日志提取及下载校验 |
 | `LinkedWorksTest` | 12 | 简介 HTML 清洗、关联作品与作者链接提取及去重 |
 | `SearchApiHttpTest` | 12 | 搜索独立分页流、日期/AI/收藏阈值与 `popular-preview` / `users入り` 回退及标签联想 |
 | `RecommendQualityTest` | 11 | 登录态与访客态首页推荐流质量过滤、软重排与同作者聚合上限 |
@@ -102,6 +103,7 @@
 | `FavoriteStoreTest` | 6 | 作品收藏、作者关注、系列追更的持久化与迁移 |
 | `PixivOAuthClientTest` | 6 | OAuth2 PKCE、Client Hash、Token 交换/刷新、重定向禁用与官方域名校验 |
 | `HomeFeedCacheTest` | 5 | 按账号隔离缓存与跨账号清理 |
+| `WebDavSyncSummaryTest` | 5 | WebDAV 同步摘要标准编码、旧版五语文本兼容解析与往返校验 |
 | `ChineseScriptConverterTest` | 4 | 本地简繁字符与常见词组双向转换及需转换判定 |
 | `DownloadFormattingTest` | 4 | 自定义命名模板与按作者/标签/日期分目录规则 |
 | `PixivisionParserTest` | 4 | Pixivision 列表与文章页 HTML 解析（分布在 `data` 与 `data/net`） |

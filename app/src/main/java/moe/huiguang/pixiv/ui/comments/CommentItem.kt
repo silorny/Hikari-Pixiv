@@ -614,13 +614,15 @@ private fun TreeBranchRow(
                 .width(ThreadGutterWidth)
                 .fillMaxHeight()
                 .drawBehind {
+                    val isRtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
                     val strokePx = 1.2.dp.toPx()
-                    val trunkX = 8.dp.toPx()
+                    val trunkX = if (isRtl) size.width - 8.dp.toPx() else 8.dp.toPx()
                     val curve = 7.dp.toPx()
                     val rawY = branchOffsetY?.toPx() ?: ((size.height - bottomPadding.toPx()) / 2f)
                     val branchY = rawY.coerceIn(curve, (size.height - curve).coerceAtLeast(curve))
                     val curveStart = (branchY - curve).coerceAtLeast(0f)
-                    val endX = size.width - 4.dp.toPx()
+                    val endX = if (isRtl) 4.dp.toPx() else size.width - 4.dp.toPx()
+                    val curveEndX = if (isRtl) (trunkX - curve).coerceAtLeast(endX) else (trunkX + curve).coerceAtMost(endX)
                     if (curveStart > 0f) {
                         drawLine(
                             color = lineColor,
@@ -641,7 +643,7 @@ private fun TreeBranchRow(
                     }
                     val path = Path().apply {
                         moveTo(trunkX, curveStart)
-                        quadraticTo(trunkX, branchY, (trunkX + curve).coerceAtMost(endX), branchY)
+                        quadraticTo(trunkX, branchY, curveEndX, branchY)
                         lineTo(endX, branchY)
                     }
                     drawPath(

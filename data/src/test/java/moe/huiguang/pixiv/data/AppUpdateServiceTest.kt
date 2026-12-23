@@ -350,5 +350,31 @@ class AppUpdateServiceTest {
         val parsedAtom = AppUpdateService.parseAtomReleases(atom, "https://github.com/silorny/Hikari-Pixiv").single()
         assertEquals("• 新增功能", parsedAtom.releaseNotesFor("zh-CN"))
         assertEquals("• New features", parsedAtom.releaseNotesFor("en-US"))
+        // Arabic falls back to English when no Arabic changelog section is provided.
+        assertEquals("• New features", parsedAtom.releaseNotesFor("ar-SA"))
+    }
+
+    @Test
+    fun `arabic changelog key and localized section are parsed accurately`() {
+        assertEquals("ar", AppUpdateService.canonicalLanguageKey("ar-SA"))
+        assertEquals("ar", AppUpdateService.canonicalLanguageKey("ar_EG"))
+        val body = """
+            <details>
+            <summary>العربية</summary>
+
+            - دعم اللغة العربية واتجاه RTL
+            - إصلاح ترجمة Google
+
+            </details>
+            <details>
+            <summary>English</summary>
+
+            - Add Arabic support
+
+            </details>
+        """.trimIndent()
+        val parsed = AppUpdateService.parseLocalizedChangelogs(body)
+        assertEquals("• دعم اللغة العربية واتجاه RTL\n• إصلاح ترجمة Google", parsed["ar"])
+        assertEquals("• Add Arabic support", parsed["en"])
     }
 }

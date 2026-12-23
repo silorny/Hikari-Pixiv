@@ -107,7 +107,7 @@ Built natively with Jetpack Compose & [COUI-Kit](https://github.com/ItosEO/COUI-
 | **🔎 Tokenized Search & Deep Links** | Four-category search (Illust, Manga, Novel, Authors) with multi-tag bubble input and include/exclude (`-`) toggling, autocomplete, popularity sorting, bookmark-count (`100+`–`10000+`), AI, and date-range filters; supports text-selection "Open with Hikari" and Pixiv / Pixivision / `pixiv.me` link handling. |
 | **🖼️ Viewer & Download Manager** | Full-screen viewer with vertical continuous scroll and horizontal paging, multi-step double-tap and pinch zoom, plus full-screen avatar/banner previews; download queue supports live speed, pause/resume/retry, custom naming templates, auto-folder rules, concurrency control, and offline playback. |
 | **📖 Immersive Novel Reader** | Supports official series navigation, chapter outline, `[chapter:]` / `[newpage]` / `[[rb:]]` ruby furigana and embedded illustrations, scroll & exact pagination modes, full-text search, Simplified/Traditional Chinese conversion, volume-key page turning, auto-saved progress, and TXT export. |
-| **🌐 Localization & Accounts** | Official Pixiv OAuth2 PKCE authentication via system browser / Chrome Custom Tabs (plus Refresh Token import), cloud bookmark sync, and live in-app switching across Simplified Chinese, Traditional Chinese (HK), English, and Japanese. |
+| **🌐 Localization & Accounts** | Official Pixiv OAuth2 PKCE authentication via system browser / Chrome Custom Tabs (plus Refresh Token import), cloud bookmark sync, and live in-app switching across Simplified Chinese, Traditional Chinese (HK), English, Japanese, and Arabic (العربية). |
 
 ---
 
@@ -115,7 +115,7 @@ Built natively with Jetpack Compose & [COUI-Kit](https://github.com/ItosEO/COUI-
 
 - **Requirements**: Android 14+ (`minSdk = 34`, `targetSdk = 37`)
 - **Application ID**: `moe.huiguang.pixiv`
-- **Current Version**: `0.3.9`
+- **Current Version**: `0.3.9.1`
 
 1. Download the signed `app-release.apk` from [GitHub Releases](https://github.com/silorny/Hikari-Pixiv/releases) and install it on your device.
 2. On first launch, review and accept the User Agreement & Privacy Notice to enable network access and optional background notification polling.

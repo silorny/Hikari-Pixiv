@@ -374,7 +374,7 @@ private fun AccountEntryRow(
 ) {
     val secondary = remember(account.mailAddress, account.account) {
         account.maskedMailAddress().ifBlank {
-            account.account.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
+            account.account.takeIf { it.isNotBlank() }?.let { "\u2066@$it\u2069" }.orEmpty()
         }
     }
 

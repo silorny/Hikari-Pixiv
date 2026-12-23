@@ -637,7 +637,7 @@ private fun AboutAuthorCard(
                 if (!username.equals(AUTHOR_GITHUB_HANDLE, ignoreCase = true)) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "@$AUTHOR_GITHUB_HANDLE",
+                        text = "\u2066@$AUTHOR_GITHUB_HANDLE\u2069",
                         kind = CouiTextKind.ItemSummary,
                         color = colors.summary,
                         maxLines = 1,

@@ -123,10 +123,12 @@ internal fun CommentPicker(
             )
         }
         Divider(startIndent = CouiPageDefaults.rowPadding, endIndent = CouiPageDefaults.rowPadding)
+        val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
         AnimatedContent(
             targetState = tab,
             transitionSpec = {
-                val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                val sign = if (isRtl) -1 else 1
+                val dir = (if (targetState.ordinal >= initialState.ordinal) 1 else -1) * sign
                 (fadeIn() + slideInHorizontally { it / 6 * dir }) togetherWith
                     (fadeOut() + slideOutHorizontally { -it / 6 * dir })
             },

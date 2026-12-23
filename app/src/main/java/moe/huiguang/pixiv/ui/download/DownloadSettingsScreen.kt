@@ -434,7 +434,7 @@ private fun CurrentDownloadCard(
     val isCompleted = status == DownloadTaskStatus.COMPLETED
 
     val progress = task?.progressFraction?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
-    val countText = if (task != null) "${task.completedCount} / ${task.totalCount}" else "0 / 0"
+    val countText = if (task != null) "\u2066${task.completedCount} / ${task.totalCount}\u2069" else "\u20660 / 0\u2069"
     val speedText = when (status) {
         DownloadTaskStatus.DOWNLOADING -> DownloadManager.formatSpeed(task.bytesPerSecond)
         DownloadTaskStatus.COMPLETED -> stringResource(R.string.download_status_done)

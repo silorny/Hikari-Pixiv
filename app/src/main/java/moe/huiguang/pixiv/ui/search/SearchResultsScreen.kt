@@ -1349,7 +1349,12 @@ fun SearchResultsScreen(
                                 style = rememberCouiTextStyle(CouiTextKind.TopBar).copy(color = colors.title),
                             )
                             if (isLandscapeSplit) {
-                                if (!settingsState.leftHanded) {
+                                val switcherAtStart = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) {
+                                    !settingsState.leftHanded
+                                } else {
+                                    settingsState.leftHanded
+                                }
+                                if (!switcherAtStart) {
                                     Spacer(Modifier.weight(1f))
                                 } else {
                                     Spacer(Modifier.width(12.dp))
@@ -1369,7 +1374,7 @@ fun SearchResultsScreen(
                                     backdrop = backdrop,
                                     dark = dark,
                                 )
-                                if (settingsState.leftHanded) {
+                                if (switcherAtStart) {
                                     Spacer(Modifier.weight(1f))
                                 } else {
                                     Spacer(Modifier.width(6.dp))

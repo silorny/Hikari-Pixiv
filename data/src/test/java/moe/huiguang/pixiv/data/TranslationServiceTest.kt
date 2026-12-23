@@ -1046,4 +1046,239 @@ class TranslationServiceTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `google translate falls back to translate_a_t on 302 sorry redirect, never follows Location, and cools down blocked route`() = runBlocking {
+        val singleHits = AtomicInteger()
+        val tHits = AtomicInteger()
+        val sorryHits = AtomicInteger()
+        var fakeNow = 1_000_000L
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/translate_a/single") { ex ->
+                singleHits.incrementAndGet()
+                ex.responseHeaders.add("Location", "http://127.0.0.1:${address.port}/sorry/index")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            createContext("/sorry/index") { ex ->
+                sorryHits.incrementAndGet()
+                val html = "<html>Sorry</html>".toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(200, html.size.toLong())
+                ex.responseBody.use { it.write(html) }
+            }
+            createContext("/translate_a/t") { ex ->
+                tHits.incrementAndGet()
+                val body = """[["你好","ja"]]""".toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val service = TranslationService(
+                googleEndpoint = "http://127.0.0.1:${server.address.port}/translate_a/single",
+                allowLoopbackForTest = true,
+                nowMs = { fakeNow },
+            )
+            val config = TranslationConfig(
+                provider = TranslationProvider.GOOGLE,
+                targetLanguage = TranslationTargetLanguage.ZH_CN,
+            )
+
+            val first = service.translate("こんにちは", config, "zh-CN", useCache = false)
+            assertEquals("你好", first.translatedText)
+            assertEquals("ja", first.detectedSourceLang)
+            assertEquals(0, sorryHits.get())
+            assertEquals(1, singleHits.get())
+            assertEquals(1, tHits.get())
+
+            // Within 10-minute cooldown, single:gtx must be skipped immediately.
+            fakeNow += 60_000L
+            val second = service.translate("こんばんは", config, "zh-CN", useCache = false)
+            assertEquals("你好", second.translatedText)
+            assertEquals(0, sorryHits.get())
+            assertEquals(1, singleHits.get())
+            assertEquals(2, tHits.get())
+
+            // After cooldown expires, single:gtx is probed again.
+            fakeNow += 10 * 60_000L
+            val third = service.translate("おはよう", config, "zh-CN", useCache = false)
+            assertEquals("你好", third.translatedText)
+            assertEquals(0, sorryHits.get())
+            assertEquals(2, singleHits.get())
+            assertEquals(3, tHits.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `google translate falls back to single client=at when single gtx returns 302 and translate_a_t returns 429`() = runBlocking {
+        val seenQueries = mutableListOf<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/translate_a/single") { ex ->
+                val q = ex.requestURI.rawQuery.orEmpty()
+                seenQueries += "single?$q"
+                if (q.contains("client=at")) {
+                    val body = """[[["成功","テスト",null,null,10]],null,"ja"]""".toByteArray(Charsets.UTF_8)
+                    ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                    ex.sendResponseHeaders(200, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
+                } else {
+                    ex.responseHeaders.add("Location", "http://127.0.0.1:${address.port}/sorry/index")
+                    ex.sendResponseHeaders(302, -1)
+                    ex.close()
+                }
+            }
+            createContext("/translate_a/t") { ex ->
+                seenQueries += "t?${ex.requestURI.rawQuery.orEmpty()}"
+                val body = "<html>Too many requests</html>".toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(429, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val service = TranslationService(
+                googleEndpoint = "http://127.0.0.1:${server.address.port}/translate_a/single",
+                allowLoopbackForTest = true,
+            )
+            val config = TranslationConfig(
+                provider = TranslationProvider.GOOGLE,
+                targetLanguage = TranslationTargetLanguage.ZH_CN,
+            )
+            val res = service.translate("テスト", config, "zh-CN", useCache = false)
+            assertEquals("成功", res.translatedText)
+            assertEquals("ja", res.detectedSourceLang)
+            assertTrue(seenQueries.any { it.startsWith("single?") && it.contains("client=gtx") })
+            assertTrue(seenQueries.any { it.startsWith("t?") && it.contains("client=dict-chrome-ex") })
+            assertTrue(seenQueries.any { it.startsWith("single?") && it.contains("client=at") })
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `parseGoogleTResponse handles sl=auto, explicit sl, and multi-q batch payloads`() = runBlocking {
+        val singleAuto = TranslationService.parseGoogleTResponse("""[["你好","ja"]]""", expectedCount = 1)
+        assertEquals(1, singleAuto.size)
+        assertEquals("你好", singleAuto[0].translatedText)
+        assertEquals("ja", singleAuto[0].detectedSourceLang)
+
+        val singleExplicit = TranslationService.parseGoogleTResponse("""["畫得太好看了"]""", expectedCount = 1)
+        assertEquals(1, singleExplicit.size)
+        assertEquals("畫得太好看了", singleExplicit[0].translatedText)
+        assertEquals("", singleExplicit[0].detectedSourceLang)
+
+        val batchAuto = TranslationService.parseGoogleTResponse("""[["你好","ja"],["谢谢","ja"]]""", expectedCount = 2)
+        assertEquals(listOf("你好", "谢谢"), batchAuto.map { it.translatedText })
+        assertEquals(listOf("ja", "ja"), batchAuto.map { it.detectedSourceLang })
+
+        val batchExplicit = TranslationService.parseGoogleTResponse("""["畫得太好看了","這個故事很棒"]""", expectedCount = 2)
+        assertEquals(listOf("畫得太好看了", "這個故事很棒"), batchExplicit.map { it.translatedText })
+
+        var capturedBody = ""
+        val tCalls = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/translate_a/single") { ex ->
+                ex.responseHeaders.add("Location", "http://127.0.0.1:${address.port}/sorry/index")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            createContext("/translate_a/t") { ex ->
+                tCalls.incrementAndGet()
+                capturedBody = ex.requestBody.bufferedReader().readText()
+                val body = """[["你好","ja"],["谢谢","ja"]]""".toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val service = TranslationService(
+                googleEndpoint = "http://127.0.0.1:${server.address.port}/translate_a/single",
+                allowLoopbackForTest = true,
+            )
+            val config = TranslationConfig(
+                provider = TranslationProvider.GOOGLE,
+                targetLanguage = TranslationTargetLanguage.ZH_CN,
+            )
+            val out = service.translateBatch(listOf("こんにちは", "ありがとう"), config, "zh-CN")
+            assertEquals(listOf("你好", "谢谢"), out)
+            assertEquals(1, tCalls.get())
+            assertEquals(2, Regex("(^|&)q=").findAll(capturedBody).count())
+            assertFalse("must not send ### markers to /translate_a/t", capturedBody.contains("%23%23%23"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `google translate batch fails fast without amplifying requests when all routes return 302`() = runBlocking {
+        val totalCalls = AtomicInteger()
+        val sorryHits = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/translate_a/single") { ex ->
+                totalCalls.incrementAndGet()
+                ex.responseHeaders.add("Location", "http://127.0.0.1:${address.port}/sorry/index")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            createContext("/translate_a/t") { ex ->
+                totalCalls.incrementAndGet()
+                ex.responseHeaders.add("Location", "http://127.0.0.1:${address.port}/sorry/index")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            createContext("/sorry/index") { ex ->
+                sorryHits.incrementAndGet()
+                ex.sendResponseHeaders(200, 0)
+                ex.close()
+            }
+            start()
+        }
+        try {
+            val service = TranslationService(
+                googleEndpoint = "http://127.0.0.1:${server.address.port}/translate_a/single",
+                allowLoopbackForTest = true,
+            )
+            val config = TranslationConfig(
+                provider = TranslationProvider.GOOGLE,
+                targetLanguage = TranslationTargetLanguage.ZH_CN,
+            )
+            val ex = runCatching {
+                service.translateBatch(listOf("段落一", "段落二", "段落三", "段落四"), config, "zh-CN")
+            }.exceptionOrNull()
+            assertTrue("expected TranslationException", ex is TranslationException)
+            assertEquals(302, (ex as TranslationException).code)
+            assertEquals(0, sorryHits.get())
+            assertEquals(4, totalCalls.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `arabic target language resolves, detects scripts accurately, and recognizes arabic refusals`() {
+        assertEquals("ar", TranslationTargetLanguage.resolveGoogleCode(TranslationTargetLanguage.FOLLOW_APP, "ar-SA"))
+        assertEquals("ar", TranslationTargetLanguage.resolveGoogleCode(TranslationTargetLanguage.AR, "zh-CN"))
+        assertEquals("Arabic", TranslationTargetLanguage.resolvePromptName(TranslationTargetLanguage.FOLLOW_APP, "ar-EG"))
+
+        assertFalse(TranslationService.needsTranslation("مرحبا بالعالم!", "ar"))
+        assertFalse(TranslationService.needsTranslation("هذا OC رائع", "ar"))
+        assertFalse(TranslationService.needsTranslation("١٢٣٤٥", "ar"))
+        assertTrue(TranslationService.needsTranslation("こんにちは", "ar"))
+        assertTrue(TranslationService.needsTranslation("Amazing lighting!", "ar"))
+        assertTrue(TranslationService.needsTranslation("画得太好看了", "ar"))
+
+        assertTrue(TranslationService.needsTranslation("رسم جميل جداً!", "zh-CN"))
+        assertTrue(TranslationService.needsTranslation("رسم جميل جداً!", "en"))
+        assertTrue(TranslationService.needsTranslation("رسم جميل جداً!", "ja"))
+
+        assertTrue(TranslationService.isLlmRefusal("عذراً، لا أستطيع ترجمة هذا المحتوى.", "مرحبا"))
+        assertTrue(TranslationService.isLlmRefusal("لا يمكنني ترجمة محتوى للبالغين.", "مرحبا"))
+        assertFalse(TranslationService.isLlmRefusal("عذراً، تأخرت اليوم.", "ごめん、遅れた。"))
+    }
 }

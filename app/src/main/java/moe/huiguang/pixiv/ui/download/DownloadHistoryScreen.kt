@@ -775,17 +775,22 @@ internal fun DownloadHistoryContent(
         } else {
             null
         }
+        val switcherAtStart = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) {
+            !leftHanded
+        } else {
+            leftHanded
+        }
         SecondaryTopBar(
             title = stringResource(R.string.download_history_title),
             backdrop = backdrop,
             onBack = onBack,
-            afterTitle = if (leftHanded && landscapeSwitcher != null) {
+            afterTitle = if (switcherAtStart && landscapeSwitcher != null) {
                 { landscapeSwitcher() }
             } else {
                 null
             },
             trailing = {
-                if (!leftHanded && landscapeSwitcher != null) {
+                if (!switcherAtStart && landscapeSwitcher != null) {
                     landscapeSwitcher()
                     Spacer(Modifier.width(8.dp))
                 }

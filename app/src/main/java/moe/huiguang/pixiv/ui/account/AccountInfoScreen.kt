@@ -305,7 +305,7 @@ fun AccountInfoScreen(
                             Divider()
                             CopyableInfoItem(
                                 title = stringResource(R.string.account_info_handle),
-                                value = account.account.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                value = account.account.takeIf { it.isNotBlank() }?.let { "\u2066@$it\u2069" }
                                     ?: stringResource(R.string.account_info_not_synced),
                                 copyValue = account.account,
                                 colors = colors,
@@ -897,9 +897,9 @@ private fun TokenExportDialog(
 }
 
 private fun formatEpochMillis(epochMillis: Long): String =
-    ExpiryFormatter.format(
+    "\u2066" + ExpiryFormatter.format(
         Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()),
-    )
+    ) + "\u2069"
 
 private fun copySensitiveToken(
     context: Context,

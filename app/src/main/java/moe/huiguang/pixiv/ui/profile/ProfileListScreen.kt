@@ -703,17 +703,22 @@ private fun FollowingProfileListScreen(
             null
         }
 
+        val switcherAtStart = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) {
+            !settingsState.leftHanded
+        } else {
+            settingsState.leftHanded
+        }
         SecondaryTopBar(
             title = stringResource(R.string.profile_following),
             backdrop = backdrop,
             onBack = onBack,
-            afterTitle = if (settingsState.leftHanded && landscapeSwitcher != null) {
+            afterTitle = if (switcherAtStart && landscapeSwitcher != null) {
                 { landscapeSwitcher() }
             } else {
                 null
             },
             trailing = {
-                if (!settingsState.leftHanded && landscapeSwitcher != null) {
+                if (!switcherAtStart && landscapeSwitcher != null) {
                     landscapeSwitcher()
                     Spacer(Modifier.width(8.dp))
                 }

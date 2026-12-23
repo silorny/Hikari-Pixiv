@@ -81,6 +81,12 @@ fun LanguageSettingsScreen(
                     selected = state.language == AppLanguage.JAPANESE,
                     onSelect = { applyLanguage(AppLanguage.JAPANESE) },
                 )
+                Divider()
+                RadioSettingItem(
+                    title = stringResource(R.string.settings_language_ar),
+                    selected = state.language == AppLanguage.ARABIC,
+                    onSelect = { applyLanguage(AppLanguage.ARABIC) },
+                )
             }
         }
     }

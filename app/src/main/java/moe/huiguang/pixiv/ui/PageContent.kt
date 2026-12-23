@@ -329,6 +329,7 @@ fun PageContent(
                 api = container.api,
                 engagement = container.engagement,
                 settings = container.settings,
+                translation = container.translation,
                 onBack = onBack,
                 onOpenWork = { kind, id ->
                     onOpen(workOpenRoute(kind, id, container.settings.current.immersiveViewingMask))

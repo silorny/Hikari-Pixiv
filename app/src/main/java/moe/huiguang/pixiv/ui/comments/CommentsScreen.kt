@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -228,13 +230,14 @@ internal fun CommentsView(
         ) { padding ->
             Box(Modifier.fillMaxSize().couiBackdrop(bodyBackdrop).background(colors.background)) {
                 CenteredReadableBox {
+                    val ld = androidx.compose.ui.platform.LocalLayoutDirection.current
                     LazyColumn(
                         state = list,
                         modifier = Modifier.fillMaxSize().consumeWindowInsets(padding),
                     contentPadding = PaddingValues(
-                        start = padding.calculateLeftPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+                        start = padding.calculateStartPadding(ld),
                         top = padding.calculateTopPadding() + 10.dp,
-                        end = padding.calculateRightPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+                        end = padding.calculateEndPadding(ld),
                         bottom = padding.calculateBottomPadding() + 12.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),

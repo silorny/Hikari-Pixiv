@@ -1,0 +1,18 @@
+<resources>
+    <string name="preview_title">التعليقات</string>
+    <string name="preview_latest">أحدث تعليق</string>
+    <string name="preview_latest_count">أحدث تعليق (%1$d)</string>
+    <string name="preview_empty">لا توجد تعليقات بعد. كن أول من يعلّق!</string>
+    <string name="preview_unavailable">معاينة التعليقات غير متاحة</string>
+    <string name="preview_comments_disabled">التعليقات متوقفة</string>
+    <string name="preview_write">اكتب أول تعليق…</string>
+    <string name="preview_view">عرض كل التعليقات</string>
+    <plurals name="preview_view_count">
+        <item quantity="zero">عرض التعليقات</item>
+        <item quantity="one">عرض تعليق واحد (%1$d)</item>
+        <item quantity="two">عرض تعليقين (%1$d)</item>
+        <item quantity="few">عرض %1$d تعليقات</item>
+        <item quantity="many">عرض %1$d تعليقاً</item>
+        <item quantity="other">عرض كل التعليقات (%1$d)</item>
+    </plurals>
+</resources>

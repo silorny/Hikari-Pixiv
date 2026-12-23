@@ -93,6 +93,7 @@ import moe.huiguang.pixiv.data.sync.SyncMode
 import moe.huiguang.pixiv.data.sync.WebDavBackupEntry
 import moe.huiguang.pixiv.data.sync.WebDavConfig
 import moe.huiguang.pixiv.data.sync.WebDavSyncEngine
+import moe.huiguang.pixiv.data.sync.WebDavSyncSummary
 import moe.huiguang.pixiv.design.AdaptiveTokens
 import moe.huiguang.pixiv.design.WindowWidthTier
 import moe.huiguang.pixiv.design.components.NextChevron
@@ -225,15 +226,16 @@ fun WebDavSyncScreen(
         scope.launch {
             try {
                 val result = syncEngine.sync(cfg, mode)
-                val summary = resources.getString(
-                    R.string.webdav_sync_success_fmt,
-                    result.syncedModules.size,
-                    result.encryptedModules.size,
+                val summaryRecord = WebDavSyncSummary.Synced(
+                    moduleCount = result.syncedModules.size,
+                    encryptedCount = result.encryptedModules.size,
                 )
+                val encodedSummary = summaryRecord.encode()
+                val displaySummary = resources.formatWebDavSyncSummary(encodedSummary, compact = false)
                 autofillManager?.commit()
-                settings.recordWebDavSyncResult(summary, result.syncedAtMillis)
-                statusMessage = summary
-                Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
+                settings.recordWebDavSyncResult(encodedSummary, result.syncedAtMillis)
+                statusMessage = displaySummary
+                Toast.makeText(context, displaySummary, Toast.LENGTH_SHORT).show()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -247,7 +249,7 @@ fun WebDavSyncScreen(
 
     val lastSyncFormatted = remember(state.webdavLastSyncAt, locale) {
         if (state.webdavLastSyncAt <= 0L) ""
-        else SimpleDateFormat("yyyy-MM-dd HH:mm", locale).format(Date(state.webdavLastSyncAt))
+        else "\u2066" + SimpleDateFormat("yyyy-MM-dd HH:mm", locale).format(Date(state.webdavLastSyncAt)) + "\u2069"
     }
 
     Box(
@@ -532,12 +534,19 @@ fun WebDavSyncScreen(
                             )
                         }
                         if (lastSyncFormatted.isNotEmpty()) {
+                            val lastSyncSummaryText = remember(resources, locale, state.webdavLastSyncSummary) {
+                                resources.formatWebDavSyncSummary(state.webdavLastSyncSummary, compact = false)
+                            }
                             Text(
-                                text = stringResource(
-                                    R.string.webdav_last_sync_fmt,
-                                    lastSyncFormatted,
-                                    state.webdavLastSyncSummary,
-                                ),
+                                text = if (lastSyncSummaryText.isNotEmpty()) {
+                                    stringResource(
+                                        R.string.webdav_last_sync_fmt,
+                                        lastSyncFormatted,
+                                        lastSyncSummaryText,
+                                    )
+                                } else {
+                                    lastSyncFormatted
+                                },
                                 kind = CouiTextKind.GroupFooter,
                                 color = colors.summary,
                                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -653,7 +662,7 @@ fun WebDavSyncScreen(
 
         val backupItems = backups.map { entry ->
             val dateLabel = if (entry.createdAtMillis > 0L) {
-                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", locale).format(Date(entry.createdAtMillis))
+                "\u2066" + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", locale).format(Date(entry.createdAtMillis)) + "\u2069"
             } else {
                 entry.fileName
             }
@@ -718,8 +727,10 @@ fun WebDavSyncScreen(
                     scope.launch {
                         try {
                             val result = syncEngine.restoreBackup(currentConfig(), file)
-                            val msg = resources.getString(R.string.webdav_restore_success, result.syncedModules.size)
-                            settings.recordWebDavSyncResult(msg, result.syncedAtMillis)
+                            val summaryRecord = WebDavSyncSummary.Restored(result.syncedModules.size)
+                            val encodedSummary = summaryRecord.encode()
+                            val msg = resources.formatWebDavSyncSummary(encodedSummary, compact = false)
+                            settings.recordWebDavSyncResult(encodedSummary, result.syncedAtMillis)
                             statusMessage = msg
                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         } catch (e: CancellationException) {

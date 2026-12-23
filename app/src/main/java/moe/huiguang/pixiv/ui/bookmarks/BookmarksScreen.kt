@@ -614,17 +614,22 @@ fun BookmarksScreen(
         } else {
             null
         }
+        val switcherAtStart = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) {
+            !state.leftHanded
+        } else {
+            state.leftHanded
+        }
         SecondaryTopBar(
             title = stringResource(R.string.bookmarks_title),
             backdrop = backdrop,
             onBack = onBack,
-            afterTitle = if (state.leftHanded && landscapeSwitcher != null) {
+            afterTitle = if (switcherAtStart && landscapeSwitcher != null) {
                 { landscapeSwitcher() }
             } else {
                 null
             },
             trailing = {
-                if (!state.leftHanded && landscapeSwitcher != null) {
+                if (!switcherAtStart && landscapeSwitcher != null) {
                     landscapeSwitcher()
                     Spacer(Modifier.width(8.dp))
                 }

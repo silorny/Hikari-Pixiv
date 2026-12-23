@@ -1,0 +1,15 @@
+<resources>
+    <string name="comments_emoji">رموز تعبيرية</string>
+    <string name="comments_keyboard">لوحة المفاتيح</string>
+    <string name="comments_picker_title">التعبيرات</string>
+    <string name="comments_tab_emoji">رموز</string>
+    <string name="comments_tab_stamps">ملصقات</string>
+    <string name="comments_emojis_failed">تعذّر تحميل الرموز التعبيرية</string>
+    <string name="comments_emojis_empty">لا توجد رموز تعبيرية متاحة</string>
+    <string name="comments_clear_stamp">إزالة الملصق</string>
+    <string name="comments_stamp_number">ملصق %1$d</string>
+    <string name="comments_stamps_failed">تعذّر تحميل الملصقات</string>
+    <string name="comments_stamps_empty">لا توجد ملصقات متاحة</string>
+    <string name="comments_text_blocks_stamp">امسح النص قبل إضافة ملصق</string>
+    <string name="comments_stamp_blocks_text">أزل الملصق لإدخال نص أو رموز</string>
+</resources>

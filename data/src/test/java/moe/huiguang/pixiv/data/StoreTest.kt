@@ -878,6 +878,13 @@ class StoreTest {
             SettingsStore.systemDefaultLanguage(Locale.forLanguageTag("ja-JP")),
         )
         assertEquals(
+            AppLanguage.ARABIC,
+            SettingsStore.systemDefaultLanguage(Locale.forLanguageTag("ar-SA")),
+        )
+        val arKv = InMemoryKeyValueStore()
+        SettingsStore(arKv).setLanguage(AppLanguage.ARABIC)
+        assertEquals(AppLanguage.ARABIC, SettingsStore(arKv).current.language)
+        assertEquals(
             moe.huiguang.pixiv.data.media.DownloadFolderRule.BY_ARTIST_WORK,
             SettingsStore(InMemoryKeyValueStore()).current.downloadFolderRule,
         )

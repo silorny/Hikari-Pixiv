@@ -365,8 +365,9 @@ fun UpdateBottomSheet(
                                     accent = colors.accent,
                                 )
                                 if (availableRelease != null) {
+                                    val arrow = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) "←" else "→"
                                     BasicText(
-                                        text = "→",
+                                        text = arrow,
                                         style = TextStyle(
                                             color = colors.summary,
                                             fontSize = 13.sp,

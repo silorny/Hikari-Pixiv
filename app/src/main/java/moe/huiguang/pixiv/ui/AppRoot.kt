@@ -325,6 +325,7 @@ fun AppRoot(container: AppContainer) {
                         cache = container.homeFeedCache,
                         tabState = homeTabState,
                         engagement = container.engagement,
+                        translation = container.translation,
                         staticBackdrop = staticBackdrop,
                         refreshBackdrop = staticBackdrop,
                         scrollToTopTick = scrollToTopTicks[0],
@@ -404,6 +405,8 @@ fun AppRoot(container: AppContainer) {
         }
 
         val isLandscapeSplit = rememberIsLandscapeSplit()
+        val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+        val navAtStart = if (isRtl) !settingsState.leftHanded else settingsState.leftHanded
         val effectDark = isDarkBackdrop(colors.background)
         val scrollTopVisible = when (page) {
             0 -> homeScrollTopActive && !homeAutoScrollingToTop
@@ -443,8 +446,8 @@ fun AppRoot(container: AppContainer) {
                     items = items,
                     selectedIndex = page,
                     hapticFeedbackEnabled = settingsState.touchHaptics,
-                    leftAction = if (settingsState.leftHanded) scrollTopAction else null,
-                    rightAction = if (!settingsState.leftHanded) scrollTopAction else null,
+                    leftAction = if (navAtStart) scrollTopAction else null,
+                    rightAction = if (!navAtStart) scrollTopAction else null,
                     onSelection = { index ->
                         if (away) return@NavigationBar
                         if (page != index) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -477,7 +480,13 @@ fun AppRoot(container: AppContainer) {
                         )
                         if (scrollTopAction?.visible == true) {
                             Box(
-                                Modifier.align(if (settingsState.leftHanded) Alignment.CenterStart else Alignment.CenterEnd)
+                                Modifier.align(
+                                    if (settingsState.leftHanded) {
+                                        androidx.compose.ui.AbsoluteAlignment.CenterLeft
+                                    } else {
+                                        androidx.compose.ui.AbsoluteAlignment.CenterRight
+                                    },
+                                )
                                     .width(56.dp).height(56.dp)
                                     .motionBar(top = false, role = BarRole.Capsule),
                             )
@@ -494,7 +503,7 @@ fun AppRoot(container: AppContainer) {
                     .padding(horizontal = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                if (!settingsState.leftHanded) {
+                if (!navAtStart) {
                     Spacer(Modifier.weight(1f))
                 }
                 Box(
@@ -504,7 +513,7 @@ fun AppRoot(container: AppContainer) {
                 ) {
                     navBarNode()
                 }
-                if (settingsState.leftHanded) {
+                if (navAtStart) {
                     Spacer(Modifier.weight(1f))
                 }
             }

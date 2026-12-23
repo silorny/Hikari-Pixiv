@@ -338,6 +338,7 @@
     <string name="settings_language_system">跟随系统</string>
     <string name="settings_language_en">English</string>
     <string name="settings_language_ja">日本語</string>
+    <string name="settings_language_ar">العربية</string>
     <string name="settings_translation_title">翻译服务</string>
     <string name="translation_privacy_footer">仅在您主动点击「翻译」或开启「自动翻译」时，才会将对应文本发送至所选第三方服务（不携带 Pixiv 登录凭证）；当自定义大模型拦截或拒答时，会自动将该段降级至 Google 翻译保底。请遵守所选服务条款；因翻译敏感、成人（R-18/R-18G）或其他不当内容导致的费用、限制或第三方账号封禁等后果均由用户自行承担。</string>
     <string name="translation_provider_off">关闭</string>
@@ -702,7 +703,7 @@
     <string name="dev_mock_tag_sky">青空</string>
     <string name="dev_mock_tag_fantasy">幻想</string>
     <string name="dev_mock_tag_light">光影练习</string>
-    <string name="update_current_release_notes">绘光 v0.3.9 更新说明\n✨ 新增功能\n• 搜索输入纯数字时实时预览匹配的插画、作者与小说，直达目标更便捷。\n• 沉浸式查看支持按作品类型（插画、漫画、小说）通过多选菜单分别开启。\n• 新增触控反馈开关，为点按、切换、选择、缩放与长按提供区分清晰的振动反馈。\n• 下载管理支持本地文件完整性校验与篡改提醒，未验证文件独立分区展示，并支持在重装后通过目录授权同步恢复。\n• 浏览历史悬浮筛选栏旁新增刷新按钮（随惯用左手模式自动换位），点击后重置筛选并刷新列表。\n\n🔧 体验优化\n• 切换浅色与深色主题时引入日光波纹过渡动画，连续切换时可流畅叠加。\n• 优化全应用按钮、卡片、列表、统计栏与评论区等的按压柔光与边缘羽化反馈，区分松开触发与滑动取消。\n• 优化深色模式下标签页头部与个人页头图的渐变衔接，以及浏览历史筛选栏的动画流畅度。\n\n🐛 问题修复\n• 修复多账号切换时浏览历史未按 Pixiv 账号独立隔离的问题。\n• 修复个人页账号头图频繁重新加载等待的问题，现已支持本地缓存并即时显示。\n• 修复已关闭评论的插画、漫画与小说作品在评论区提示不明确的问题。\n• 修复评论总数未计入楼中楼回复与作者回复的问题。\n• 修复作品详情页作者作品栏部分画师作品显示不全，以及特定标题导致下方布局跳动的问题。\n• 修复 R-18 / R-18G 作品及相关下载通知显示缩略图，以及新作品通知未遵守已屏蔽标签的问题。\n\n🛡️ 安全与隐私\n• 凭证输入与登录相关弹窗增强防截屏保护。\n• WebDAV 同步未设置加密口令时禁止上传，避免备份内容以未加密方式传输。\n• 一键清理缓存现已保留长期译文缓存（可在存储管理中单独清理），避免重复消耗翻译额度。\n• 本地按账号隔离的浏览历史与头图缓存采用哈希脱敏键名存储，并加强下载文件的尺寸与格式安全校验。</string>
+    <string name="update_current_release_notes">绘光 v0.3.9.1 更新说明\n🐛 问题修复\n• 修复 Google 翻译失败或报错的问题，提升翻译可用性与稳定性。\n• 修复切换应用语言后，设置页与 WebDAV 同步页的「上次同步摘要」仍显示旧语言的问题。\n\n✨ 新增功能\n• 新增阿拉伯语（العربية）应用界面与翻译目标语言支持，完整适配从右到左（RTL）排版，并在阿拉伯语模式下支持 Pixivision 特辑标题与导语翻译。</string>
     <string name="process_text_open_with_huiguang">用绘光打开</string>
     <string name="external_link_resolving">正在解析链接…</string>
     <string name="external_link_unsupported">未识别到支持的 Pixiv 链接或 ID</string>

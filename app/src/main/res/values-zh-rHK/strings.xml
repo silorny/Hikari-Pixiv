@@ -338,6 +338,7 @@
     <string name="settings_language_system">跟隨系統</string>
     <string name="settings_language_en">English</string>
     <string name="settings_language_ja">日本語</string>
+    <string name="settings_language_ar">العربية</string>
     <string name="settings_translation_title">翻譯服務</string>
     <string name="translation_privacy_footer">僅在您主動點擊「翻譯」或開啟「自動翻譯」時，才會將對應文字發送至所選第三方服務（不攜帶 Pixiv 登入憑證）；當自訂大模型攔截或拒答時，會自動將該段降級至 Google 翻譯保底。請遵守所選服務條款；因翻譯敏感、成人（R-18/R-18G）或其他不當內容導致的費用、限制或第三方帳號封鎖等後果均由使用者自行承擔。</string>
     <string name="translation_provider_off">關閉</string>
@@ -702,7 +703,7 @@
     <string name="dev_mock_tag_sky">青空</string>
     <string name="dev_mock_tag_fantasy">幻想</string>
     <string name="dev_mock_tag_light">光影練習</string>
-    <string name="update_current_release_notes">繪光 v0.3.9 更新說明\n✨ 新增功能\n• 搜尋輸入純數字時即時預覽相符的插畫、作者與小說，直達目標更方便。\n• 沉浸式檢視支援按作品類型（插畫、漫畫、小說）透過多選選單分別開啟。\n• 新增觸控回饋開關，為點按、切換、選擇、縮放與長按提供清晰區分的震動回饋。\n• 下載管理支援本機檔案完整性校驗與竄改提醒，未驗證檔案獨立分區顯示，並支援重裝後透過資料夾授權同步還原。\n• 瀏覽記錄懸浮篩選列旁新增重新整理按鈕（隨慣用左手模式自動換位），點擊後重設篩選並重新整理清單。\n\n🔧 體驗優化\n• 切換淺色與深色主題時加入日光波紋過渡動畫，連續切換時可流暢疊加。\n• 優化全應用按鈕、卡片、清單、統計列與留言區等的按壓柔光與邊緣羽化回饋，區分放開觸發與滑動取消。\n• 優化深色模式下標籤頁頂部與個人頁頭圖的漸層銜接，以及瀏覽記錄篩選列的動畫流暢度。\n\n🐛 問題修復\n• 修復多帳號切換時瀏覽記錄未按 Pixiv 帳號獨立隔離的問題。\n• 修復個人頁帳號頭圖頻繁重新載入等待的問題，現已支援本機快取並即時顯示。\n• 修復已關閉留言的插畫、漫畫與小說作品在留言區提示不明確的問題。\n• 修復留言總數未計入巢狀回覆與作者回覆的問題。\n• 修復作品詳情頁作者作品列部分畫師作品顯示不全，以及特定標題導致下方版面跳動的問題。\n• 修復 R-18 / R-18G 作品及相關下載通知顯示縮圖，以及新作品通知未遵守已封鎖標籤的問題。\n\n🛡️ 安全與私隱\n• 憑證輸入與登入相關彈窗加強防截圖保護。\n• WebDAV 同步未設定加密口令時禁止上傳，避免備份內容以未加密方式傳送。\n• 一鍵清理快取現已保留長期譯文快取（可於儲存空間管理中單獨清理），避免重複消耗翻譯額度。\n• 本機按帳號隔離的瀏覽記錄與頭圖快取採用雜湊去識別化鍵名儲存，並加強下載檔案的尺寸與格式安全校驗。</string>
+    <string name="update_current_release_notes">繪光 v0.3.9.1 更新說明\n🐛 問題修復\n• 修復 Google 翻譯失敗或報錯的問題，提升翻譯可用性與穩定性。\n• 修復切換應用語言後，設定頁與 WebDAV 同步頁的「上次同步摘要」仍顯示舊語言的問題。\n\n✨ 新增功能\n• 新增阿拉伯語（العربية）應用介面與翻譯目標語言支援，完整適配由右至左（RTL）排版，並於阿拉伯語模式下支援 Pixivision 特輯標題與導語翻譯。</string>
     <string name="process_text_open_with_huiguang">用繪光開啟</string>
     <string name="external_link_resolving">正在解析連結…</string>
     <string name="external_link_unsupported">未識別到支援的 Pixiv 連結或 ID</string>

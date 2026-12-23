@@ -138,6 +138,8 @@ import moe.huiguang.pixiv.data.model.PixivisionSummary
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchItem
 import moe.huiguang.pixiv.data.net.PixivApi
+import moe.huiguang.pixiv.data.net.TranslationConfig
+import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementRepository
 import moe.huiguang.pixiv.data.store.HomeFeedCache
 import moe.huiguang.pixiv.data.store.ImageQuality
@@ -170,6 +172,7 @@ import moe.huiguang.pixiv.design.components.resolveCardLiked
 import moe.huiguang.pixiv.design.components.resolveWaterfallThumbUrl
 import moe.huiguang.pixiv.design.components.toFavoriteEntry
 import moe.huiguang.pixiv.design.components.waterfallMaxDecodeSizePx
+import moe.huiguang.pixiv.ui.common.rememberTranslatedPixivisionCardTitle
 import moe.huiguang.pixiv.ui.common.smoothScrollStaggeredGridToTop
 
 internal const val HOME_SECTION_RECOMMEND = 0
@@ -530,6 +533,7 @@ fun HomeScreen(
     cache: HomeFeedCache,
     tabState: HomeTabState = rememberHomeTabState(),
     engagement: EngagementRepository? = null,
+    translation: TranslationService? = null,
     staticBackdrop: CouiBackdrop,
     refreshBackdrop: CouiBackdrop = staticBackdrop,
     scrollToTopTick: Int = 0,
@@ -1026,6 +1030,8 @@ fun HomeScreen(
                                         items(current.feed.pixivision, key = { it.id }) { feature ->
                                             PixivisionCard(
                                                 item = feature,
+                                                translation = translation,
+                                                translationConfig = settingsState.translationConfig,
                                                 onClick = { onOpenPixivision(feature.id) },
                                             )
                                         }
@@ -1328,6 +1334,7 @@ private fun HomeOverlayHeader(
             categoryItems = categoryItems,
             onCategorySelected = onCategorySelected,
         )
+        val switcherAtStart = if (isRtl) !leftHanded else leftHanded
         Box(
             Modifier
                 .fillMaxWidth()
@@ -1337,7 +1344,7 @@ private fun HomeOverlayHeader(
                         val placeable = measurable.measure(
                             constraints.copy(minWidth = 0, maxWidth = collapsedAvailableW),
                         )
-                        val collapsedOffsetX = if (leftHanded) {
+                        val collapsedOffsetX = if (switcherAtStart) {
                             collapsedStartPx
                         } else {
                             collapsedStartPx + collapsedAvailableW - placeable.width
@@ -1362,7 +1369,7 @@ private fun HomeOverlayHeader(
                     val p = collapseProgressState.value.coerceIn(0f, 1f)
                     if (isLandscapeSplit) {
                         val sign = if (isRtl) -1f else 1f
-                        val shiftPx = if (leftHanded) {
+                        val shiftPx = if (switcherAtStart) {
                             defaultSidePadPx - collapsedStartPx
                         } else {
                             collapsedEndPx - defaultSidePadPx
@@ -1432,7 +1439,7 @@ private fun HomeTopBarSurface(
                     scaleY = s
                     translationX = sign * titleExitShiftPx * p
                     alpha = (1f - p * 1.35f).coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    transformOrigin = TransformOrigin(if (isRtl) 1f else 0f, 0.5f)
                 }.motionBar(top = true, role = BarRole.Surface) { alphaState.value * 1.35f < 1f },
             )
             Spacer(Modifier.weight(1f))
@@ -1597,9 +1604,16 @@ private val PixivisionBadgeShape = androidx.compose.foundation.shape.RoundedCorn
 private fun PixivisionCard(
     item: PixivisionSummary,
     onClick: () -> Unit,
+    translation: TranslationService? = null,
+    translationConfig: TranslationConfig? = null,
 ) {
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
+    val displayTitle = rememberTranslatedPixivisionCardTitle(
+        title = item.title,
+        service = translation,
+        config = translationConfig,
+    ).ifBlank { item.title }
     val interaction = remember { MutableInteractionSource() }
     val cardIndication = rememberCardPressIndication(PixivisionCardShape, dark)
     val anchor = rememberArtworkAnchor(item.id to item.coverUrl, 18.dp, item.coverUrl.isNotBlank())
@@ -1628,7 +1642,7 @@ private fun PixivisionCard(
             RetryableImage(
                 url = item.coverUrl,
                 onReadyChanged = anchor?.let { a -> { a.ready = it } },
-                contentDescription = item.title,
+                contentDescription = displayTitle,
                 contentScale = ContentScale.Crop,
                 placeholderColor = colors.background.copy(alpha = 0.5f),
                 modifier = Modifier.fillMaxSize().artworkSource(anchor),
@@ -1663,7 +1677,7 @@ private fun PixivisionCard(
             contentAlignment = Alignment.CenterStart,
         ) {
             BasicText(
-                text = item.title,
+                text = displayTitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(
@@ -1671,6 +1685,7 @@ private fun PixivisionCard(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     lineHeight = 18.sp,
+                    textAlign = TextAlign.Start,
                 ),
             )
         }

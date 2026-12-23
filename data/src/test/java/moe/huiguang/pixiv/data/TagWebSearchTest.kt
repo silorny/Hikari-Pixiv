@@ -68,4 +68,11 @@ class TagWebSearchTest {
             assertTrue(runCatching { TagWebSearch.parse(invalid, "Starry_Sky") }.isFailure)
         }
     }
+
+    @Test
+    fun `public lookup detects arabic tags and passes target language to wikidata`() {
+        val url = TagWebSearch.entityUrl("السماء الزرقاء", "ar")
+        assertEquals("ar", url.queryParameter("language"))
+        assertEquals("ar", url.queryParameter("uselang"))
+    }
 }

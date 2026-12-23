@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.MutableWindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -387,7 +388,7 @@ internal fun CommentComposer(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     Text(
-                        text = "$length / $COMMENT_TEXT_LIMIT",
+                        text = "\u2066$length / $COMMENT_TEXT_LIMIT\u2069",
                         color = if (length > COMMENT_TEXT_LIMIT) colors.accent else colors.summary,
                         kind = CouiTextKind.GroupFooter,
                     )
@@ -867,7 +868,8 @@ private fun InputCapsuleContent(
                                                 contentDescription = match.slug,
                                                 contentScale = ContentScale.Fit,
                                                 modifier = Modifier
-                                                    .offset {
+                                                    .align(androidx.compose.ui.AbsoluteAlignment.TopLeft)
+                                                    .absoluteOffset {
                                                         IntOffset(
                                                             (cx - emojiSizePx / 2f).roundToInt(),
                                                             (cy - emojiSizePx / 2f).roundToInt(),

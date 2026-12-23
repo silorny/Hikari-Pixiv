@@ -408,6 +408,7 @@ class AppUpdateService private constructor(
             return when {
                 normalized.startsWith("en") -> "en"
                 normalized.startsWith("ja") -> "ja"
+                normalized.startsWith("ar") -> "ar"
                 normalized == "zh-hant" ||
                     normalized.startsWith("zh-hant-") ||
                     normalized.startsWith("zh-hk") ||
@@ -527,6 +528,12 @@ class AppUpdateService private constructor(
                 "リリースノート（日本語）", "リリースノート (日本語)",
                 "更新情報（日本語）", "更新情報 (日本語)",
                 -> "ja"
+
+                "ar", "ar-sa", "ar-eg",
+                "arabic", "العربية",
+                "سجل التغييرات (العربية)",
+                "ملاحظات الإصدار (العربية)",
+                -> "ar"
 
                 else -> null
             }

@@ -447,8 +447,9 @@ private fun MagazineHeroTagHeaderCard(
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(8.dp))
+                        val redirectArrow = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) "←" else "→"
                         Text(
-                            text = "${stringResource(R.string.tag_redirect_action)} →",
+                            text = "${stringResource(R.string.tag_redirect_action)} $redirectArrow",
                             kind = CouiTextKind.GroupFooter,
                             color = colors.accent,
                             maxLines = 1,
@@ -575,8 +576,9 @@ private fun MagazineHeroTagHeaderCard(
                                     )
                                     TagTranslationAction(abstractTranslation)
                                     Spacer(Modifier.weight(1f))
+                                    val pixpediaChevron = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) "‹" else "›"
                                     Text(
-                                        text = "${stringResource(R.string.tag_pixpedia_title)} ›",
+                                        text = "${stringResource(R.string.tag_pixpedia_title)} $pixpediaChevron",
                                         kind = CouiTextKind.GroupFooter,
                                         color = colors.summary,
                                         modifier = Modifier

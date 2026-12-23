@@ -222,6 +222,7 @@ fun DownloadNameFormatScreen(
                             textStyle = TextStyle(
                                 fontSize = 15.sp,
                                 lineHeight = 22.sp,
+                                textDirection = androidx.compose.ui.text.style.TextDirection.Ltr,
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -274,6 +275,7 @@ fun DownloadNameFormatScreen(
                                 color = colors.title,
                                 fontSize = 15.sp,
                                 lineHeight = 22.sp,
+                                textDirection = androidx.compose.ui.text.style.TextDirection.Ltr,
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         )

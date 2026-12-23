@@ -1,0 +1,34 @@
+<resources>
+    <string name="comments_title">التعليقات</string>
+    <string name="comments_all_title">كل التعليقات</string>
+    <string name="comments_all_title_count">كل التعليقات (%1$s)</string>
+    <string name="comments_author_badge">المؤلف</string>
+    <string name="comments_refresh">تحديث</string>
+    <string name="comments_login">سجّل الدخول إلى Pixiv لعرض التعليقات</string>
+    <string name="comments_empty">لا توجد تعليقات بعد</string>
+    <string name="comments_more">تحميل المزيد</string>
+    <string name="comments_stamp">ملصق</string>
+    <string name="comments_hide_replies">إخفاء الردود</string>
+    <string name="comments_reply_to">الرد على %1$s</string>
+    <string name="comments_reply">رد</string>
+    <string name="comments_delete">حذف</string>
+    <string name="comments_placeholder">اكتب تعليقاً…</string>
+    <string name="comments_send">إرسال</string>
+    <string name="comments_cancel_reply">إلغاء الرد</string>
+    <string name="comments_confirm_delete">حذف هذا التعليق؟</string>
+    <string name="comments_delete_message">لا يمكن التراجع عن هذا الإجراء.</string>
+    <string name="comments_sending">جارٍ الإرسال…</string>
+    <string name="comments_deleting">جارٍ الحذف…</string>
+    <string name="comments_sent">تم إرسال التعليق</string>
+    <string name="comments_deleted">تم حذف التعليق</string>
+    <string name="comments_forbidden">ليس لديك إذن للقيام بذلك.</string>
+    <string name="comments_rate_limit">طلبات كثيرة جداً. حاول لاحقاً.</string>
+    <string name="comments_retry_after">حاول مجدداً بعد %1$d ثانية.</string>
+    <string name="comments_failed">حدث خطأ ما. حاول لاحقاً.</string>
+    <string name="comments_send_uncertain">تعذّر التأكد من إرسال تعليقك. تحقّق من التعليقات أولاً لتفادي النشر المكرّر.</string>
+    <string name="comments_delete_uncertain">تعذّر التأكد من حذف التعليق. حدّث القائمة للتحقق.</string>
+    <string name="comments_resend">إرسال مجدداً على أي حال</string>
+    <string name="comments_check_send">إرسال مجدداً؟</string>
+    <string name="comments_no_target">هذا التعليق لم يعد متاحاً. اختر تعليقاً آخر أو ألغِ الرد.</string>
+    <string name="comments_disabled">أوقف المؤلف التعليقات</string>
+</resources>

@@ -78,11 +78,13 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -113,6 +115,9 @@ import moe.huiguang.pixiv.data.model.PixivisionDetail
 import moe.huiguang.pixiv.data.model.PixivisionSummary
 import moe.huiguang.pixiv.data.model.PixivisionWork
 import moe.huiguang.pixiv.data.net.PixivApi
+import moe.huiguang.pixiv.data.net.TranslationConfig
+import moe.huiguang.pixiv.data.net.TranslationScope
+import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementEvent
 import moe.huiguang.pixiv.data.repo.EngagementKind
 import moe.huiguang.pixiv.data.repo.EngagementRepository
@@ -143,9 +148,15 @@ import moe.huiguang.pixiv.ui.author.AuthorLinkPlatform
 import moe.huiguang.pixiv.ui.author.authorLinkFromUrl
 import moe.huiguang.pixiv.ui.common.CategoryBadge
 import moe.huiguang.pixiv.ui.common.ExternalLinkConfirmDialog
+import moe.huiguang.pixiv.ui.common.InlineTranslationController
 import moe.huiguang.pixiv.ui.common.IntroCard
+import moe.huiguang.pixiv.ui.common.TagTranslationAction
 import moe.huiguang.pixiv.ui.common.copyPlainText
+import moe.huiguang.pixiv.ui.common.isPixivisionTranslationEnabled
 import moe.huiguang.pixiv.ui.common.openExternalUrl
+import moe.huiguang.pixiv.ui.common.pixivisionTitleTranslationConfig
+import moe.huiguang.pixiv.ui.common.rememberInlineTranslation
+import moe.huiguang.pixiv.ui.common.rememberTranslatedPixivisionCardTitle
 
 private sealed interface PixivisionUiState {
     data object Loading : PixivisionUiState
@@ -165,6 +176,7 @@ fun PixivisionScreen(
     onOpenAuthor: (uid: String) -> Unit,
     onSearchTag: (String) -> Unit,
     onOpenPixivision: (articleId: String) -> Unit = {},
+    translation: TranslationService? = null,
 ) {
     val colors = CouiPageDefaults.themeColors()
     val effectDark = CouiTheme.isDark
@@ -287,10 +299,32 @@ fun PixivisionScreen(
             }
         }
     }
-    val articleUrl = (state as? PixivisionUiState.Content)?.detail?.articleUrl
+    val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
+    val currentDetail = (state as? PixivisionUiState.Content)?.detail
+    val pixivisionTranslationEnabled = remember(localeTag, settingsState.translationConfig) {
+        isPixivisionTranslationEnabled(localeTag, settingsState.translationConfig)
+    }
+    val pixivisionTitleConfig = remember(pixivisionTranslationEnabled, settingsState.translationConfig) {
+        if (pixivisionTranslationEnabled) pixivisionTitleTranslationConfig(settingsState.translationConfig) else null
+    }
+    val pixivisionIntroConfig = remember(pixivisionTranslationEnabled, settingsState.translationConfig) {
+        if (pixivisionTranslationEnabled) settingsState.translationConfig else null
+    }
+    val pixivisionTranslationService = if (pixivisionTranslationEnabled) translation else null
+    val titleTranslator = rememberInlineTranslation(
+        sourceText = currentDetail?.title.orEmpty(),
+        service = pixivisionTranslationService,
+        config = pixivisionTitleConfig,
+        translationScope = TranslationScope.TITLE,
+    )
+    val displayTitle = if (titleTranslator.showingTranslated && !titleTranslator.translatedText.isNullOrBlank()) {
+        titleTranslator.translatedText.orEmpty()
+    } else {
+        currentDetail?.title.orEmpty()
+    }
+    val articleUrl = currentDetail?.articleUrl
         ?: "https://www.pixivision.net/zh/a/$articleId"
-    val barTitle = (state as? PixivisionUiState.Content)?.detail?.title
-        ?: stringResource(R.string.pixivision_title)
+    val barTitle = displayTitle.ifBlank { stringResource(R.string.pixivision_title) }
 
     val staticBackdrop = rememberCouiBackdrop()
     Box(
@@ -509,6 +543,8 @@ fun PixivisionScreen(
                                 summary = block.summary,
                                 colors = colors,
                                 onClick = { onOpenPixivision(block.summary.id) },
+                                translation = pixivisionTranslationService,
+                                translationConfig = settingsState.translationConfig,
                             )
                         }
                     }
@@ -542,6 +578,9 @@ fun PixivisionScreen(
                                     colors = colors,
                                     staticBackdrop = staticBackdrop,
                                     titleProgress = titleProgress,
+                                    titleTranslator = titleTranslator,
+                                    introTranslation = pixivisionTranslationService,
+                                    introTranslationConfig = pixivisionIntroConfig,
                                     onTitlePositioned = { topInParent, heightPx ->
                                         titleOffsetInHeaderPx = topInParent
                                         titleHeightPx = heightPx
@@ -612,6 +651,9 @@ fun PixivisionScreen(
                                     colors = colors,
                                     staticBackdrop = staticBackdrop,
                                     titleProgress = titleProgress,
+                                    titleTranslator = titleTranslator,
+                                    introTranslation = pixivisionTranslationService,
+                                    introTranslationConfig = pixivisionIntroConfig,
                                     onTitlePositioned = { topInParent, heightPx ->
                                         titleOffsetInHeaderPx = topInParent
                                         titleHeightPx = heightPx
@@ -666,6 +708,9 @@ fun PixivisionScreen(
                                             colors = colors,
                                             staticBackdrop = staticBackdrop,
                                             titleProgress = titleProgress,
+                                            titleTranslator = titleTranslator,
+                                            introTranslation = pixivisionTranslationService,
+                                            introTranslationConfig = pixivisionIntroConfig,
                                             onTitlePositioned = { topInParent, heightPx ->
                                                 titleOffsetInHeaderPx = topInParent
                                                 titleHeightPx = heightPx
@@ -709,6 +754,9 @@ fun PixivisionScreen(
                                             colors = colors,
                                             staticBackdrop = staticBackdrop,
                                             titleProgress = titleProgress,
+                                            titleTranslator = titleTranslator,
+                                            introTranslation = pixivisionTranslationService,
+                                            introTranslationConfig = pixivisionIntroConfig,
                                             onTitlePositioned = { topInParent, heightPx ->
                                                 titleOffsetInHeaderPx = topInParent
                                                 titleHeightPx = heightPx
@@ -1276,7 +1324,7 @@ private fun PixivisionVideoCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = video.watchUrl,
+                    text = "\u2066${video.watchUrl}\u2069",
                     kind = CouiTextKind.ItemSummary,
                     color = colors.summary,
                     maxLines = 1,
@@ -1294,9 +1342,16 @@ private fun PixivisionRelatedArticleCard(
     summary: PixivisionSummary,
     colors: com.itos.coui.layout.CouiPageColors,
     onClick: () -> Unit,
+    translation: TranslationService? = null,
+    translationConfig: TranslationConfig? = null,
 ) {
     val cardShape = CouiShape(20.dp, 3f)
     val accent = colors.accent
+    val displayTitle = rememberTranslatedPixivisionCardTitle(
+        title = summary.title,
+        service = translation,
+        config = translationConfig,
+    ).ifBlank { summary.title }
     val cover = rememberArtworkAnchor(summary.id to summary.coverUrl, 12.dp, summary.coverUrl.isNotBlank())
     Row(
         modifier = Modifier
@@ -1311,7 +1366,7 @@ private fun PixivisionRelatedArticleCard(
             RetryableImage(
                 url = summary.coverUrl,
                 onReadyChanged = cover?.let { a -> { a.ready = it } },
-                contentDescription = summary.title,
+                contentDescription = displayTitle,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .width(108.dp)
@@ -1342,7 +1397,7 @@ private fun PixivisionRelatedArticleCard(
                 }
             }
             BasicText(
-                text = summary.title,
+                text = displayTitle,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(
@@ -1350,6 +1405,7 @@ private fun PixivisionRelatedArticleCard(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     lineHeight = 19.sp,
+                    textAlign = TextAlign.Start,
                 ),
             )
         }
@@ -1365,9 +1421,17 @@ private fun PixivisionHeaderSection(
     colors: com.itos.coui.layout.CouiPageColors,
     staticBackdrop: CouiBackdrop,
     titleProgress: Float,
+    titleTranslator: InlineTranslationController,
+    introTranslation: TranslationService? = null,
+    introTranslationConfig: TranslationConfig? = null,
     onTitlePositioned: (topInParentPx: Float, heightPx: Float) -> Unit,
     onSearchTag: (String) -> Unit,
 ) {
+    val displayTitle = if (titleTranslator.showingTranslated && !titleTranslator.translatedText.isNullOrBlank()) {
+        titleTranslator.translatedText.orEmpty()
+    } else {
+        detail.title
+    }
     // 1. 特辑封面
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val coverHeight = (maxWidth / 1.9f).coerceAtMost(240.dp)
@@ -1380,7 +1444,7 @@ private fun PixivisionHeaderSection(
         ) {
             RetryableImage(
                 url = detail.coverUrl,
-                contentDescription = detail.title,
+                contentDescription = displayTitle,
                 contentScale = ContentScale.Crop,
                 placeholderColor = colors.card,
                 modifier = Modifier.fillMaxSize(),
@@ -1410,16 +1474,18 @@ private fun PixivisionHeaderSection(
         }
     }
 
-    // 3. 标题
+    // 3. 标题（保持作为 Header Column 直接子节点以确保 onPlaced 计算 titleProgress 准确）
     BasicText(
-        text = detail.title,
+        text = displayTitle,
         style = TextStyle(
             color = colors.title,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
             lineHeight = 30.sp,
+            textAlign = TextAlign.Start,
         ),
         modifier = Modifier
+            .fillMaxWidth()
             .onPlaced { coords ->
                 if (coords.isAttached) {
                     onTitlePositioned(coords.positionInParent().y, coords.size.height.toFloat())
@@ -1430,6 +1496,29 @@ private fun PixivisionHeaderSection(
                 alpha = (1f - p * 0.7f).coerceIn(0.3f, 1f)
             },
     )
+
+    if (titleTranslator.available || titleTranslator.errorMessage != null) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            titleTranslator.errorMessage?.let { err ->
+                BasicText(
+                    text = stringResource(R.string.translation_inline_error, err),
+                    style = TextStyle(
+                        color = colors.summary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        textAlign = TextAlign.Start,
+                    ),
+                )
+            }
+            TagTranslationAction(
+                controller = titleTranslator,
+                backdrop = staticBackdrop,
+            )
+        }
+    }
 
     // 4. 标签
     if (detail.tags.isNotEmpty()) {
@@ -1454,6 +1543,8 @@ private fun PixivisionHeaderSection(
             text = detail.intro,
             colors = colors,
             collapsedLines = 6,
+            translation = introTranslation,
+            translationConfig = introTranslationConfig,
         )
     }
 }

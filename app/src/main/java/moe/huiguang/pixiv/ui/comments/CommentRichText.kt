@@ -130,7 +130,7 @@ internal fun CommentBodyText(
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
     val replyPrefix = if (!replyTo.isNullOrBlank()) stringResource(R.string.thread_reply_to, replyTo, "") else null
-    val replyMention = if (!replyTo.isNullOrBlank()) "@$replyTo" else null
+    val replyMention = if (!replyTo.isNullOrBlank()) "\u2066@$replyTo\u2069" else null
     val segments = remember(text, emojiMap) { parseCommentSegments(text, emojiMap) }
     val annotated = remember(segments, replyPrefix, replyMention, mentionColor) {
         buildCommentAnnotatedString(segments, replyPrefix, replyMention, mentionColor)

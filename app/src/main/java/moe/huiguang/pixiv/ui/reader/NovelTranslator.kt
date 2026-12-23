@@ -219,7 +219,7 @@ internal class NovelTranslationController(
 
                 val steadyChunkSize = if (cfg.provider == TranslationProvider.CUSTOM_LLM) 20 else 24
                 val steadyMaxChars = if (cfg.provider == TranslationProvider.CUSTOM_LLM) 3200 else 3600
-                val workerCount = 3
+                val workerCount = if (cfg.provider == TranslationProvider.CUSTOM_LLM) 3 else 1
 
                 coroutineScope {
                     // Phase 1: Fast-start anchor batch (streams live in Scroll mode & freezes KV cache prefix).
@@ -268,7 +268,8 @@ internal class NovelTranslationController(
                         }
                     }
 
-                    // Phase 2: 3 concurrent streaming workers sharing the exact same frozen KV anchor prefix.
+                    // Phase 2: 3 concurrent streaming workers for LLM sharing the frozen KV anchor prefix,
+                    // or 1 sequential worker for Google Translate to avoid triggering 302/429 rate limits.
                     val queueLock = Any()
                     val workers = List(workerCount) {
                         async(Dispatchers.IO) {

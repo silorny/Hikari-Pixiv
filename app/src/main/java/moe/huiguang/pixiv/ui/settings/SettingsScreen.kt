@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,6 +112,7 @@ fun SettingsScreen(
     val overscroll = rememberCouiOverscrollEffect()
     val scroll = rememberScrollState()
     val context = LocalContext.current
+    val locale = LocalLocale.current.platformLocale
     val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by settings.state.collectAsState()
@@ -167,6 +169,7 @@ fun SettingsScreen(
         AppLanguage.TRADITIONAL_CHINESE_HK -> stringResource(R.string.settings_language_hk)
         AppLanguage.ENGLISH -> stringResource(R.string.settings_language_en)
         AppLanguage.JAPANESE -> stringResource(R.string.settings_language_ja)
+        AppLanguage.ARABIC -> stringResource(R.string.settings_language_ar)
     }
     var confirmClear by remember { mutableStateOf(false) }
     var cleared by remember { mutableStateOf(false) }
@@ -615,8 +618,8 @@ fun SettingsScreen(
                         state.webdavPassword.isNotBlank()
                     val webdavEntrySummary = when {
                         !webdavConfigured -> stringResource(R.string.webdav_entry_unconfigured)
-                        state.webdavLastSyncAt > 0L -> remember(resources, state.webdavLastSyncSummary) {
-                            resources.webDavEntrySummary(state.webdavLastSyncSummary)
+                        state.webdavLastSyncAt > 0L -> remember(resources, locale, state.webdavLastSyncSummary) {
+                            resources.formatWebDavSyncSummary(state.webdavLastSyncSummary, compact = true)
                         }
                         else -> stringResource(R.string.webdav_entry_configured)
                     }
@@ -692,17 +695,4 @@ fun SettingsScreen(
             onClick = touchAction { confirmClear = false },
         ),
     )
-}
-
-// The store also holds restore messages. Only shorten a known sync result, including older saves.
-private fun android.content.res.Resources.webDavEntrySummary(summary: String): String {
-    if (summary.isBlank()) return getString(R.string.webdav_entry_configured)
-    val count = Regex("[0-9]+").find(summary)?.value?.toIntOrNull() ?: return summary
-    return when {
-        count > 0 && summary == getString(R.string.webdav_sync_success_fmt, count, count) ->
-            getString(R.string.webdav_synced_encrypted, count)
-        summary == getString(R.string.webdav_sync_success_fmt, count, 0) ->
-            getString(R.string.webdav_synced_count, count)
-        else -> summary
-    }
 }

@@ -639,7 +639,8 @@ class PixivApi(
     private fun pixivisionLang(): String {
         val locale = java.util.Locale.getDefault()
         return when {
-            locale.language.equals("en", ignoreCase = true) -> "en"
+            locale.language.equals("en", ignoreCase = true) ||
+                locale.language.equals("ar", ignoreCase = true) -> "en"
             locale.language.equals("ja", ignoreCase = true) -> "ja"
             locale.language.equals("zh", ignoreCase = true) &&
                 (locale.country in listOf("HK", "TW", "MO") || locale.script == "Hant") -> "zh-tw"

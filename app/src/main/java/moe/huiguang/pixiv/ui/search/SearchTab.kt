@@ -347,6 +347,7 @@ fun SearchTopBar(
                         .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
                     BasicText(
                         text = stringResource(R.string.tab_search),
                         style = baseTitleStyle,
@@ -357,7 +358,7 @@ fun SearchTopBar(
                             scaleX = s
                             scaleY = s
                             alpha = (1f - riseProgress * 1.45f).coerceIn(0f, 1f)
-                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            transformOrigin = TransformOrigin(if (isRtl) 1f else 0f, 0.5f)
                         },
                     )
                     Spacer(Modifier.weight(1f))

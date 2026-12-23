@@ -643,6 +643,7 @@ internal fun AuthorLinkChip(
 @Composable
 private fun ExternalLinkGlyph(tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier.size(14.dp)) {
+        val isRtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
         val strokeWidth = 1.6.dp.toPx()
         val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
         val w = size.width
@@ -654,6 +655,16 @@ private fun ExternalLinkGlyph(tint: Color, modifier: Modifier = Modifier) {
             lineTo(w * 0.78f, h * 0.84f)
             lineTo(w * 0.78f, h * 0.55f)
         }
+        val arrowHead = Path().apply {
+            moveTo(w * 0.58f, h * 0.16f)
+            lineTo(w * 0.84f, h * 0.16f)
+            lineTo(w * 0.84f, h * 0.42f)
+        }
+        if (isRtl) {
+            drawContext.canvas.save()
+            drawContext.canvas.translate(w, 0f)
+            drawContext.canvas.scale(-1f, 1f)
+        }
         drawPath(path, color = tint, style = stroke)
         drawLine(
             color = tint,
@@ -662,11 +673,9 @@ private fun ExternalLinkGlyph(tint: Color, modifier: Modifier = Modifier) {
             strokeWidth = strokeWidth,
             cap = StrokeCap.Round,
         )
-        val arrowHead = Path().apply {
-            moveTo(w * 0.58f, h * 0.16f)
-            lineTo(w * 0.84f, h * 0.16f)
-            lineTo(w * 0.84f, h * 0.42f)
-        }
         drawPath(arrowHead, color = tint, style = stroke)
+        if (isRtl) {
+            drawContext.canvas.restore()
+        }
     }
 }

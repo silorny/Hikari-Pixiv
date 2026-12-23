@@ -1261,7 +1261,8 @@ internal fun TokenizedResultsSearchBar(
         if (present && !expanded && enabled) {
             Box(
                 Modifier
-                    .offset { IntOffset(searchRestX, searchRestY) }
+                    .align(androidx.compose.ui.AbsoluteAlignment.TopLeft)
+                    .absoluteOffset { IntOffset(searchRestX, searchRestY) }
                     .size(CouiSearchBarDefaults.surfaceHeight)
                     .semantics { contentDescription = searchDescription }
                     .clickable(
@@ -1388,9 +1389,12 @@ private fun TokenizedSearchInputRow(
         val draftOverflows = snapshot.draftText.isNotEmpty() &&
             draftContainerWidthPx > 0 &&
             draftTextWidthPx > draftContainerWidthPx
-        val fadeLeft = (needsInnerScroll && horizontalScroll.value > 0) || draftOverflows
-        val fadeRight = (needsInnerScroll && horizontalScroll.canScrollForward) || draftOverflows
-        val rightEdgeTargetAlpha = if (draftOverflows && !needsInnerScroll) 0.18f else 0f
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val fadeStart = (needsInnerScroll && horizontalScroll.value > 0) || draftOverflows
+        val fadeEnd = (needsInnerScroll && horizontalScroll.canScrollForward) || draftOverflows
+        val fadeLeft = if (isRtl) fadeEnd else fadeStart
+        val fadeRight = if (isRtl) fadeStart else fadeEnd
+        val endEdgeTargetAlpha = if (draftOverflows && !needsInnerScroll) 0.18f else 0f
 
         Box(
             modifier = Modifier
@@ -1415,7 +1419,7 @@ private fun TokenizedSearchInputRow(
                         if (fadeLeft) {
                             drawRect(
                                 brush = Brush.horizontalGradient(
-                                    0f to Color.Transparent,
+                                    0f to if (isRtl) Color.Black.copy(alpha = endEdgeTargetAlpha) else Color.Transparent,
                                     1f to Color.Black,
                                     startX = 0f,
                                     endX = fadePx,
@@ -1429,7 +1433,7 @@ private fun TokenizedSearchInputRow(
                             drawRect(
                                 brush = Brush.horizontalGradient(
                                     0f to Color.Black,
-                                    1f to Color.Black.copy(alpha = rightEdgeTargetAlpha),
+                                    1f to if (isRtl) Color.Transparent else Color.Black.copy(alpha = endEdgeTargetAlpha),
                                     startX = size.width - fadePx,
                                     endX = size.width,
                                 ),

@@ -50,6 +50,7 @@ enum class AppLanguage(val tag: String) {
     TRADITIONAL_CHINESE_HK("zh-HK"),
     ENGLISH("en"),
     JAPANESE("ja"),
+    ARABIC("ar"),
     ;
 
     companion object {
@@ -2918,9 +2919,10 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val MIN_VERTICAL_MARGIN = 4
         private const val MAX_VERTICAL_MARGIN = 40
 
-        /** Match Traditional Chinese and Japanese system locales automatically. */
+        /** Match Traditional Chinese, Japanese, and Arabic system locales automatically. */
         fun systemDefaultLanguage(locale: Locale = Locale.getDefault()): AppLanguage {
             if (locale.language == "ja") return AppLanguage.JAPANESE
+            if (locale.language == "ar") return AppLanguage.ARABIC
             val isTraditional = locale.language == "zh" &&
                 (locale.country == "HK" || locale.country == "TW" || locale.country == "MO")
             return if (isTraditional) AppLanguage.TRADITIONAL_CHINESE_HK else AppLanguage.SIMPLIFIED_CHINESE

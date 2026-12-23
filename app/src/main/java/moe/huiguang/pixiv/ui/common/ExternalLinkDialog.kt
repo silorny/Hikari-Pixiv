@@ -116,6 +116,7 @@ fun ExternalLinkConfirmDialog(
                     color = colors.title,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
+                    textDirection = androidx.compose.ui.text.style.TextDirection.Ltr,
                 ),
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,

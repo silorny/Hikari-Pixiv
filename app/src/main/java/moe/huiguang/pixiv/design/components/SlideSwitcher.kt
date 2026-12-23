@@ -14,6 +14,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 
 /**
  * Horizontal switch animation for a segmented control.
@@ -27,11 +29,13 @@ fun SlideSwitcher(
     modifier: Modifier = Modifier,
     content: @Composable (Int) -> Unit,
 ) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     AnimatedContent(
         targetState = index,
         modifier = modifier,
         transitionSpec = {
-            val dir = if (targetState > initialState) 1 else -1
+            val sign = if (isRtl) -1 else 1
+            val dir = (if (targetState > initialState) 1 else -1) * sign
             val duration = 280
             (
                 slideInHorizontally(tween(duration)) { it / 3 * dir } +

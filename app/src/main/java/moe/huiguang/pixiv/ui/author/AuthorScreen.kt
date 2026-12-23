@@ -983,7 +983,12 @@ private fun AuthorTopBar(
                 dark = dark,
                 blurRadius = 20f,
             )
-            if (showFloatingSwitcher && leftHanded) {
+            val switcherAtStart = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) {
+                !leftHanded
+            } else {
+                leftHanded
+            }
+            if (showFloatingSwitcher && switcherAtStart) {
                 Spacer(Modifier.width(8.dp))
                 floatingSwitcher()
             }
@@ -1005,7 +1010,7 @@ private fun AuthorTopBar(
                         translationY = (1f - resolvedAlpha) * topRisePx
                     },
             )
-            if (showFloatingSwitcher && !leftHanded) {
+            if (showFloatingSwitcher && !switcherAtStart) {
                 floatingSwitcher()
                 Spacer(Modifier.width(8.dp))
             }

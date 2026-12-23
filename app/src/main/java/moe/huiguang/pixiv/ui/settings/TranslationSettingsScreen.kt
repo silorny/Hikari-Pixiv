@@ -177,6 +177,7 @@ fun TranslationSettingsScreen(
         TranslationTargetLanguage.ZH_TW -> stringResource(R.string.settings_language_hk)
         TranslationTargetLanguage.EN -> stringResource(R.string.settings_language_en)
         TranslationTargetLanguage.JA -> stringResource(R.string.settings_language_ja)
+        TranslationTargetLanguage.AR -> stringResource(R.string.settings_language_ar)
     }
 
     @Composable
@@ -262,6 +263,11 @@ fun TranslationSettingsScreen(
                                     value = TranslationTargetLanguage.JA,
                                     text = stringResource(R.string.settings_language_ja),
                                     selected = state.translationTargetLanguage == TranslationTargetLanguage.JA,
+                                ),
+                                CouiMenuItem(
+                                    value = TranslationTargetLanguage.AR,
+                                    text = stringResource(R.string.settings_language_ar),
+                                    selected = state.translationTargetLanguage == TranslationTargetLanguage.AR,
                                 ),
                             )
                             MenuSettingItem(

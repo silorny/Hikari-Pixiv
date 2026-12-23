@@ -83,6 +83,7 @@ fun TabTopBar(
                 Spacer(Modifier.fillMaxSize())
             }
         }
+        val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
         Row(
             Modifier
                 .fillMaxWidth()
@@ -100,7 +101,7 @@ fun TabTopBar(
                     val s = 1f + (targetScale - 1f) * collapseProgress.coerceIn(0f, 1f)
                     scaleX = s
                     scaleY = s
-                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    transformOrigin = TransformOrigin(if (isRtl) 1f else 0f, 0.5f)
                 },
             )
             Spacer(Modifier.width(12.dp))

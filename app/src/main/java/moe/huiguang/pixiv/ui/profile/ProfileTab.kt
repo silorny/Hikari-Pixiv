@@ -503,7 +503,7 @@ private fun AccountCoverCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (handle.isNotBlank()) {
                             Text(
-                                text = "@$handle",
+                                text = "\u2066@$handle\u2069",
                                 kind = CouiTextKind.ItemSummary,
                                 color = colors.summary,
                                 maxLines = 1,

@@ -1,0 +1,6 @@
+<resources>
+    <string name="thread_reply_to">الرد على &#x2066;@%1$s&#x2069;: %2$s</string>
+    <string name="thread_all_replies">عرض كل الردود</string>
+    <string name="thread_reply_count">عرض كل الردود (%1$d)</string>
+    <string name="thread_more_replies">تحميل المزيد من الردود</string>
+</resources>

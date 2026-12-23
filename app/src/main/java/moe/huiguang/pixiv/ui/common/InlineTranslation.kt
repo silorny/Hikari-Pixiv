@@ -43,6 +43,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.net.TranslationConfig
+import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.net.TranslationTargetLanguage
@@ -207,6 +208,75 @@ internal fun rememberTranslatedNovelTitle(
     return if (shouldRun && !translated.isNullOrBlank()) translated.orEmpty() else title
 }
 
+internal fun isPixivisionTranslationEnabled(
+    appLocaleTag: String,
+    config: TranslationConfig?,
+): Boolean {
+    if (config == null || !config.isEnabled) return false
+    val normalizedLocale = appLocaleTag.trim().lowercase()
+    if (normalizedLocale.startsWith("ar")) return true
+    return TranslationTargetLanguage.resolveGoogleCode(
+        target = config.targetLanguage,
+        appLocaleTag = appLocaleTag,
+    ) == "ar"
+}
+
+internal fun pixivisionTitleTranslationConfig(config: TranslationConfig?): TranslationConfig? {
+    if (config == null || !config.isEnabled) return null
+    val effectiveTitleEngine = if (config.resolveProvider(TranslationScope.TITLE) != TranslationProvider.OFF) {
+        config.titleEngine
+    } else {
+        config.captionEngine
+    }
+    return config.copy(titleEngine = effectiveTitleEngine)
+}
+
+@Composable
+internal fun rememberTranslatedPixivisionCardTitle(
+    title: String,
+    service: TranslationService?,
+    config: TranslationConfig?,
+): String {
+    val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
+    val enabled = remember(localeTag, config) {
+        isPixivisionTranslationEnabled(localeTag, config)
+    }
+    val titleConfig = remember(enabled, config) {
+        if (enabled) pixivisionTitleTranslationConfig(config)?.forScope(TranslationScope.TITLE) else null
+    }
+    val targetCode = remember(titleConfig?.targetLanguage, localeTag) {
+        TranslationTargetLanguage.resolveGoogleCode(
+            target = titleConfig?.targetLanguage ?: TranslationTargetLanguage.FOLLOW_APP,
+            appLocaleTag = localeTag,
+        )
+    }
+    val shouldRun =
+        enabled &&
+            service != null &&
+            config?.isAutoTranslateReady == true &&
+            titleConfig?.isEnabled == true &&
+            title.isNotBlank() &&
+            TranslationService.needsTranslation(title, targetCode)
+    var translated by remember(title, service, titleConfig, localeTag, shouldRun) {
+        mutableStateOf<String?>(null)
+    }
+    LaunchedEffect(title, service, titleConfig, localeTag, shouldRun) {
+        if (!shouldRun || service == null || titleConfig == null) return@LaunchedEffect
+        val result = runCatching {
+            service.translate(
+                text = title,
+                config = titleConfig,
+                appLocaleTag = localeTag,
+                useCache = true,
+            ).translatedText
+        }.getOrNull()
+        if (!result.isNullOrBlank()) {
+            translated = result
+        }
+    }
+    return if (shouldRun && !translated.isNullOrBlank()) translated.orEmpty() else title
+}
+
 @Composable
 internal fun translationActionLabel(controller: InlineTranslationController): String = when {
     controller.loading -> stringResource(R.string.translation_loading)
@@ -220,6 +290,7 @@ internal fun resolvedTranslationTargetLabel(targetCode: String): String = when (
     "zh-tw" -> stringResource(R.string.settings_language_hk)
     "en" -> stringResource(R.string.settings_language_en)
     "ja" -> stringResource(R.string.settings_language_ja)
+    "ar" -> stringResource(R.string.settings_language_ar)
     else -> stringResource(R.string.settings_language_zh)
 }
 

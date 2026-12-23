@@ -2332,7 +2332,8 @@ internal class PixivAppApi(
         val locale = Locale.getDefault()
         return when {
             locale.language.equals("ja", ignoreCase = true) -> "ja"
-            locale.language.equals("en", ignoreCase = true) -> "en-US"
+            locale.language.equals("en", ignoreCase = true) ||
+                locale.language.equals("ar", ignoreCase = true) -> "en-US"
             locale.language.equals("zh", ignoreCase = true) &&
                 (locale.country in listOf("HK", "TW", "MO") || locale.script == "Hant") -> "zh-TW"
             else -> "zh-CN"

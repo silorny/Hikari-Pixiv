@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -638,6 +639,7 @@ fun ReaderScreen(
             fontFamily = resolvedFontFamily,
             lineHeight = (style.fontSize * style.lineSpacing).sp,
             textAlign = TextAlign.Start,
+            textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrLtr,
             platformStyle = PlatformTextStyle(includeFontPadding = true),
         )
     }
@@ -1161,6 +1163,7 @@ fun ReaderScreen(
                         pagedContentSize = androidx.compose.ui.unit.IntSize(widthPx, heightPx)
                     }
                     if (readerPages.isNotEmpty()) {
+                        val isRtlPager = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
                         HorizontalPager(
                             state = pagerState,
                             modifier = Modifier.fillMaxSize(),
@@ -1169,13 +1172,15 @@ fun ReaderScreen(
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .pointerInput(pageIdx, readerPages.size) {
+                                    .pointerInput(pageIdx, readerPages.size, isRtlPager) {
                                         detectTapGestures { offset ->
                                             val w = size.width.toFloat()
+                                            val tappedPrev = if (isRtlPager) offset.x > w * 0.76f else offset.x < w * 0.24f
+                                            val tappedNext = if (isRtlPager) offset.x < w * 0.24f else offset.x > w * 0.76f
                                             when {
-                                                offset.x < w * 0.24f && pageIdx > 0 ->
+                                                tappedPrev && pageIdx > 0 ->
                                                     scope.launch { pagerState.animateScrollToPage(pageIdx - 1) }
-                                                offset.x > w * 0.76f && pageIdx < readerPages.lastIndex ->
+                                                tappedNext && pageIdx < readerPages.lastIndex ->
                                                     scope.launch { pagerState.animateScrollToPage(pageIdx + 1) }
                                                 else -> chrome = !chrome
                                             }
@@ -1198,6 +1203,7 @@ fun ReaderScreen(
                                                             fontWeight = FontWeight.Bold,
                                                             fontFamily = resolvedFontFamily,
                                                             lineHeight = (style.fontSize + 14).sp,
+                                                            textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrLtr,
                                                         ),
                                                     )
                                                     Spacer(Modifier.height(6.dp))
@@ -1207,6 +1213,7 @@ fun ReaderScreen(
                                                             color = palette.subtle,
                                                             fontSize = 13.sp,
                                                             fontFamily = resolvedFontFamily,
+                                                            textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrLtr,
                                                         ),
                                                     )
                                                 }
@@ -1268,11 +1275,12 @@ fun ReaderScreen(
                                         modifier = Modifier.widthIn(max = halfScreenWidth),
                                     )
                                     BasicText(
-                                        text = "${pageIdx + 1} / ${readerPages.size}",
+                                        text = "\u2066${pageIdx + 1} / ${readerPages.size}\u2069",
                                         style = TextStyle(
                                             color = palette.subtle.copy(alpha = 0.7f),
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium,
+                                            textDirection = androidx.compose.ui.text.style.TextDirection.Ltr,
                                         ),
                                         maxLines = 1,
                                     )
@@ -1990,6 +1998,7 @@ private fun ChapterHeading(
                 fontWeight = FontWeight.Bold,
                 fontFamily = fontFamily,
                 lineHeight = ((fontSize + 4) * 1.4f).sp,
+                textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrLtr,
             ),
         )
     }
@@ -2643,8 +2652,13 @@ private fun ReaderBottomProgressBar(
                 )
             }
 
+            val isRtlSlider = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
             val usablePx = (capsuleWidthPx - 2f * trackPadPx).coerceAtLeast(1f)
-            val thumbCenterX = trackPadPx + bubbleFraction * usablePx
+            val thumbCenterX = if (isRtlSlider) {
+                trackPadPx + (1f - bubbleFraction) * usablePx
+            } else {
+                trackPadPx + bubbleFraction * usablePx
+            }
             val bubbleX = if (dragging || (!stepBubbleVisible && bubbleAnchorToThumb)) {
                 (thumbCenterX - bubbleWidthPx / 2f)
                     .roundToInt()
@@ -2661,8 +2675,8 @@ private fun ReaderBottomProgressBar(
                 enter = scaleIn(tween(140), initialScale = 0f),
                 exit = scaleOut(tween(110), targetScale = 0f),
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset { IntOffset(bubbleX, -bubbleYOffset) },
+                    .align(androidx.compose.ui.AbsoluteAlignment.TopLeft)
+                    .absoluteOffset { IntOffset(bubbleX, -bubbleYOffset) },
             ) {
                 GlowSurface(
                     backdrop = backdrop,
@@ -2749,11 +2763,12 @@ private fun SteppedProgressSlider(
     )
     // Match outer 44.dp capsule end cap radius (22.dp) for concentric thumb & track endpoints.
     val trackPadPx = with(density) { 22.dp.toPx() }
+    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
 
     Canvas(
         modifier = modifier
             .then(spotspotlightInput)
-            .pointerInput(enabled, steps, trackPadPx) {
+            .pointerInput(enabled, steps, trackPadPx, isRtl) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -2773,7 +2788,8 @@ private fun SteppedProgressSlider(
                                     val inside = change.position.x in 0f..size.width.toFloat() &&
                                         change.position.y in -24f..(size.height + 24f)
                                     if (inside) {
-                                        val tapped = ((change.position.x - trackPadPx) / usable).coerceIn(0f, 1f)
+                                        val raw = ((change.position.x - trackPadPx) / usable).coerceIn(0f, 1f)
+                                        val tapped = if (isRtl) 1f - raw else raw
                                         val step = (tapped * steps).roundToInt().coerceIn(0, steps)
                                         if (step != lastStep) {
                                             performSteppedSliderHaptic(view, haptics, step == 0 || step == steps)
@@ -2791,7 +2807,8 @@ private fun SteppedProgressSlider(
                                 break
                             }
 
-                            val dx = change.position.x - anchorX
+                            val rawDx = change.position.x - anchorX
+                            val dx = if (isRtl) -rawDx else rawDx
                             val dy = change.position.y - down.position.y
                             if (!dragging) {
                                 val slop = viewConfiguration.touchSlop * 0.5f
@@ -2838,10 +2855,11 @@ private fun SteppedProgressSlider(
 
         val clamped = fraction.coerceIn(0f, 1f)
         val activeWidth = (clamped * usable).coerceAtLeast(0f)
+        val activeStartX = if (isRtl) (trackPadPx + usable - activeWidth) - halfTrack else trackPadPx - halfTrack
         if (activeWidth > 0f) {
             drawRoundRect(
                 color = colors.activeTrack,
-                topLeft = Offset(trackPadPx - halfTrack, cy - halfTrack),
+                topLeft = Offset(activeStartX, cy - halfTrack),
                 size = Size(activeWidth + trackHeight, trackHeight),
                 cornerRadius = radius,
             )
@@ -2850,7 +2868,7 @@ private fun SteppedProgressSlider(
         drawSpotlight?.invoke(this)
 
         val thumbRadius = thumbRadiusDp.toPx()
-        val thumbCenter = Offset(trackPadPx + activeWidth, cy)
+        val thumbCenter = Offset(if (isRtl) trackPadPx + usable - activeWidth else trackPadPx + activeWidth, cy)
         val shadowRadius = thumbRadius + 3.dp.toPx()
         drawCircle(
             brush = Brush.radialGradient(
@@ -3113,7 +3131,7 @@ private fun ReaderSettingsSheet(
                 Spacer(Modifier.height(8.dp))
                 SegmentedControl(
                     modifier = Modifier.fillMaxWidth(),
-                    labels = listOf("1.6×", "1.9×", "2.2×"),
+                    labels = listOf("\u20661.6×\u2069", "\u20661.9×\u2069", "\u20662.2×\u2069"),
                     selectedIndex = spacingIndex,
                     onSelected = touchSelection { onLineSpacing(spacings[it]) },
                     small = true,

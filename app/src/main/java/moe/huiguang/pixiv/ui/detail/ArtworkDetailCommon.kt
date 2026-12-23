@@ -1592,13 +1592,15 @@ fun ArtworkDetailScaffold(
                     }
 
                     if (isExpanded) {
+                        val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                        val barAtStart = if (isRtl) !settingsState.leftHanded else settingsState.leftHanded
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 24.dp),
                             horizontalArrangement = Arrangement.spacedBy(24.dp),
                         ) {
-                            if (settingsState.leftHanded) {
+                            if (barAtStart) {
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -2065,7 +2067,7 @@ private fun CoverPager(
                     foregroundComposition = true,
                 ) {
                     BasicText(
-                        text = "${pagerState.currentPage + 1} / ${pages.size}",
+                        text = "\u2066${pagerState.currentPage + 1} / ${pages.size}\u2069",
                         style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium),
                         modifier = Modifier.padding(horizontal = 10.dp),
                     )
