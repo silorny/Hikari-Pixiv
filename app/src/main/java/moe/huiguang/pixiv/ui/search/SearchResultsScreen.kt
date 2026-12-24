@@ -204,6 +204,7 @@ import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.dialog.CouiDialogDefaults
 
 private const val MAX_AUTO_LOAD_EMPTY_WAVES = 2
+private const val MAX_BOOKMARK_AUTO_LOAD_EMPTY_WAVES = 1
 private const val MAX_IDLE_AUTO_FILL_WAVES = 1
 private val TagCardOuterRadius = 28.dp
 private val TagCardPadding = 12.dp
@@ -826,6 +827,7 @@ fun SearchResultsScreen(
                         filterKey = filterKey,
                         visible = visible,
                         stream = stream,
+                        bookmarkFilterActive = minBookmarks > 0,
                         contentFilter = activeWorkFilter,
                         waterfallQuality = waterfallQuality,
                         gridState = gridStates[selected],
@@ -1541,6 +1543,7 @@ private fun SearchWorkGridPage(
     filterKey: String,
     visible: List<SearchItem>,
     stream: WorkStreamState,
+    bookmarkFilterActive: Boolean,
     contentFilter: ContentFilter,
     waterfallQuality: ImageQuality,
     gridState: LazyStaggeredGridState,
@@ -1681,10 +1684,15 @@ private fun SearchWorkGridPage(
                         val atTopIdle = gridState.firstVisibleItemIndex == 0 &&
                             gridState.firstVisibleItemScrollOffset == 0 &&
                             !gridState.isScrollInProgress
+                        val emptyLimit = if (bookmarkFilterActive) {
+                            MAX_BOOKMARK_AUTO_LOAD_EMPTY_WAVES
+                        } else {
+                            MAX_AUTO_LOAD_EMPTY_WAVES
+                        }
                         if (!hasLoadedContent ||
                             autoLoadRequested ||
-                            emptyAutoLoadWaves >= MAX_AUTO_LOAD_EMPTY_WAVES ||
-                            (count > 0 && atTopIdle && idleAutoFillWaves >= MAX_IDLE_AUTO_FILL_WAVES) ||
+                            emptyAutoLoadWaves >= emptyLimit ||
+                            (atTopIdle && (bookmarkFilterActive || (count > 0 && idleAutoFillWaves >= MAX_IDLE_AUTO_FILL_WAVES))) ||
                             latestEndReached ||
                             latestLoading ||
                             latestError != null

@@ -12,14 +12,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.data.model.BookmarkContinuation
+import moe.huiguang.pixiv.data.model.BookmarkScanMode
 import moe.huiguang.pixiv.data.model.SearchAiFilter
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchDateRange
@@ -64,6 +65,7 @@ private fun searchErrorMarker(error: Throwable): String = when {
 internal data class WorkStreamState(
     val items: List<SearchItem> = emptyList(),
     val bookmarkContinuation: BookmarkContinuation? = null,
+    val bookmarkScanMode: BookmarkScanMode = BookmarkScanMode.AUTO,
     val nextPage: Int = 1,
     val endReached: Boolean = false,
     val loading: Boolean = false,
@@ -121,6 +123,7 @@ internal interface SearchDataSource {
         aiFilter: SearchAiFilter = SearchAiFilter.ALL,
         minBookmarks: Int = 0,
         bookmarkContinuation: BookmarkContinuation? = null,
+        bookmarkScanMode: BookmarkScanMode = BookmarkScanMode.AUTO,
     ): SearchStreamPage
 
     suspend fun fetchTagMetadata(
@@ -150,6 +153,7 @@ private class PixivSearchDataSource(
         aiFilter: SearchAiFilter,
         minBookmarks: Int,
         bookmarkContinuation: BookmarkContinuation?,
+        bookmarkScanMode: BookmarkScanMode,
     ): SearchStreamPage = if (slot == SearchStreamSlot.NOVEL) {
         api.searchNovelsPage(
             word = word,
@@ -160,6 +164,7 @@ private class PixivSearchDataSource(
             dateRange = dateRange,
             aiFilter = aiFilter,
             minBookmarks = minBookmarks,
+            bookmarkScanMode = bookmarkScanMode,
         )
     } else {
         api.searchArtworksPage(
@@ -173,6 +178,7 @@ private class PixivSearchDataSource(
             minBookmarks = minBookmarks,
             category = slot.artworkCategory(),
             bookmarkContinuation = bookmarkContinuation,
+            bookmarkScanMode = bookmarkScanMode,
         )
     }
 
@@ -215,6 +221,7 @@ internal class SearchResultsViewModel(
     initialAiFilter: SearchAiFilter = SearchAiFilter.ALL,
     initialMinBookmarks: Int = 0,
     coroutineScopeOverride: CoroutineScope? = null,
+    private val autoFillPaceMs: Long = DEFAULT_AUTO_FILL_PACE_MS,
 ) : ViewModel() {
 
     constructor(
@@ -487,16 +494,20 @@ internal class SearchResultsViewModel(
                 var addedVisible = 0
                 var pageToLoad = currentStream.nextPage
                 var continuation = currentStream.bookmarkContinuation
+                var scanMode = currentStream.bookmarkScanMode
                 var attempts = 0
                 val strictFilterActive = minBookmarksAtStart > 0 ||
                     aiAtStart != SearchAiFilter.ALL ||
                     ratingAtStart != SearchRatingFilter.ALL
                 val maxAttempts = if (strictFilterActive) MAX_NARROW_AUTO_FILL_PAGES else MAX_AUTO_FILL_PAGES
-                val minVisibleTarget = if (existing.isEmpty()) INITIAL_MIN_VISIBLE_ITEMS else PAGINATE_MIN_VISIBLE_ITEMS
+                var minVisibleTarget = when {
+                    existing.isNotEmpty() -> PAGINATE_MIN_VISIBLE_ITEMS
+                    minBookmarksAtStart > 0 && scanMode == BookmarkScanMode.RAW_SCAN -> PAGINATE_MIN_VISIBLE_ITEMS
+                    else -> INITIAL_MIN_VISIBLE_ITEMS
+                }
                 var filteredAny = false
                 var filteredByConditions = currentStream.filteredByConditions
 
-                var firstProbeDone = false
                 fun commitProgress(endReached: Boolean, stillLoading: Boolean) {
                     val merged = if (accumulated.isEmpty()) existing else existing + accumulated
                     cache.putStream(
@@ -505,6 +516,7 @@ internal class SearchResultsViewModel(
                             items = merged,
                             nextPage = pageToLoad,
                             bookmarkContinuation = continuation,
+                            bookmarkScanMode = scanMode,
                             endReached = endReached,
                             filteredByConditions = filteredByConditions,
                         ),
@@ -514,6 +526,7 @@ internal class SearchResultsViewModel(
                             items = merged,
                             nextPage = pageToLoad,
                             bookmarkContinuation = continuation,
+                            bookmarkScanMode = scanMode,
                             endReached = endReached,
                             loading = stillLoading,
                             error = null,
@@ -539,6 +552,12 @@ internal class SearchResultsViewModel(
                         (strictFilterActive || dateAtStart != SearchDateRange.ALL)
                     ) filteredByConditions = true
                     continuation = pageResult.bookmarkContinuation
+                    if (pageResult.bookmarkScanMode != BookmarkScanMode.AUTO) {
+                        scanMode = pageResult.bookmarkScanMode
+                    }
+                    if (existing.isEmpty() && minBookmarksAtStart > 0 && scanMode == BookmarkScanMode.RAW_SCAN) {
+                        minVisibleTarget = PAGINATE_MIN_VISIBLE_ITEMS
+                    }
                     pageToLoad = pageResult.nextPage
                     attempts++
                     val sufficientBatch = if (strictFilterActive || filteredAny) {
@@ -555,80 +574,31 @@ internal class SearchResultsViewModel(
                 }
 
                 while (true) {
-                    val useParallelWindow = minBookmarksAtStart > 0 &&
-                        continuation == null &&
-                        firstProbeDone &&
-                        attempts < maxAttempts
-                    if (useParallelWindow) {
-                        val windowSize = (maxAttempts - attempts).coerceIn(1, MAX_PARALLEL_BOOKMARK_PAGES)
-                        val startPage = pageToLoad
-                        val outcomes = coroutineScope {
-                            (0 until windowSize).map { offset ->
-                                async {
-                                    val targetPage = startPage + offset
-                                    try {
-                                        Result.success(
-                                            dataSource.fetchStreamPage(
-                                                word = queryAtStart,
-                                                mode = modeAtStart,
-                                                slot = slot,
-                                                page = targetPage,
-                                                order = sortAtStart,
-                                                rating = ratingAtStart,
-                                                dateRange = dateAtStart,
-                                                aiFilter = aiAtStart,
-                                                minBookmarks = minBookmarksAtStart,
-                                                bookmarkContinuation = null,
-                                            ),
-                                        )
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Throwable) {
-                                        Result.failure(e)
-                                    }
-                                }
-                            }.awaitAll()
-                        }
-                        if (filterGeneration != genAtStart || queryGeneration != queryGenAtStart) return@launch
-                        var windowDone = false
-                        var windowEndReached = false
-                        var stopError: Throwable? = null
-                        for (outcome in outcomes) {
-                            val pageResult = outcome.getOrElse { err ->
-                                stopError = err
-                                break
-                            }
-                            windowEndReached = !pageResult.hasMore
-                            windowDone = consumePage(pageResult)
-                            if (windowDone || continuation != null) break
-                        }
-                        if (stopError != null) {
-                            if (accumulated.isNotEmpty()) {
-                                // Preserve already-verified matches from earlier pages and stop auto-fill cleanly.
-                                commitProgress(endReached = false, stillLoading = false)
-                                break
-                            }
-                            throw stopError
-                        }
-                        commitProgress(endReached = windowEndReached, stillLoading = !windowDone)
-                        if (windowDone) break
-                        continue
+                    if (attempts > 0 && autoFillPaceMs > 0L) {
+                        delay(autoFillPaceMs)
                     }
-
-                    val pageResult = dataSource.fetchStreamPage(
-                        word = queryAtStart,
-                        mode = modeAtStart,
-                        slot = slot,
-                        page = pageToLoad,
-                        order = sortAtStart,
-                        rating = ratingAtStart,
-                        dateRange = dateAtStart,
-                        aiFilter = aiAtStart,
-                        minBookmarks = minBookmarksAtStart,
-                        bookmarkContinuation = continuation,
-                    )
+                    val pageResult = try {
+                        dataSource.fetchStreamPage(
+                            word = queryAtStart,
+                            mode = modeAtStart,
+                            slot = slot,
+                            page = pageToLoad,
+                            order = sortAtStart,
+                            rating = ratingAtStart,
+                            dateRange = dateAtStart,
+                            aiFilter = aiAtStart,
+                            minBookmarks = minBookmarksAtStart,
+                            bookmarkContinuation = continuation,
+                            bookmarkScanMode = scanMode,
+                        )
+                    } catch (e: PixivException) {
+                        if (e.code == 429 && accumulated.isNotEmpty()) {
+                            commitProgress(endReached = false, stillLoading = false)
+                            break
+                        }
+                        throw e
+                    }
                     if (filterGeneration != genAtStart || queryGeneration != queryGenAtStart) return@launch
-                    firstProbeDone = true
                     val done = consumePage(pageResult)
                     if (!done && minBookmarksAtStart == 0) continue
 
@@ -862,6 +832,7 @@ internal class SearchResultsViewModel(
                 items = cached.items,
                 nextPage = cached.nextPage,
                 bookmarkContinuation = cached.bookmarkContinuation,
+                bookmarkScanMode = cached.bookmarkScanMode,
                 endReached = cached.endReached,
                 filteredByConditions = cached.filteredByConditions,
             )
@@ -899,10 +870,10 @@ internal class SearchResultsViewModel(
     private companion object {
         const val USER_TAB_INDEX = 3
         const val MAX_AUTO_FILL_PAGES = 4
-        const val MAX_BOOKMARK_WAVES = 4
-        const val MAX_EMPTY_BOOKMARK_WAVES = MAX_BOOKMARK_WAVES * 2
-        const val MAX_NARROW_AUTO_FILL_PAGES = 10
-        const val MAX_PARALLEL_BOOKMARK_PAGES = 3
+        const val MAX_BOOKMARK_WAVES = 2
+        const val MAX_EMPTY_BOOKMARK_WAVES = 3
+        const val MAX_NARROW_AUTO_FILL_PAGES = 4
+        const val DEFAULT_AUTO_FILL_PACE_MS = 350L
         const val INITIAL_MIN_VISIBLE_ITEMS = 12
         const val PAGINATE_MIN_VISIBLE_ITEMS = 6
     }

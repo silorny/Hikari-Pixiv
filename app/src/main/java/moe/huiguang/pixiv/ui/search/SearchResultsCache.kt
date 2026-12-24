@@ -6,6 +6,7 @@
 package moe.huiguang.pixiv.ui.search
 
 import moe.huiguang.pixiv.data.model.BookmarkContinuation
+import moe.huiguang.pixiv.data.model.BookmarkScanMode
 import moe.huiguang.pixiv.data.model.SearchItem
 import moe.huiguang.pixiv.data.model.TagMetadata
 import moe.huiguang.pixiv.data.model.UserSearchItem
@@ -29,6 +30,7 @@ class SearchResultsCache(
         val endReached: Boolean,
         val bookmarkContinuation: BookmarkContinuation? = null,
         val filteredByConditions: Boolean = false,
+        val bookmarkScanMode: BookmarkScanMode = BookmarkScanMode.AUTO,
     )
 
     data class UserEntry(

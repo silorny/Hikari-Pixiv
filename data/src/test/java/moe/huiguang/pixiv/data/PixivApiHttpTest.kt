@@ -1138,21 +1138,23 @@ class PixivApiHttpTest {
                         200 to """{"access_token":"t","expires_in":3600,"refresh_token":"r"}"""
                     }
                     "/v1/illust/detail" -> {
-                        illustCalls.incrementAndGet()
-                        Thread.sleep(80L)
-                        200 to APP_ILLUST_DETAIL_JSON
+                        val q = ex.requestURI.rawQuery.orEmpty()
+                        if ("illust_id=8889" in q) {
+                            val n = illustCalls.incrementAndGet()
+                            if (n == 2) {
+                                429 to """{"error":{"message":"Rate Limit Exceeded"}}"""
+                            } else {
+                                200 to APP_ILLUST_DETAIL_JSON
+                            }
+                        } else {
+                            illustCalls.incrementAndGet()
+                            Thread.sleep(80L)
+                            200 to APP_ILLUST_DETAIL_JSON
+                        }
                     }
                     "/v1/search/illust" -> {
-                        val n = searchCalls.incrementAndGet()
-                        if (n == 1) {
-                            // First attempt gets 429 -> loopback retries once after 30ms -> succeeds on n == 2.
-                            429 to """{"error":{"message":"Rate Limit Exceeded"}}"""
-                        } else if (n == 2) {
-                            200 to """{"illusts":[],"next_url":null}"""
-                        } else {
-                            // Persistent 429 -> triggers cooldown window.
-                            429 to """{"error":{"message":"Rate Limit Exceeded"}}"""
-                        }
+                        searchCalls.incrementAndGet()
+                        429 to """{"error":{"message":"Rate Limit Exceeded"}}"""
                     }
                     else -> 404 to "{}"
                 }
@@ -1186,18 +1188,12 @@ class PixivApiHttpTest {
             assertEquals("8888", api.illust("8888")?.id)
             assertEquals(1, illustCalls.get())
 
-            // Transient 429 automatically retries once and succeeds without triggering bogus OAuth refresh.
-            val recovered = api.search(
-                word = "test",
-                mode = SearchMode.KEYWORD,
-                page = 1,
-                limit = 10,
-            )
-            assertTrue(recovered.isEmpty())
-            assertEquals(2, searchCalls.get())
+            // Transient 429 on non-search GET automatically retries once and succeeds without OAuth refresh.
+            assertEquals("8888", api.illust("8889")?.id)
+            assertEquals(3, illustCalls.get())
             assertEquals(0, oauthRefreshCalls.get())
 
-            // Persistent 429 triggers cooldown so immediate subsequent calls short-circuit before hitting server.
+            // Search 429 does NOT auto-retry and immediately triggers cooldown for subsequent calls.
             var firstFail = false
             try {
                 api.search(word = "test2", mode = SearchMode.KEYWORD, page = 1, limit = 10)
@@ -1205,6 +1201,7 @@ class PixivApiHttpTest {
                 firstFail = true
             }
             assertTrue(firstFail)
+            assertEquals(1, searchCalls.get())
             val callsAfterCooldownTriggered = searchCalls.get()
 
             var shortCircuited = false

@@ -115,7 +115,7 @@ Built natively with Jetpack Compose & [COUI-Kit](https://github.com/ItosEO/COUI-
 
 - **Requirements**: Android 14+ (`minSdk = 34`, `targetSdk = 37`)
 - **Application ID**: `moe.huiguang.pixiv`
-- **Current Version**: `0.4.0.1`
+- **Current Version**: `0.4.0.2`
 
 1. Download the signed `app-release.apk` from [GitHub Releases](https://github.com/silorny/Hikari-Pixiv/releases) and install it on your device.
 2. On first launch, review and accept the User Agreement & Privacy Notice to enable network access and optional background notification polling.

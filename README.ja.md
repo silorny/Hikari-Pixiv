@@ -115,7 +115,7 @@
 
 - **動作環境**：Android 14 以上（`minSdk = 34`、`targetSdk = 37`）
 - **パッケージ名**：`moe.huiguang.pixiv`
-- **現行バージョン**：`0.4.0.1`
+- **現行バージョン**：`0.4.0.2`
 
 1. [GitHub Releases](https://github.com/silorny/Hikari-Pixiv/releases) から最新の署名済み `app-release.apk` をダウンロードしてインストールします。
 2. 初回起動時に利用規約およびプライバシーポリシーへ同意すると、通信機能とバックグラウンド通知ポーリングが有効になります。

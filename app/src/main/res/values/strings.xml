@@ -705,7 +705,7 @@
     <string name="dev_mock_tag_sky">青空</string>
     <string name="dev_mock_tag_fantasy">幻想</string>
     <string name="dev_mock_tag_light">光影练习</string>
-    <string name="update_current_release_notes">绘光 v0.4.0.1 更新说明\n🐛 问题修复\n• 小说阅读器翻页模式：修复连续点击左右边缘翻页不畅的问题，提升连续滑动跟手度；点击左右边缘翻页时不再反复弹出或收起工具栏。\n• 双语模式标题：修复小说标题重复显示的问题，顶栏仅保留原标题，正文标题区清晰对照展示译文与原标题。\n• 双语模式分隔符：修复「***」「――――」「◇」等纯符号分隔行被误翻译并重复显示的问题。\n\n✨ 体验优化与新增\n• 小说阅读器「翻页动画」新增 3 种效果：「仿真」「段落接续」「覆盖」（保留原有「滑动」）。\n• 小说阅读器附图查看支持一镜到底过渡动画，并优化大图加载与多图切换返回时的画面衔接。\n• 优化小说阅读器顶栏全文搜索栏的展开与收起动画。\n• 系列小说正文末尾新增系列导航卡片，展示下一话封面、标题、所属系列与作者，支持直接「继续阅读」或「查看系列全部话数」；若为最新一话则提示「本话为系列最新」。\n\n🙏 致谢\n• 「段落接续」翻页动画的交互创意受开源项目 mikufoxxx/Wenku8_Flutter（https://github.com/mikufoxxx/Wenku8_Flutter）启发，特此致谢。</string>
+    <string name="update_current_release_notes">绘光 v0.4.0.2 更新说明\n🐛 问题修复\n• 小说搜索：修复在「标题」「标题、说明文字」模式下搜索小说（各排序方式）时出现 HTTP 400 错误的问题。\n• 收藏筛选：修复热门标签（如「女の子」）开启收藏筛选（如 500+、1000+、10000+）时返回空结果的问题，同时保持更高收藏数档位的作品完整包含、冷门标签正常返回结果。\n\n✨ 体验优化\n• 优化收藏筛选时的加载速度与请求节奏，显著降低高收藏门槛筛选时触发平台限流与风控的概率。</string>
     <string name="process_text_open_with_huiguang">用绘光打开</string>
     <string name="external_link_resolving">正在解析链接…</string>
     <string name="external_link_unsupported">未识别到支持的 Pixiv 链接或 ID</string>

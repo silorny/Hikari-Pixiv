@@ -139,4 +139,57 @@ class MultiTagQueryTest {
 
         assertNull(MultiTagQuery.splitDraftOnSpace("初音ミク"))
     }
+
+    @Test
+    fun `appendBookmarkMilestoneClause covers presets, higher tiers, OR precedence, and length guards`() {
+        assertNull(MultiTagQuery.appendBookmarkMilestoneClause("", 500))
+        assertNull(MultiTagQuery.appendBookmarkMilestoneClause("女の子", 0))
+        assertNull(MultiTagQuery.appendBookmarkMilestoneClause("女の子 1000users入り", 500))
+
+        assertEquals("女の子 users入り", MultiTagQuery.appendBookmarkMilestoneClause("女の子", 100))
+        assertEquals("女の子 users入り", MultiTagQuery.appendBookmarkMilestoneClause("女の子", 250))
+        assertEquals(
+            "女の子 (500users入り OR 1000users入り OR 5000users入り OR 10000users入り OR 30000users入り OR 50000users入り OR 100000users入り)",
+            MultiTagQuery.appendBookmarkMilestoneClause("女の子", 500),
+        )
+        assertEquals(
+            "東方Project 博麗霊夢 (1000users入り OR 5000users入り OR 10000users入り OR 30000users入り OR 50000users入り OR 100000users入り)",
+            MultiTagQuery.appendBookmarkMilestoneClause("東方Project 博麗霊夢", 1000),
+        )
+        assertEquals(
+            "女の子 (5000users入り OR 10000users入り OR 30000users入り OR 50000users入り OR 100000users入り)",
+            MultiTagQuery.appendBookmarkMilestoneClause("女の子", 7500),
+        )
+        assertEquals(
+            "女の子 (10000users入り OR 30000users入り OR 50000users入り OR 100000users入り)",
+            MultiTagQuery.appendBookmarkMilestoneClause("女の子", 10000),
+        )
+        assertEquals(
+            "(朝 OR 夕) (500users入り OR 1000users入り OR 5000users入り OR 10000users入り OR 30000users入り OR 50000users入り OR 100000users入り)",
+            MultiTagQuery.appendBookmarkMilestoneClause("~#朝 ~#夕", 500),
+        )
+        assertEquals(
+            "海 -夜 (朝 OR 夕) (500users入り OR 1000users入り OR 5000users入り OR 10000users入り OR 30000users入り OR 50000users入り OR 100000users入り)",
+            MultiTagQuery.appendBookmarkMilestoneClause("海 ~#朝 ~#夕 -夜", 500),
+        )
+        assertEquals(
+            "(朝(时段) OR 夕(时段)) (1000users入り OR 5000users入り OR 10000users入り OR 30000users入り OR 50000users入り OR 100000users入り)",
+            MultiTagQuery.appendBookmarkMilestoneClause("~#朝(时段) ~#夕(时段)", 1000),
+        )
+        assertNull(MultiTagQuery.appendBookmarkMilestoneClause("a".repeat(240), 500))
+    }
+
+    @Test
+    fun `matchesExactTags and inferMilestoneBookmarkFloor evaluate tag semantics accurately`() {
+        val tags = listOf("白髪", "女の子1000users入り", "オリジナル")
+        assertTrue(MultiTagQuery.matchesExactTags(tags, "白髪"))
+        assertFalse(MultiTagQuery.matchesExactTags(tags, "女の子"))
+        assertTrue(MultiTagQuery.matchesExactTags(tags, "白髪 ~#猫耳 ~#オリジナル"))
+        assertFalse(MultiTagQuery.matchesExactTags(tags, "白髪 -オリジナル"))
+        assertFalse(MultiTagQuery.matchesExactTags(tags, "白髪 ~#猫耳 ~#犬耳"))
+
+        assertEquals(1000, MultiTagQuery.inferMilestoneBookmarkFloor(tags))
+        assertEquals(50000, MultiTagQuery.inferMilestoneBookmarkFloor(listOf("500users入り", "東方50000users入り")))
+        assertEquals(-1, MultiTagQuery.inferMilestoneBookmarkFloor(listOf("女の子", "users入り")))
+    }
 }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import moe.huiguang.pixiv.data.model.BookmarkItem
+import moe.huiguang.pixiv.data.model.BookmarkScanMode
 import moe.huiguang.pixiv.data.model.COMMENT_TEXT_LIMIT
 import moe.huiguang.pixiv.data.model.CommentEmoji
 import moe.huiguang.pixiv.data.model.CommentPage
@@ -1142,6 +1143,7 @@ internal class PixivAppApi(
         category: SearchCategory? = null,
         aiFilter: SearchAiFilter = SearchAiFilter.ALL,
         minBookmarks: Int = 0,
+        bookmarkScanMode: BookmarkScanMode = BookmarkScanMode.AUTO,
     ): SearchStreamPage = withContext(Dispatchers.IO) {
         if (word.isBlank()) return@withContext SearchStreamPage(emptyList(), hasMore = false, nextPage = page)
         val result = fetchAppSearchStreamJson(
@@ -1155,22 +1157,33 @@ internal class PixivAppApi(
             dateRange = dateRange,
             aiFilter = aiFilter,
             minBookmarks = minBookmarks,
-        ) ?: return@withContext SearchStreamPage(emptyList(), hasMore = false, nextPage = page + 1)
-        val (json, isPreview) = result
-        val rawArr = json.optJSONArray("illusts")
+            novel = false,
+            bookmarkScanMode = bookmarkScanMode,
+        ) ?: return@withContext SearchStreamPage(
+            emptyList(), hasMore = false, nextPage = page + 1, bookmarkScanMode = bookmarkScanMode,
+        )
+        val rawArr = result.json.optJSONArray("illusts")
         val rawCount = rawArr?.length() ?: 0
-        val hasMore = !isPreview && hasAppSearchNextPage(json, rawCount)
+        val hasMore = !result.isPreview && hasAppSearchNextPage(result.json, rawCount)
         val parsed = parseIllustList(rawArr)
         val byCategory = when (category) {
             SearchCategory.ILLUST -> parsed.filter { it.category == SearchCategory.ILLUST }
             SearchCategory.MANGA -> parsed.filter { it.category == SearchCategory.MANGA }
             else -> parsed
         }
-        val filtered = filterSearchResults(byCategory, rating, aiFilter, minBookmarks)
+        val exactFiltered = if (result.verifyExactTags) {
+            byCategory.filter { MultiTagQuery.matchesExactTags(it.tags, word) }
+        } else {
+            byCategory
+        }
+        val filtered = filterSearchResults(exactFiltered, rating, aiFilter, minBookmarks)
         SearchStreamPage(
             items = if (limit > 0) filtered.take(limit) else filtered,
-            hasMore = hasMore, nextPage = page + 1, rawCount = rawCount,
+            hasMore = hasMore,
+            nextPage = page + 1,
+            rawCount = rawCount,
             filteredByConditions = filtered.size < byCategory.size,
+            bookmarkScanMode = result.scanMode,
         )
     }
 
@@ -1184,6 +1197,7 @@ internal class PixivAppApi(
         dateRange: SearchDateRange = SearchDateRange.ALL,
         aiFilter: SearchAiFilter = SearchAiFilter.ALL,
         minBookmarks: Int = 0,
+        bookmarkScanMode: BookmarkScanMode = BookmarkScanMode.AUTO,
     ): SearchStreamPage = withContext(Dispatchers.IO) {
         if (word.isBlank()) return@withContext SearchStreamPage(emptyList(), hasMore = false, nextPage = page)
         val result = fetchAppSearchStreamJson(
@@ -1197,13 +1211,21 @@ internal class PixivAppApi(
             dateRange = dateRange,
             aiFilter = aiFilter,
             minBookmarks = minBookmarks,
-        ) ?: return@withContext SearchStreamPage(emptyList(), hasMore = false, nextPage = page + 1)
-        val (json, isPreview) = result
-        val rawArr = json.optJSONArray("novels")
+            novel = true,
+            bookmarkScanMode = bookmarkScanMode,
+        ) ?: return@withContext SearchStreamPage(
+            emptyList(), hasMore = false, nextPage = page + 1, bookmarkScanMode = bookmarkScanMode,
+        )
+        val rawArr = result.json.optJSONArray("novels")
         val rawCount = rawArr?.length() ?: 0
-        val hasMore = !isPreview && hasAppSearchNextPage(json, rawCount)
+        val hasMore = !result.isPreview && hasAppSearchNextPage(result.json, rawCount)
         val parsed = parseNovelList(rawArr)
-        val filtered = filterSearchResults(parsed, rating, aiFilter, minBookmarks).let { list ->
+        val exactFiltered = if (result.verifyExactTags) {
+            parsed.filter { MultiTagQuery.matchesExactTags(it.tags, word) }
+        } else {
+            parsed
+        }
+        val filtered = filterSearchResults(exactFiltered, rating, aiFilter, minBookmarks).let { list ->
             if (limit > 0) list.take(limit) else list
         }
         SearchStreamPage(
@@ -1212,6 +1234,7 @@ internal class PixivAppApi(
             nextPage = page + 1,
             rawCount = rawCount,
             filteredByConditions = filtered.size < parsed.size,
+            bookmarkScanMode = result.scanMode,
         )
     }
 
@@ -1280,9 +1303,17 @@ internal class PixivAppApi(
             }
         }
 
+    private data class AppSearchFetchResult(
+        val json: JSONObject,
+        val isPreview: Boolean,
+        val scanMode: BookmarkScanMode,
+        val verifyExactTags: Boolean = false,
+    )
+
     /**
-     * Keep the original query when a numeric minimum is unavailable. Community milestone
-     * tags can be missing or replaced by higher tiers, so only counts determine eligibility.
+     * Prefers native `bookmark_num_min` when available (Pixiv Premium). When rejected or
+     * silently ignored, accelerates tag searches with a multi-tier `users入り` OR-group while
+     * falling back to raw scanning on page 1 if no milestone-tagged works exist.
      */
     private suspend fun fetchAppSearchStreamJson(
         searchPath: String,
@@ -1295,45 +1326,176 @@ internal class PixivAppApi(
         dateRange: SearchDateRange,
         aiFilter: SearchAiFilter,
         minBookmarks: Int,
-    ): Pair<JSONObject, Boolean>? {
+        novel: Boolean = false,
+        bookmarkScanMode: BookmarkScanMode = BookmarkScanMode.AUTO,
+    ): AppSearchFetchResult? {
         fun parsePage(body: String): JSONObject = parseSearchResponse(body).also {
             if (it.optJSONArray(arrayKey) == null) throw PixivException("network")
         }
+
         val popular = order == SearchSortOrder.POPULAR
-        if (!popular || popularSortSupported != false) {
-            val tryMinimum = minBookmarks > 0 && !bookmarkMinUnavailable
-            var serverMin = if (tryMinimum) minBookmarks else 0
-            while (true) {
-                val query = buildSearchQueryParams(
-                    word = word,
-                    mode = mode,
-                    page = page,
-                    order = order,
-                    dateRange = dateRange,
-                    aiFilter = aiFilter,
-                    minBookmarks = serverMin,
+        val canUseMilestone = minBookmarks > 0 &&
+            mode.tagScope &&
+            !popular &&
+            bookmarkScanMode != BookmarkScanMode.RAW_SCAN
+        val milestoneWord = if (canUseMilestone) {
+            MultiTagQuery.appendBookmarkMilestoneClause(word, minBookmarks)
+        } else {
+            null
+        }
+        val milestoneMode = if (mode == SearchMode.EXACT) SearchMode.TAG else mode
+
+        suspend fun fetchMilestonePage(clauseWord: String): JSONObject {
+            val query = buildSearchQueryParams(
+                word = clauseWord,
+                mode = milestoneMode,
+                page = page,
+                order = order,
+                dateRange = dateRange,
+                aiFilter = aiFilter,
+                minBookmarks = 0,
+                novel = novel,
+            )
+            val (code, body) = getAppJson("$searchPath?$query")
+            if (code != 200) throw PixivException("HTTP $code", code)
+            return parsePage(body)
+        }
+
+        suspend fun fetchRawPage(): JSONObject {
+            val query = buildSearchQueryParams(
+                word = word,
+                mode = mode,
+                page = page,
+                order = order,
+                dateRange = dateRange,
+                aiFilter = aiFilter,
+                minBookmarks = 0,
+                novel = novel,
+            )
+            val (code, body) = getAppJson("$searchPath?$query")
+            if (code != 200) throw PixivException("HTTP $code", code)
+            return parsePage(body)
+        }
+
+        // Case 1: popular sort already known unavailable -> popular-preview directly.
+        if (popular && popularSortSupported == false) {
+            if (page > 1) return null
+            val previewQuery = buildSearchQueryParams(
+                word = word,
+                mode = mode,
+                page = 1,
+                order = order,
+                dateRange = dateRange,
+                aiFilter = aiFilter,
+                minBookmarks = 0,
+                includeSortAndOffset = false,
+                novel = novel,
+            )
+            val (pCode, pBody) = getAppJson("$previewPath?$previewQuery")
+            if (pCode == 429) throw PixivException("HTTP 429", 429)
+            if (pCode != 200) throw PixivException("HTTP $pCode", pCode)
+            return AppSearchFetchResult(
+                json = parsePage(pBody),
+                isPreview = true,
+                scanMode = BookmarkScanMode.RAW_SCAN,
+            )
+        }
+
+        // Case 2: stream already locked to MILESTONE_TAGS on an earlier page.
+        if (bookmarkScanMode == BookmarkScanMode.MILESTONE_TAGS && milestoneWord != null) {
+            return AppSearchFetchResult(
+                json = fetchMilestonePage(milestoneWord),
+                isPreview = false,
+                scanMode = BookmarkScanMode.MILESTONE_TAGS,
+                verifyExactTags = mode == SearchMode.EXACT,
+            )
+        }
+
+        // Case 3: non-Premium already detected in this session -> go straight to MILESTONE_TAGS.
+        if (bookmarkScanMode == BookmarkScanMode.AUTO && bookmarkMinUnavailable && milestoneWord != null) {
+            val milestoneJson = fetchMilestonePage(milestoneWord)
+            if (page == 1 && (milestoneJson.optJSONArray(arrayKey)?.length() ?: 0) == 0) {
+                return AppSearchFetchResult(
+                    json = fetchRawPage(),
+                    isPreview = false,
+                    scanMode = BookmarkScanMode.RAW_SCAN,
                 )
-                val (code, body) = getAppJson("$searchPath?$query")
-                if (code == 200) {
-                    val json = parsePage(body)
-                    if (popular) popularSortSupported = true
-                    val ignored = serverMin > 0 && arrayHasItemBelowMinBookmarks(json.optJSONArray(arrayKey), serverMin)
-                    if (ignored || (tryMinimum && serverMin == 0)) {
-                        // This page is still usable. Filter it locally and skip the parameter on later pages.
-                        bookmarkMinUnavailable = true
-                    }
-                    return json to false
-                }
-                if (code != 400 && code != 403) throw PixivException("HTTP $code", code)
-                if (serverMin > 0) {
-                    // Retry once without the minimum before attributing rejection to popular sort.
-                    serverMin = 0
-                    continue
-                }
-                if (!popular) throw PixivException("HTTP $code", code)
-                popularSortSupported = false
-                break
             }
+            return AppSearchFetchResult(
+                json = milestoneJson,
+                isPreview = false,
+                scanMode = BookmarkScanMode.MILESTONE_TAGS,
+                verifyExactTags = mode == SearchMode.EXACT,
+            )
+        }
+
+        // Case 4: default / first Premium probe / RAW_SCAN / KEYWORD / TITLE / POPULAR.
+        val tryMinimum = minBookmarks > 0 && !bookmarkMinUnavailable && bookmarkScanMode != BookmarkScanMode.RAW_SCAN
+        var serverMin = if (tryMinimum) minBookmarks else 0
+        while (true) {
+            val query = buildSearchQueryParams(
+                word = word,
+                mode = mode,
+                page = page,
+                order = order,
+                dateRange = dateRange,
+                aiFilter = aiFilter,
+                minBookmarks = serverMin,
+                novel = novel,
+            )
+            val (code, body) = getAppJson("$searchPath?$query")
+            if (code == 200) {
+                val json = parsePage(body)
+                if (popular) popularSortSupported = true
+                val ignored = serverMin > 0 && arrayHasItemBelowMinBookmarks(json.optJSONArray(arrayKey), serverMin)
+                if (ignored) {
+                    bookmarkMinUnavailable = true
+                    if (page == 1 && milestoneWord != null && bookmarkScanMode == BookmarkScanMode.AUTO) {
+                        val milestoneJson = fetchMilestonePage(milestoneWord)
+                        if ((milestoneJson.optJSONArray(arrayKey)?.length() ?: 0) > 0) {
+                            return AppSearchFetchResult(
+                                json = milestoneJson,
+                                isPreview = false,
+                                scanMode = BookmarkScanMode.MILESTONE_TAGS,
+                                verifyExactTags = mode == SearchMode.EXACT,
+                            )
+                        }
+                        return AppSearchFetchResult(
+                            json = json,
+                            isPreview = false,
+                            scanMode = BookmarkScanMode.RAW_SCAN,
+                        )
+                    }
+                } else if (tryMinimum && serverMin == 0) {
+                    bookmarkMinUnavailable = true
+                }
+                val resolvedScan = when {
+                    minBookmarks <= 0 -> BookmarkScanMode.AUTO
+                    bookmarkScanMode == BookmarkScanMode.RAW_SCAN || bookmarkMinUnavailable -> BookmarkScanMode.RAW_SCAN
+                    else -> BookmarkScanMode.AUTO
+                }
+                return AppSearchFetchResult(json = json, isPreview = false, scanMode = resolvedScan)
+            }
+            if (code != 400 && code != 403) throw PixivException("HTTP $code", code)
+            if (serverMin > 0) {
+                bookmarkMinUnavailable = true
+                if (page == 1 && milestoneWord != null && bookmarkScanMode == BookmarkScanMode.AUTO) {
+                    val milestoneJson = fetchMilestonePage(milestoneWord)
+                    if ((milestoneJson.optJSONArray(arrayKey)?.length() ?: 0) > 0) {
+                        return AppSearchFetchResult(
+                            json = milestoneJson,
+                            isPreview = false,
+                            scanMode = BookmarkScanMode.MILESTONE_TAGS,
+                            verifyExactTags = mode == SearchMode.EXACT,
+                        )
+                    }
+                }
+                serverMin = 0
+                continue
+            }
+            if (!popular) throw PixivException("HTTP $code", code)
+            popularSortSupported = false
+            break
         }
         if (page > 1) return null
         val previewQuery = buildSearchQueryParams(
@@ -1345,11 +1507,16 @@ internal class PixivAppApi(
             aiFilter = aiFilter,
             minBookmarks = 0,
             includeSortAndOffset = false,
+            novel = novel,
         )
         val (pCode, pBody) = getAppJson("$previewPath?$previewQuery")
         if (pCode == 429) throw PixivException("HTTP 429", 429)
         if (pCode != 200) throw PixivException("HTTP $pCode", pCode)
-        return parsePage(pBody) to true
+        return AppSearchFetchResult(
+            json = parsePage(pBody),
+            isPreview = true,
+            scanMode = BookmarkScanMode.RAW_SCAN,
+        )
     }
 
     private fun buildSearchQueryParams(
@@ -1361,9 +1528,10 @@ internal class PixivAppApi(
         aiFilter: SearchAiFilter = SearchAiFilter.ALL,
         minBookmarks: Int = 0,
         includeSortAndOffset: Boolean = true,
+        novel: Boolean = false,
     ): String {
         val enc = URLEncoder.encode(MultiTagQuery.toPixivQuery(word), "UTF-8")
-        val target = mode.appTarget
+        val target = mode.appTarget(novel)
         val sort = when (order) {
             SearchSortOrder.NEWEST -> "date_desc"
             SearchSortOrder.OLDEST -> "date_asc"
@@ -2296,7 +2464,7 @@ internal class PixivAppApi(
 
                 if (code == 429) {
                     val retryAfterMs = resp.retryAfterSeconds?.times(1000L)
-                    if (formBody == null && !retriedRateLimit && attempt == 0 &&
+                    if (formBody == null && !url.contains("/v1/search/") && !retriedRateLimit && attempt == 0 &&
                         (retryAfterMs == null || retryAfterMs <= MAX_AUTO_RETRY_AFTER_MS)
                     ) {
                         retriedRateLimit = true

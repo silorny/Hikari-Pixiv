@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import moe.huiguang.pixiv.data.model.BookmarkContinuation
+import moe.huiguang.pixiv.data.model.BookmarkScanMode
 import moe.huiguang.pixiv.data.model.SearchAiFilter
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchDateRange
@@ -18,6 +19,7 @@ import moe.huiguang.pixiv.data.model.SearchStreamPage
 import moe.huiguang.pixiv.data.model.TagMetadata
 import moe.huiguang.pixiv.data.model.UserSearchItem
 import moe.huiguang.pixiv.data.model.UserSearchResult
+import moe.huiguang.pixiv.data.net.PixivException
 import moe.huiguang.pixiv.data.store.ContentFilter
 import moe.huiguang.pixiv.data.store.ContentFilterPolicy
 import org.junit.Assert.assertEquals
@@ -33,6 +35,8 @@ class SearchResultsViewModelTest {
         val userCalls = mutableListOf<Int>()
         var metadataCalls = 0
         var lastContinuation: BookmarkContinuation? = null
+        var lastScanMode: BookmarkScanMode? = null
+        val observedScanModes = mutableListOf<BookmarkScanMode>()
 
         var streamHandler: suspend (
             word: String,
@@ -81,8 +85,11 @@ class SearchResultsViewModelTest {
             aiFilter: SearchAiFilter,
             minBookmarks: Int,
             bookmarkContinuation: BookmarkContinuation?,
+            bookmarkScanMode: BookmarkScanMode,
         ): SearchStreamPage {
             lastContinuation = bookmarkContinuation
+            lastScanMode = bookmarkScanMode
+            observedScanModes += bookmarkScanMode
             streamCalls += Triple(slot, page, order)
             return streamHandler(word, mode, slot, page, order, rating, dateRange, aiFilter, minBookmarks)
         }
@@ -196,6 +203,7 @@ class SearchResultsViewModelTest {
                 initialDateRange = SearchDateRange.ALL,
                 initialWorkFilter = ContentFilter(r18 = ContentFilterPolicy.FILTER),
                 coroutineScopeOverride = scope,
+                autoFillPaceMs = 0L,
             )
 
             vm.ensureTabLoaded(0)
@@ -503,11 +511,12 @@ class SearchResultsViewModelTest {
                 initialWorkFilter = ContentFilter(),
                 initialMinBookmarks = 1000,
                 coroutineScopeOverride = scope,
+                autoFillPaceMs = 0L,
             )
             vm.ensureTabLoaded(0)
             val stream = vm.uiState.value.streams.getValue(SearchStreamSlot.ILLUST)
-            // Page 1 runs first, then pages 2..4 run in a bounded parallel window; page 4 is not consumed once 12 items arrive.
-            assertEquals(listOf(1, 2, 3, 4), ds.streamCalls.map { it.second }.sorted())
+            // Sequential auto-fill accumulates 12 visible items across pages 1..3 and stops cleanly.
+            assertEquals(listOf(1, 2, 3), ds.streamCalls.map { it.second })
             assertEquals(12, stream.items.size)
             assertEquals((0..11).map { "item-$it" }, stream.items.map { it.id })
             assertEquals(4, stream.nextPage)
@@ -524,10 +533,11 @@ class SearchResultsViewModelTest {
                 assertEquals(10000, minimum)
                 val match = sampleWork("high", SearchCategory.ILLUST).copy(bookmarkCount = 12000)
                 SearchStreamPage(
-                    items = if (page == 11) listOf(match) else emptyList(),
-                    hasMore = page < 11,
+                    items = if (page == 5) listOf(match) else emptyList(),
+                    hasMore = page < 5,
                     nextPage = page + 1,
                     rawCount = 30,
+                    bookmarkScanMode = BookmarkScanMode.MILESTONE_TAGS,
                 )
             }
         }
@@ -544,6 +554,7 @@ class SearchResultsViewModelTest {
             initialWorkFilter = ContentFilter(),
             initialMinBookmarks = 10000,
             coroutineScopeOverride = scope,
+            autoFillPaceMs = 0L,
         )
         try {
             val slot = SearchStreamSlot.ILLUST
@@ -552,10 +563,11 @@ class SearchResultsViewModelTest {
             val empty = vm.uiState.value.streams.getValue(slot)
             assertTrue(empty.items.isEmpty())
             assertFalse(empty.endReached)
-            assertEquals(11, empty.nextPage)
+            assertEquals(5, empty.nextPage)
+            assertEquals(BookmarkScanMode.MILESTONE_TAGS, empty.bookmarkScanMode)
             val restored = createViewModel()
             restored.ensureTabLoaded(0)
-            assertEquals((1..10).toList(), ds.streamCalls.map { it.second })
+            assertEquals((1..4).toList(), ds.streamCalls.map { it.second })
             assertEquals(empty, restored.uiState.value.streams.getValue(slot))
             assertEquals(SearchEmptyReason.FILTERED, restored.uiState.value.streams.getValue(slot).emptyReason(0))
 
@@ -563,15 +575,16 @@ class SearchResultsViewModelTest {
             val result = restored.uiState.value.streams.getValue(slot)
             assertEquals(listOf("high"), result.items.map { it.id })
             assertTrue(result.endReached)
+            assertEquals(BookmarkScanMode.MILESTONE_TAGS, ds.lastScanMode)
             restored.loadNextStreamPage(slot)
-            assertEquals((1..11).toList(), ds.streamCalls.map { it.second })
+            assertEquals((1..5).toList(), ds.streamCalls.map { it.second })
         } finally {
             scope.cancel()
         }
     }
 
     @Test
-    fun `empty web waves scan past twelve works but stop with a resumable cursor`() = runBlocking {
+    fun `empty web waves stop after bounded budget with a resumable cursor`() = runBlocking {
         val ds = FakeSearchDataSource().apply {
             streamHandler = { _, _, _, _, _, _, _, _, _ ->
                 val next = sampleWork("next-${streamCalls.size}", SearchCategory.ILLUST)
@@ -584,14 +597,14 @@ class SearchResultsViewModelTest {
                 initialQuery = "sky", initialMode = SearchMode.TAG, dataSource = ds, cache = SearchResultsCache(),
                 initialSortOrder = SearchSortOrder.NEWEST, initialRatingFilter = SearchRatingFilter.ALL,
                 initialDateRange = SearchDateRange.ALL, initialWorkFilter = ContentFilter(),
-                initialMinBookmarks = 250, coroutineScopeOverride = scope,
+                initialMinBookmarks = 250, coroutineScopeOverride = scope, autoFillPaceMs = 0L,
             )
             vm.ensureTabLoaded(0)
             val state = vm.uiState.value.streams.getValue(SearchStreamSlot.ILLUST)
             assertFalse(state.loading)
             assertFalse(state.endReached)
-            assertEquals(8, ds.streamCalls.size)
-            assertEquals("next-8", state.bookmarkContinuation?.candidates?.single()?.id)
+            assertEquals(3, ds.streamCalls.size)
+            assertEquals("next-3", state.bookmarkContinuation?.candidates?.single()?.id)
         } finally {
             scope.cancel()
         }
@@ -619,7 +632,7 @@ class SearchResultsViewModelTest {
             initialQuery = "風景", initialMode = SearchMode.TAG, dataSource = ds, cache = cache,
             initialSortOrder = SearchSortOrder.NEWEST, initialRatingFilter = SearchRatingFilter.ALL,
             initialDateRange = SearchDateRange.ALL, initialWorkFilter = ContentFilter(),
-            initialMinBookmarks = 1000, coroutineScopeOverride = scope,
+            initialMinBookmarks = 1000, coroutineScopeOverride = scope, autoFillPaceMs = 0L,
         )
         try {
             val original = createViewModel()
@@ -710,7 +723,7 @@ class SearchResultsViewModelTest {
     }
 
     @Test
-    fun `parallel bookmark window preserves ascending page order and stops cleanly on hasMore false`() = runBlocking {
+    fun `sequential bookmark scan preserves ascending page order and stops cleanly on hasMore false`() = runBlocking {
         val ds = FakeSearchDataSource().apply {
             streamHandler = { _, _, _, page, _, _, _, _, _ ->
                 when (page) {
@@ -733,12 +746,65 @@ class SearchResultsViewModelTest {
                 initialWorkFilter = ContentFilter(),
                 initialMinBookmarks = 1000,
                 coroutineScopeOverride = scope,
+                autoFillPaceMs = 0L,
             )
             vm.ensureTabLoaded(0)
             val stream = vm.uiState.value.streams.getValue(SearchStreamSlot.ILLUST)
             assertEquals(listOf("p1", "p2"), stream.items.map { it.id })
+            assertEquals(listOf(1, 2), ds.streamCalls.map { it.second })
             assertTrue(stream.endReached)
             assertEquals(3, stream.nextPage)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `http 429 stops auto-fill immediately and preserves partial accumulated matches`() = runBlocking {
+        val ds = FakeSearchDataSource().apply {
+            streamHandler = { _, _, _, page, _, _, _, _, _ ->
+                if (page == 1) {
+                    SearchStreamPage(
+                        items = listOf(sampleWork("ok-1", SearchCategory.ILLUST)),
+                        hasMore = true,
+                        nextPage = 2,
+                        rawCount = 30,
+                        bookmarkScanMode = BookmarkScanMode.RAW_SCAN,
+                    )
+                } else {
+                    throw PixivException("HTTP 429", 429)
+                }
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val vm = SearchResultsViewModel(
+                initialQuery = "sky",
+                initialMode = SearchMode.TAG,
+                dataSource = ds,
+                cache = SearchResultsCache(),
+                initialSortOrder = SearchSortOrder.NEWEST,
+                initialRatingFilter = SearchRatingFilter.ALL,
+                initialDateRange = SearchDateRange.ALL,
+                initialWorkFilter = ContentFilter(),
+                initialMinBookmarks = 1000,
+                coroutineScopeOverride = scope,
+                autoFillPaceMs = 0L,
+            )
+            vm.ensureTabLoaded(0)
+            val partial = vm.uiState.value.streams.getValue(SearchStreamSlot.ILLUST)
+            assertEquals(listOf("ok-1"), partial.items.map { it.id })
+            assertEquals(listOf(1, 2), ds.streamCalls.map { it.second })
+            assertFalse(partial.loading)
+            assertFalse(partial.endReached)
+            assertEquals(null, partial.error)
+            assertEquals(BookmarkScanMode.RAW_SCAN, partial.bookmarkScanMode)
+
+            // When no items were accumulated on the next call, 429 surfaces as error immediately.
+            vm.loadNextStreamPage(SearchStreamSlot.ILLUST)
+            val failed = vm.uiState.value.streams.getValue(SearchStreamSlot.ILLUST)
+            assertNotNull(failed.error)
+            assertEquals(listOf(1, 2, 2), ds.streamCalls.map { it.second })
         } finally {
             scope.cancel()
         }

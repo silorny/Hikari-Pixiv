@@ -485,6 +485,85 @@ class AppUpdateServiceTest {
         assertEquals(parsed["en"], release.releaseNotesFor("ar-SA"))
     }
 
+    @Test
+    fun `v0_4_0_2 four-language release notes parse cleanly with ar falling back to en`() {
+        val body = """
+            <details open>
+            <summary>简体中文</summary>
+
+            ### 🐛 问题修复
+            - 小说搜索：修复在「标题」「标题、说明文字」模式下搜索小说（各排序方式）时出现 HTTP 400 错误的问题。
+            - 收藏筛选：修复热门标签（如「女の子」）开启收藏筛选（如 500+、1000+、10000+）时返回空结果的问题，同时保持更高收藏数档位的作品完整包含、冷门标签正常返回结果。
+
+            ### ✨ 体验优化
+            - 优化收藏筛选时的加载速度与请求节奏，显著降低高收藏门槛筛选时触发平台限流与风控的概率。
+
+            </details>
+
+            <details>
+            <summary>繁體中文（香港）</summary>
+
+            ### 🐛 問題修復
+            - 小說搜尋：修復在「標題」「標題、說明文字」模式下搜尋小說（各排序方式）時出現 HTTP 400 錯誤的問題。
+            - 收藏篩選：修復熱門標籤（如「女の子」）開啟收藏篩選（如 500+、1000+、10000+）時返回空結果的問題，同時保持更高收藏數檔位的作品完整包含、冷門標籤正常返回結果。
+
+            ### ✨ 體驗優化
+            - 優化收藏篩選時的載入速度與請求節奏，顯著降低高收藏門檻篩選時觸發平台限流與風控的機率。
+
+            </details>
+
+            <details>
+            <summary>English</summary>
+
+            ### 🐛 Bug Fixes
+            - Novel search: fixed HTTP 400 errors when searching novels in Title or Title and caption mode across all sort orders.
+            - Bookmark filter: fixed popular tags (e.g., "女の子") returning no results when bookmark filters (such as 500+, 1000+, or 10000+) are enabled, while continuing to include higher bookmark tiers and keeping less-common tags working properly.
+
+            ### ✨ Improvements
+            - Improved loading speed and request pacing for bookmark-filtered searches, significantly reducing rate-limiting and risk-control triggers under high bookmark thresholds.
+
+            </details>
+
+            <details>
+            <summary>日本語</summary>
+
+            ### 🐛 不具合修正
+            - 小説検索：「タイトル」「タイトル・キャプション」モードで小説を検索した際、すべての並び替え順で HTTP 400 エラーが発生する問題を修正しました。
+            - ブックマーク数：人気タグ（例：「女の子」）でブックマーク数フィルター（500+、1000+、10000+ など）を有効にした際に結果が 0 件になる問題を修正しました。より高いブックマーク数帯の作品も漏れなく含め、マイナーなタグでも引き続き正常に取得できます。
+
+            ### ✨ 改善
+            - ブックマーク数フィルター時の読み込み速度とリクエスト間隔を改善し、高いブックマーク数条件でのレート制限やアクセス制限の発動を大幅に抑えました。
+
+            </details>
+        """.trimIndent()
+        val parsed = AppUpdateService.parseLocalizedChangelogs(body)
+        assertEquals(setOf("zh-CN", "zh-HK", "en", "ja"), parsed.keys)
+        for ((lang, text) in parsed) {
+            assertFalse("$lang leaked <details>", text.contains("<details", ignoreCase = true))
+            assertFalse("$lang leaked <summary>", text.contains("<summary", ignoreCase = true))
+            assertTrue("$lang missing bullet points", text.contains("• "))
+            assertTrue("$lang missing HTTP 400 fix", text.contains("HTTP 400"))
+        }
+        val escapedBody = body.replace("\n", "\\n").replace("\"", "\\\"")
+        val json = """
+            [
+              {
+                "tag_name": "v0.4.0.2",
+                "published_at": "2026-12-24T17:00:00Z",
+                "html_url": "https://github.com/silorny/Hikari-Pixiv/releases/tag/v0.4.0.2",
+                "body": "$escapedBody",
+                "assets": []
+              }
+            ]
+        """.trimIndent()
+        val release = AppUpdateService.parseReleases(json).single()
+        assertEquals(parsed["zh-CN"], release.releaseNotesFor("zh-CN"))
+        assertEquals(parsed["zh-HK"], release.releaseNotesFor("zh-HK"))
+        assertEquals(parsed["en"], release.releaseNotesFor("en"))
+        assertEquals(parsed["ja"], release.releaseNotesFor("ja-JP"))
+        assertEquals(parsed["en"], release.releaseNotesFor("ar-SA"))
+    }
+
     @Test(expected = java.io.IOException::class)
     fun `parseAtomReleases rejects doctype XXE payloads`() {
         val malicious = """<!DOCTYPE feed [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><feed xmlns="http://www.w3.org/2005/Atom"/>"""

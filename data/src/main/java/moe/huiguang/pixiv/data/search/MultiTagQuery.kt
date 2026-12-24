@@ -44,6 +44,9 @@ data class AutocompleteTarget(
 object MultiTagQuery {
 
     private val whitespace = Regex("\\s+")
+    private val STANDARD_BOOKMARK_TIERS = listOf(100, 500, 1000, 5000, 10000, 30000, 50000, 100000)
+    private const val MAX_PIXIV_QUERY_LENGTH = 256
+    private val MILESTONE_TAG_REGEX = Regex("(\\d+)users入り$", RegexOption.IGNORE_CASE)
 
     /**
      * Returns true when [raw] represents a multi-tag, exclusion (`-tag`),
@@ -257,5 +260,80 @@ object MultiTagQuery {
         val remaining = draft.substring(lastSpace + 1).trimStart()
         val completed = parseTokens(committedPart)
         return completed to remaining
+    }
+
+    /**
+     * Appends a single trailing multi-tier `users入り` clause covering `[minBookmarks, ∞)`
+     * so non-Premium searches recall high-bookmark works without missing higher tiers.
+     * Returns `null` when rewriting should be skipped (blank, explicit `users入り`, or too long).
+     */
+    fun appendBookmarkMilestoneClause(rawQuery: String, minBookmarks: Int): String? {
+        val base = toPixivQuery(rawQuery.trim()).trim()
+        if (base.isEmpty() || minBookmarks <= 0) return null
+        if (base.contains("users入り", ignoreCase = true)) return null
+        val clause = if (minBookmarks < 500) {
+            "users入り"
+        } else {
+            val floorTier = STANDARD_BOOKMARK_TIERS.lastOrNull { it <= minBookmarks } ?: 500
+            val tiers = STANDARD_BOOKMARK_TIERS.filter { it >= floorTier }
+            "(" + tiers.joinToString(" OR ") { "${it}users入り" } + ")"
+        }
+        val wrappedBase = if (hasTopLevelOr(base)) "($base)" else base
+        val combined = "$wrappedBase $clause"
+        return combined.takeIf { it.length <= MAX_PIXIV_QUERY_LENGTH }
+    }
+
+    private fun hasTopLevelOr(query: String): Boolean {
+        var depth = 0
+        var i = 0
+        while (i < query.length) {
+            when (query[i]) {
+                '(' -> depth++
+                ')' -> if (depth > 0) depth--
+            }
+            if (depth == 0 && query.startsWith(" OR ", startIndex = i)) {
+                return true
+            }
+            i++
+        }
+        return false
+    }
+
+    /**
+     * Verifies exact tag semantics client-side when `SearchMode.EXACT` temporarily uses
+     * partial matching upstream to capture prefixed milestone tags like `オリジナル1000users入り`.
+     */
+    fun matchesExactTags(itemTags: List<String>, rawQuery: String): Boolean {
+        val tokens = parseTokens(rawQuery)
+        if (tokens.isEmpty()) return true
+        val required = tokens.filterNot { it.excluded || it.anyOf }
+        val anyOf = tokens.filter { it.anyOf }
+        val excluded = tokens.filter { it.excluded }
+        if (required.any { req -> itemTags.none { it.equals(req.tag, ignoreCase = true) } }) {
+            return false
+        }
+        if (anyOf.isNotEmpty() &&
+            anyOf.none { alt -> itemTags.any { it.equals(alt.tag, ignoreCase = true) } }
+        ) {
+            return false
+        }
+        if (excluded.any { exc -> itemTags.any { it.equals(exc.tag, ignoreCase = true) } }) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Extracts the largest numeric floor implied by `(\d+)users入り$` tags on a work,
+     * or `-1` when no milestone tag is present.
+     */
+    fun inferMilestoneBookmarkFloor(tags: List<String>): Int {
+        var best = -1
+        for (tag in tags) {
+            val match = MILESTONE_TAG_REGEX.find(tag.trim()) ?: continue
+            val value = match.groupValues.getOrNull(1)?.toIntOrNull() ?: continue
+            if (value > best) best = value
+        }
+        return best
     }
 }

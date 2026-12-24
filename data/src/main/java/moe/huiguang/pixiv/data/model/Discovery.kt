@@ -46,6 +46,11 @@ enum class SearchMode(val sMode: String, val appTarget: String) {
 
     val tagScope get() = this == TAG || this == EXACT
     val key get() = name.lowercase()
+    fun appTarget(novel: Boolean) = when {
+        novel && (this == KEYWORD || this == TITLE) -> "keyword"
+        else -> appTarget
+    }
+
     fun webTarget(novel: Boolean) = when {
         novel && this == TAG -> "s_tag_only"
         novel && this == ALL -> "s_tag"
@@ -274,6 +279,13 @@ data class BookmarkContinuation(
     val hasMorePages: Boolean,
 )
 
+/** Active bookmark-filtering strategy kept consistent across pages of one stream. */
+enum class BookmarkScanMode {
+    AUTO,
+    MILESTONE_TAGS,
+    RAW_SCAN,
+}
+
 /** Result of a single independent search stream page (artworks or novels). */
 data class SearchStreamPage(
     val items: List<SearchItem>,
@@ -285,6 +297,7 @@ data class SearchStreamPage(
     val bookmarkContinuation: BookmarkContinuation? = null,
     /** Excludes works discarded solely because they belong to another tab. */
     val filteredByConditions: Boolean = rawCount > items.size,
+    val bookmarkScanMode: BookmarkScanMode = BookmarkScanMode.AUTO,
 )
 
 data class AuthorWorksWindow(

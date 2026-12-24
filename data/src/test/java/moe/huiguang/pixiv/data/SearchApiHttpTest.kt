@@ -2,6 +2,7 @@ package moe.huiguang.pixiv.data
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import moe.huiguang.pixiv.data.model.BookmarkScanMode
 import moe.huiguang.pixiv.data.model.SearchAiFilter
 import moe.huiguang.pixiv.data.model.SearchBookmarkPresets
 import moe.huiguang.pixiv.data.model.SearchCategory
@@ -117,13 +118,14 @@ class SearchApiHttpTest {
                 "海", SearchMode.TAG, category = SearchCategory.ILLUST, aiFilter = SearchAiFilter.HIDE_AI, minBookmarks = 1000,
             )
             assertEquals(listOf("1"), first.items.map { it.id })
-            assertEquals((1..6).toList(), lookedUp.sorted())
+            assertEquals((1..3).toList(), lookedUp.sorted())
             assertTrue(first.hasMore)
             var tail = first
-            repeat(2) {
+            repeat(4) {
                 tail = api.searchArtworksPage(
                     "海", SearchMode.TAG, page = tail.nextPage, category = SearchCategory.ILLUST,
                     aiFilter = SearchAiFilter.HIDE_AI, minBookmarks = 1000, bookmarkContinuation = tail.bookmarkContinuation,
+                    bookmarkScanMode = tail.bookmarkScanMode,
                 )
             }
             assertEquals(listOf("13", "14"), tail.items.map { it.id })
@@ -345,15 +347,24 @@ class SearchApiHttpTest {
                     Triple(SearchMode.ALL, "s_tag_tc", "s_tag"),
                 )) {
                     val query = "海 ~#朝 ~#夕 -夜"
-                    val manga = api.searchArtworksPage(query, scope, category = SearchCategory.MANGA, minBookmarks = 1000)
+                    val manga = api.searchArtworksPage(query, scope, category = SearchCategory.MANGA, minBookmarks = 0)
                     assertEquals(listOf("101"), manga.items.map { it.id })
-                    assertEquals(listOf("201"), api.searchNovelsPage(query, scope, minBookmarks = 1000).items.map { it.id })
+                    assertEquals(listOf("201"), api.searchNovelsPage(query, scope, minBookmarks = 0).items.map { it.id })
                     assertTrue("s_mode=$art" in lastArtQuery.split('&'))
                     assertTrue("s_mode=$novel" in lastNovelQuery.split('&'))
                     for (params in listOf(lastArtQuery, lastNovelQuery)) {
                         assertTrue(java.net.URLDecoder.decode(params, "UTF-8").contains("word=海 -夜 (朝 OR 夕)&"))
                     }
                 }
+                // With minBookmarks = 1000, tag scopes append the multi-tier users入り OR-group while TITLE/ALL stay raw.
+                api.searchArtworksPage("海 ~#朝 ~#夕 -夜", SearchMode.TAG, category = SearchCategory.MANGA, minBookmarks = 1000)
+                val decodedArtMilestone = java.net.URLDecoder.decode(lastArtQuery, "UTF-8")
+                assertTrue(decodedArtMilestone.contains("word=海 -夜 (朝 OR 夕) (1000users入り OR "))
+                assertTrue("s_mode=s_tag" in lastArtQuery.split('&'))
+                api.searchNovelsPage("海 ~#朝 ~#夕 -夜", SearchMode.TITLE, minBookmarks = 1000)
+                val decodedNovelTitle = java.net.URLDecoder.decode(lastNovelQuery, "UTF-8")
+                assertTrue(decodedNovelTitle.contains("word=海 -夜 (朝 OR 夕)&"))
+                assertFalse(decodedNovelTitle.contains("users入り"))
             } finally {
                 server.stop(0)
             }
@@ -718,7 +729,7 @@ class SearchApiHttpTest {
                 assertEquals(1, illustQueries.size)
                 assertEquals(2, previewQueries.size)
 
-                // The fallback must keep the original query, including its match scope.
+                // Non-Premium rejection switches to multi-tier users入り OR-group while keeping match scope intact.
                 val hiddenAiHigh = appApi.searchArtworksPage(
                     word = "風景",
                     mode = SearchMode.TAG,
@@ -727,12 +738,15 @@ class SearchApiHttpTest {
                     minBookmarks = 1000,
                 )
                 assertEquals(listOf("30"), hiddenAiHigh.items.map { it.id })
-                assertTrue(illustQueries.last().contains("search_ai_type=0"))
+                assertEquals(BookmarkScanMode.MILESTONE_TAGS, hiddenAiHigh.bookmarkScanMode)
+                val decodedLast = java.net.URLDecoder.decode(illustQueries.last(), "UTF-8")
+                assertTrue(decodedLast.contains("search_ai_type=0"))
                 assertTrue(illustQueries[1].contains("bookmark_num_min=1000"))
-                assertFalse(illustQueries.last().contains("users"))
-                assertTrue(illustQueries.last().contains("search_target=partial_match_for_tags"))
+                assertTrue(decodedLast.contains("word=風景 (1000users入り OR 5000users入り"))
+                assertTrue(decodedLast.contains("100000users入り)"))
+                assertTrue(decodedLast.contains("search_target=partial_match_for_tags"))
 
-                // Subsequent queries skip the rejected parameter for this session.
+                // Subsequent tag queries skip bookmark_num_min probe and go directly to milestone OR-group.
                 val beforeFollowUpCount = illustQueries.size
                 appApi.searchArtworksPage(
                     word = "風景",
@@ -741,8 +755,9 @@ class SearchApiHttpTest {
                     minBookmarks = 5000,
                 )
                 assertEquals(beforeFollowUpCount + 1, illustQueries.size)
-                assertFalse(illustQueries.last().contains("bookmark_num_min"))
-                assertFalse(illustQueries.last().contains("users"))
+                val decodedFollowUp = java.net.URLDecoder.decode(illustQueries.last(), "UTF-8")
+                assertFalse(decodedFollowUp.contains("bookmark_num_min"))
+                assertTrue(decodedFollowUp.contains("word=風景 (5000users入り OR 10000users入り"))
 
                 val preview = appApi.searchArtworksPage(
                     word = "風景", mode = SearchMode.TAG, order = SearchSortOrder.POPULAR, minBookmarks = 1000,
@@ -750,7 +765,7 @@ class SearchApiHttpTest {
                 assertEquals(listOf("99"), preview.items.map { it.id })
                 assertFalse(previewQueries.last().contains("users"))
 
-                // KEYWORD mode preserves title_and_caption.
+                // KEYWORD mode preserves title_and_caption and does not append users入り.
                 appApi.searchArtworksPage(
                     word = "風景",
                     mode = SearchMode.KEYWORD,
@@ -773,26 +788,35 @@ class SearchApiHttpTest {
         }
 
     @Test
-    fun `ignored minimum keeps all qualifying works and the original query across pages`() = runBlocking {
+    fun `ignored minimum switches to multi-tier users入り with exact tag verification and raw fallback`() = runBlocking {
         val queries = mutableListOf<String>()
         val novelQueries = mutableListOf<String>()
         val counts = SearchBookmarkPresets.flatMap { listOf(it - 1, it, it + 1) } + 50000
         val works = counts.joinToString(",") { count ->
             val tag = if (count == 50000) "白髪50000users入り" else "白髪"
-            """{"id":$count,"type":"illust","total_bookmarks":$count,"tags":[{"name":"$tag"}]}"""
+            val extraTag = if (count == 50000) "" else ""","白髪サブ""""
+            """{"id":$count,"type":"illust","total_bookmarks":$count,"tags":[{"name":"$tag"}$extraTag]}"""
         }
+        val noiseWork = """{"id":88888,"type":"illust","total_bookmarks":10000,"tags":[{"name":"白髪キャラ"},{"name":"10000users入り"}]}"""
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/v1/search/novel") { ex ->
-                novelQueries += ex.requestURI.rawQuery
-                val body = """{"novels":[{"id":1,"total_bookmarks":5000}],"next_url":"next"}""".toByteArray()
+                val decoded = java.net.URLDecoder.decode(ex.requestURI.rawQuery, "UTF-8")
+                novelQueries += decoded
+                val body = """{"novels":[{"id":1,"total_bookmarks":5000,"tags":[{"name":"白髪"},{"name":"5000users入り"}]}],"next_url":"next"}""".toByteArray()
                 ex.sendResponseHeaders(200, body.size.toLong())
                 ex.responseBody.use { it.write(body) }
             }
             createContext("/v1/search/illust") { ex ->
-                queries += java.net.URLDecoder.decode(ex.requestURI.rawQuery, "UTF-8")
-                val body = """{"illusts":[$works,{"id":99999}],"next_url":"next"}""".toByteArray()
-                ex.sendResponseHeaders(200, body.size.toLong())
-                ex.responseBody.use { it.write(body) }
+                val decoded = java.net.URLDecoder.decode(ex.requestURI.rawQuery, "UTF-8")
+                queries += decoded
+                val body = if (decoded.contains("coldtag") && decoded.contains("users入り")) {
+                    """{"illusts":[],"next_url":null}"""
+                } else {
+                    """{"illusts":[$works,$noiseWork,{"id":99999,"tags":[{"name":"白髪"}]}],"next_url":"next"}"""
+                }
+                val bytes = body.toByteArray()
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
             }
             start()
         }
@@ -803,32 +827,168 @@ class SearchApiHttpTest {
                 oauthTokenProvider = { "oauth-token" }, oauthRefreshTokenProvider = { "refresh-token" },
                 oauthExpiresAtProvider = { Long.MAX_VALUE }, oauthUserIdProvider = { "1001" },
             )
+            // Premium-honored novel probe keeps original query when all returned works meet minimum.
             for (page in 1..2) {
                 val novels = api.searchNovelsPage("白髪", SearchMode.TAG, page = page, minBookmarks = 5000)
                 assertEquals(5000, novels.items.single().bookmarkCount)
             }
             assertEquals(2, novelQueries.size)
-            assertTrue(novelQueries.all { it.contains("bookmark_num_min=5000") })
-            for (minimum in SearchBookmarkPresets) {
-                val result = api.searchArtworksPage(
-                    word = "白髪", mode = SearchMode.EXACT, order = SearchSortOrder.POPULAR, minBookmarks = minimum,
-                )
-                assertEquals(counts.filter { it >= minimum }, result.items.map { it.bookmarkCount })
-                assertTrue(result.hasMore)
-                assertEquals(2, result.nextPage)
-            }
-            assertEquals(SearchBookmarkPresets.size, queries.size)
-            assertTrue(queries.first().contains("bookmark_num_min=100"))
-            assertTrue(queries.all { it.contains("word=白髪&search_target=exact_match_for_tags") })
-            api.searchArtworksPage("白髪", SearchMode.EXACT, page = 2, order = SearchSortOrder.POPULAR, minBookmarks = 10000)
-            assertTrue(queries.last().contains("sort=popular_desc&offset=30"))
-            assertFalse(queries.last().contains("bookmark_num_min"))
-            assertFalse(queries.last().contains("users"))
-            val unrestricted = api.searchArtworksPage("白髪 5000users入り", SearchMode.TAG)
+            assertTrue(novelQueries.all { it.contains("bookmark_num_min=5000") && !it.contains("users入り") })
+
+            // First ignored illust response triggers immediate multi-tier milestone switch.
+            val firstExact = api.searchArtworksPage(
+                word = "白髪", mode = SearchMode.EXACT, order = SearchSortOrder.NEWEST, minBookmarks = 500,
+            )
+            assertEquals(BookmarkScanMode.MILESTONE_TAGS, firstExact.bookmarkScanMode)
+            // Noise partial-tag work (id=88888, tag "白髪キャラ") is excluded while high-tier 50000 is preserved.
+            assertFalse("88888" in firstExact.items.map { it.id })
+            assertTrue("50000" in firstExact.items.map { it.id } == false) // tag is "白髪50000users入り" not exact "白髪"
+            assertTrue(queries[0].contains("bookmark_num_min=500"))
+            assertTrue(queries[1].contains("search_target=partial_match_for_tags"))
+            assertTrue(queries[1].contains("500users入り OR 1000users入り OR 5000users入り OR 10000users入り OR 30000users入り OR 50000users入り OR 100000users入り"))
+
+            // Partial tag mode keeps high-tier prefixed milestone work (50000) and filters low counts.
+            val partial = api.searchArtworksPage(
+                word = "白髪", mode = SearchMode.TAG, order = SearchSortOrder.NEWEST, minBookmarks = 1000,
+            )
+            assertEquals(BookmarkScanMode.MILESTONE_TAGS, partial.bookmarkScanMode)
+            assertTrue("50000" in partial.items.map { it.id })
+            assertTrue("88888" in partial.items.map { it.id })
+            assertTrue(partial.items.all { it.bookmarkCount >= 1000 })
+
+            // Cold tag with 0 milestone results on page 1 falls back to RAW_SCAN seamlessly.
+            val cold = api.searchArtworksPage(
+                word = "coldtag", mode = SearchMode.TAG, order = SearchSortOrder.NEWEST, minBookmarks = 1000,
+            )
+            assertEquals(BookmarkScanMode.RAW_SCAN, cold.bookmarkScanMode)
+            assertTrue(queries.last().contains("word=coldtag&"))
+            assertFalse(queries.last().contains("users入り"))
+
+            // Explicit milestone tag in query is never double-rewritten.
+            api.searchArtworksPage("白髪 5000users入り", SearchMode.TAG, minBookmarks = 500)
             assertTrue(queries.last().contains("word=白髪 5000users入り&"))
-            assertEquals(-1, unrestricted.items.last().bookmarkCount)
         } finally {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `web milestone tag avoids detail lookups and app search 429 does not auto-retry`() = runBlocking {
+        val detailCalls = AtomicInteger()
+        val appSearchCalls = AtomicInteger()
+        val webSearchCalls = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/ajax/search/") { ex ->
+                webSearchCalls.incrementAndGet()
+                val body = """{"body":{"illust":{"data":[
+                    {"id":"11","tags":["女の子","1000users入り"]},
+                    {"id":"12","tags":["女の子","5000users入り"]}
+                ],"total":2}}}""".toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            createContext("/ajax/illust/") { ex ->
+                detailCalls.incrementAndGet()
+                val body = """{"body":{"bookmarkCount":10}}""".toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            createContext("/v1/search/illust") { ex ->
+                appSearchCalls.incrementAndGet()
+                val body = """{"error":{"message":"rate limit"}}""".toByteArray()
+                ex.sendResponseHeaders(429, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val url = "http://127.0.0.1:${server.address.port}"
+            val webApi = PixivApi(baseUrl = url)
+            val webRes = webApi.searchArtworksPage(
+                word = "女の子",
+                mode = SearchMode.TAG,
+                category = SearchCategory.ILLUST,
+                minBookmarks = 1000,
+            )
+            assertEquals(BookmarkScanMode.MILESTONE_TAGS, webRes.bookmarkScanMode)
+            assertEquals(listOf("11", "12"), webRes.items.map { it.id })
+            assertEquals(listOf(-1, -1), webRes.items.map { it.bookmarkCount })
+            assertEquals(0, detailCalls.get())
+            assertEquals(1, webSearchCalls.get())
+
+            val appApi = PixivApi(
+                baseUrl = url, appApiBaseUrl = url,
+                oauthTokenProvider = { "oauth-token" }, oauthRefreshTokenProvider = { "refresh-token" },
+                oauthExpiresAtProvider = { Long.MAX_VALUE }, oauthUserIdProvider = { "1001" },
+            )
+            val err = runCatching { appApi.searchArtworksPage("女の子", SearchMode.TAG) }.exceptionOrNull()
+            assertTrue(err is PixivException && err.code == 429)
+            assertEquals(1, appSearchCalls.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `app api novel title and keyword searches send keyword target while illust keeps title_and_caption`() =
+        runBlocking {
+            val illustQueries = mutableListOf<String>()
+            val novelQueries = mutableListOf<String>()
+            val previewQueries = mutableListOf<String>()
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                createContext("/v1/search/illust") { ex ->
+                    val query = ex.requestURI.rawQuery.orEmpty()
+                    illustQueries += query
+                    val body = """{"illusts":[],"next_url":null}""".toByteArray()
+                    ex.sendResponseHeaders(200, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
+                }
+                createContext("/v1/search/novel") { ex ->
+                    val query = ex.requestURI.rawQuery.orEmpty()
+                    novelQueries += query
+                    val (code, text) = if ("search_target=title_and_caption" in query) {
+                        400 to """{"error":{"user_message":"invalid search_target"}}"""
+                    } else {
+                        200 to """{"novels":[{"id":"301","title":"Magic","x_restrict":0,"total_bookmarks":10,"text_length":1000,"tags":[],"image_urls":{"medium":"https://i.pximg.net/n301.jpg"},"user":{"id":"1","name":"U"}}],"next_url":null}"""
+                    }
+                    val body = text.toByteArray()
+                    ex.sendResponseHeaders(code, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
+                }
+                createContext("/v1/search/popular-preview/novel") { ex ->
+                    previewQueries += ex.requestURI.rawQuery.orEmpty()
+                    val body = """{"novels":[]}""".toByteArray()
+                    ex.sendResponseHeaders(200, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
+                }
+                start()
+            }
+            try {
+                val url = "http://127.0.0.1:${server.address.port}"
+                val api = PixivApi(
+                    baseUrl = url,
+                    appApiBaseUrl = url,
+                    oauthTokenProvider = { "oauth-token" },
+                    oauthRefreshTokenProvider = { "refresh-token" },
+                    oauthExpiresAtProvider = { Long.MAX_VALUE },
+                    oauthUserIdProvider = { "1001" },
+                )
+                for (mode in listOf(SearchMode.KEYWORD, SearchMode.TITLE)) {
+                    for (order in listOf(SearchSortOrder.NEWEST, SearchSortOrder.OLDEST, SearchSortOrder.POPULAR)) {
+                        val res = api.searchNovelsPage("魔法", mode, order = order)
+                        assertEquals(listOf("301"), res.items.map { it.id })
+                    }
+                }
+                assertEquals(6, novelQueries.size)
+                assertTrue(novelQueries.all { "search_target=keyword" in it })
+                assertTrue(previewQueries.isEmpty())
+
+                api.searchArtworksPage("魔法", SearchMode.KEYWORD)
+                api.searchArtworksPage("魔法", SearchMode.TITLE)
+                assertEquals(2, illustQueries.size)
+                assertTrue(illustQueries.all { "search_target=title_and_caption" in it })
+            } finally {
+                server.stop(0)
+            }
+        }
 }
