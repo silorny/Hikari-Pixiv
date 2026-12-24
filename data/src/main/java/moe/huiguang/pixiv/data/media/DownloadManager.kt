@@ -10,7 +10,6 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,11 +18,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -39,6 +41,7 @@ import moe.huiguang.pixiv.data.net.PixivException
 import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
 import moe.huiguang.pixiv.data.store.SettingsStore
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -72,6 +75,8 @@ data class DownloadWorkRequest(
     val offlineIllust: IllustDetail? = null,
     val offlinePages: List<IllustPage> = emptyList(),
     val offlineNovel: NovelDetail? = null,
+    val allPages: Boolean = false,
+    val forceRedownload: Boolean = false,
 )
 
 data class DownloadTaskSnapshot(
@@ -102,20 +107,20 @@ class DownloadManager(
     private val settings: SettingsStore,
     private val offlineStore: OfflineWorkStore = OfflineWorkStore(context),
     private val onTaskEnqueued: ((DownloadWorkRequest) -> Unit)? = null,
+    private val refreshPages: suspend (String) -> List<IllustPage> = { emptyList() },
+    private val onQueueActive: (() -> Unit)? = null,
     private val onTaskTerminal: ((DownloadTaskSnapshot) -> Unit)? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
-    private data class QueuedWork(val id: String, val createdAt: Long, val request: DownloadWorkRequest)
-
     private val appContext = context.applicationContext
     private val stateMutex = Mutex()
     private val _currentTask = MutableStateFlow<DownloadTaskSnapshot?>(null)
     val currentTask: StateFlow<DownloadTaskSnapshot?> = _currentTask.asStateFlow()
     private val _offlineRevision = MutableStateFlow(0)
     val offlineRevision: StateFlow<Int> = _offlineRevision.asStateFlow()
-    private val terminalEvents = MutableSharedFlow<DownloadTaskSnapshot>(extraBufferCapacity = 32)
-
-    private val pendingQueue = ArrayDeque<QueuedWork>()
+    private val commands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private val waiters = mutableMapOf<String, CompletableDeferred<DownloadTaskSnapshot>>()
+    private val pendingQueue = ArrayDeque<DownloadTaskSnapshot>()
     private var activeJob: Job? = null
     private val lastOnlineVerifyRateLimitedAt = AtomicLong(0L)
 
@@ -127,110 +132,170 @@ class DownloadManager(
         offlineStore.loadVerifiedNovel(workId) ?: recoverOfflineNovelFromHistory(workId)
     }
 
-    fun enqueue(request: DownloadWorkRequest): String {
-        val createdAt = System.currentTimeMillis()
-        val id = "${request.kind}_${request.workId}_$createdAt"
-        val queued = QueuedWork(id, createdAt, request)
-        scope.launch { enqueueLocked(queued) }
-        return id
+    private var account = settings.current.session?.userId.orEmpty()
+    private var store = DownloadQueueStore(appContext.noBackupFilesDir, account)
+
+    init {
+        scope.launch {
+            restoreQueue()
+            for (command in commands) command()
+        }
     }
+
+    private fun checkpointLocked() {
+        val active = _currentTask.value?.takeIf {
+            it.status == DownloadTaskStatus.DOWNLOADING || it.status == DownloadTaskStatus.PAUSED
+        }
+        runCatching { store.save(listOfNotNull(active) + pendingQueue) }
+            .onFailure { android.util.Log.w("DownloadQueue", "Unable to save download checkpoint") }
+    }
+
+    private suspend fun restoreQueue() {
+        val cfg = settings.current
+        val retained = cfg.accounts.map { it.userId }.toSet() + account
+        runCatching { DownloadQueueStore.pruneRemovedAccounts(appContext.noBackupFilesDir, retained) }
+        val saved = store.load()
+        val head = saved.firstOrNull() ?: return
+        val checked = if (head.status == DownloadTaskStatus.PAUSED) verifyPages(head) else head
+        stateMutex.withLock {
+            pendingQueue.addAll(saved.drop(1))
+            if (checked.status == DownloadTaskStatus.PAUSED) _currentTask.value = checked
+            else startSnapshotLocked(checked)
+        }
+    }
+
+    private fun verifyPages(task: DownloadTaskSnapshot) = task.verifiedPages { fp ->
+        runCatching {
+            DownloadSecurity.verifyContentUri(appContext, fp.uri, fp.sha256, fp.byteSize,
+                task.request.kind == HistoryEntry.KIND_NOVEL).status == SingleFileVerifyStatus.VERIFIED
+        }.getOrDefault(false)
+    }
+
+    fun onAccountChanged() {
+        commands.trySend {
+            val next = settings.current.session?.userId.orEmpty()
+            if (next == account) {
+                val retained = settings.current.accounts.map { it.userId }.toSet() + account
+                runCatching { DownloadQueueStore.pruneRemovedAccounts(appContext.noBackupFilesDir, retained) }
+                return@trySend
+            }
+            val previous = stateMutex.withLock {
+                activeJob?.cancel()
+                _currentTask.value = null
+                pendingQueue.clear()
+                waiters.values.forEach { it.cancel() }
+                waiters.clear()
+                activeJob
+            }
+            previous?.join()
+            account = next
+            store = DownloadQueueStore(appContext.noBackupFilesDir, account)
+            restoreQueue()
+        }
+    }
+
+    fun enqueue(request: DownloadWorkRequest): String = submit(request, null)
 
     suspend fun enqueueAndAwait(request: DownloadWorkRequest): DownloadTaskSnapshot {
-        val createdAt = System.currentTimeMillis()
-        val id = "${request.kind}_${request.workId}_$createdAt"
-        val queued = QueuedWork(id, createdAt, request)
-        enqueueLocked(queued)
-        return terminalEvents.first { it.id == id }
+        val result = CompletableDeferred<DownloadTaskSnapshot>()
+        submit(request, result)
+        return result.await()
     }
 
-    private suspend fun enqueueLocked(queued: QueuedWork) {
-        stateMutex.withLock {
-            val active = _currentTask.value
-            if (active != null &&
-                (active.status == DownloadTaskStatus.DOWNLOADING || active.status == DownloadTaskStatus.PAUSED)
-            ) {
-                pendingQueue.addLast(queued)
-            } else {
-                startSnapshotLocked(
-                    DownloadTaskSnapshot(
-                        id = queued.id,
-                        request = queued.request,
-                        status = DownloadTaskStatus.DOWNLOADING,
-                        createdAt = queued.createdAt,
-                    ),
-                )
+    private fun submit(request: DownloadWorkRequest, waiter: CompletableDeferred<DownloadTaskSnapshot>?): String {
+        val task = DownloadTaskSnapshot(UUID.randomUUID().toString(), request,
+            DownloadTaskStatus.DOWNLOADING, createdAt = System.currentTimeMillis())
+        val submittedBy = settings.current.session?.userId.orEmpty()
+        commands.trySend {
+            if (submittedBy != account || submittedBy != settings.current.session?.userId.orEmpty()) {
+                waiter?.cancel()
+                return@trySend
             }
-        }
-        onTaskEnqueued?.invoke(queued.request)
+            stateMutex.withLock {
+                if (waiter != null) waiters[task.id] = waiter
+                when (_currentTask.value?.status) {
+                    DownloadTaskStatus.DOWNLOADING, DownloadTaskStatus.PAUSED -> {
+                        pendingQueue.addLast(task)
+                        checkpointLocked()
+                    }
+                    else -> startSnapshotLocked(task)
+                }
+            }
+            runCatching { onTaskEnqueued?.invoke(request) }
+        }.getOrThrow()
+        return task.id
     }
 
     fun pause() {
-        scope.launch {
+        commands.trySend {
             stateMutex.withLock {
                 val cur = _currentTask.value ?: return@withLock
                 if (cur.status != DownloadTaskStatus.DOWNLOADING) return@withLock
-                activeJob?.cancel()
-                activeJob = null
+                // GIF jobs yield between reads/frames so resume keeps both the ZIP and encoder.
+                if (cur.request.illustType != 2) {
+                    activeJob?.cancel()
+                }
                 _currentTask.value = cur.copy(
                     status = DownloadTaskStatus.PAUSED,
                     bytesPerSecond = 0L,
                 )
+                checkpointLocked()
             }
         }
     }
 
     fun resume() {
-        scope.launch {
+        commands.trySend {
             stateMutex.withLock {
                 val cur = _currentTask.value ?: return@withLock
                 if (cur.status != DownloadTaskStatus.PAUSED) return@withLock
-                startSnapshotLocked(cur.copy(status = DownloadTaskStatus.DOWNLOADING, error = ""))
+                resumeLocked(cur)
             }
         }
     }
 
+    private fun resumeLocked(cur: DownloadTaskSnapshot) {
+        val resumed = cur.copy(status = DownloadTaskStatus.DOWNLOADING, error = "")
+        if (cur.request.illustType == 2 && activeJob?.isActive == true) {
+            _currentTask.value = resumed
+            checkpointLocked()
+        } else startSnapshotLocked(resumed)
+    }
+
     fun cancel() {
-        scope.launch {
+        commands.trySend {
             stateMutex.withLock {
                 val cur = _currentTask.value ?: return@withLock
                 if (cur.status != DownloadTaskStatus.DOWNLOADING && cur.status != DownloadTaskStatus.PAUSED) {
                     return@withLock
                 }
-                activeJob?.cancel()
-                activeJob = null
-                val dropped = pendingQueue.toList()
-                pendingQueue.clear()
-                val cancelled = cur.copy(
-                    status = DownloadTaskStatus.CANCELLED,
-                    bytesPerSecond = 0L,
-                )
-                _currentTask.value = cancelled
-                recordHistory(cancelled, DownloadHistoryRecord.STATUS_CANCELLED)
-                terminalEvents.tryEmit(cancelled)
-                dropped.forEach { q ->
-                    terminalEvents.tryEmit(
-                        DownloadTaskSnapshot(
-                            id = q.id,
-                            request = q.request,
-                            status = DownloadTaskStatus.CANCELLED,
-                            createdAt = q.createdAt,
-                        ),
-                    )
+                val writer = activeJob
+                writer?.cancel()
+                val dir = store.parts
+                activeJob = scope.launch {
+                    writer?.join()
+                    if (cur.request.illustType == 2) downloader.ugoira.discard(dir, cur.request.workId)
+                    else cur.request.items.filterIsInstance<DownloadPageTarget.RemoteImage>().forEach {
+                        ResumableTransfer(dir, it.url, DownloadSecurity.MAX_IMAGE_FILE_BYTES).discard()
+                    }
                 }
+                finishLocked(cur.copy(status = DownloadTaskStatus.CANCELLED, bytesPerSecond = 0L))
             }
         }
     }
 
     fun retry() {
-        scope.launch {
+        commands.trySend {
             stateMutex.withLock {
                 val cur = _currentTask.value ?: return@withLock
                 if (cur.status == DownloadTaskStatus.DOWNLOADING) return@withLock
+                if (cur.status == DownloadTaskStatus.PAUSED) return@withLock resumeLocked(cur)
                 val restartAll = cur.status == DownloadTaskStatus.COMPLETED
                 val next = if (restartAll) {
                     val now = System.currentTimeMillis()
                     cur.copy(
-                        id = "${cur.request.kind}_${cur.request.workId}_$now",
+                        id = UUID.randomUUID().toString(),
+                        request = cur.request.copy(forceRedownload = true),
                         status = DownloadTaskStatus.DOWNLOADING,
                         completedIndices = emptySet(),
                         progressFraction = 0f,
@@ -255,12 +320,60 @@ class DownloadManager(
 
     private fun startSnapshotLocked(initial: DownloadTaskSnapshot) {
         _currentTask.value = initial
+        checkpointLocked()
+        runCatching { onQueueActive?.invoke() }
+        // A cancelled writer must close its streams before a new attempt can own the same page.
+        val previous = activeJob
         activeJob = scope.launch {
-            runTask(initial)
+            withContext(kotlinx.coroutines.NonCancellable) { previous?.join() }
+            currentCoroutineContext().ensureActive()
+            val error = try {
+                val req = initial.request
+                val checked = if (req.items.any { it is DownloadPageTarget.RemoteImage }) {
+                    initial.prepareArtwork(offlineStore.readIllustRaw(req.workId), ::verifyPages) {
+                        retryDownload { refreshPages(req.workId) }
+                    }
+                } else verifyPages(initial)
+                stateMutex.withLock {
+                    if (activeJob !== coroutineContext.job) return@launch
+                    _currentTask.value = checked.copy(status = _currentTask.value?.status ?: checked.status)
+                    checkpointLocked()
+                }
+                runTask(checked, coroutineContext.job)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                sanitizeUserFacingError(e.message, "Download failed")
+            }
+            val owner = coroutineContext.job
+            val finished = stateMutex.withLock {
+                if (activeJob !== owner || !owner.isActive) return@launch
+                val cur = _currentTask.value ?: return@launch
+                val done = cur.completedCount == cur.totalCount && cur.totalCount > 0
+                cur.copy(
+                    status = if (done) DownloadTaskStatus.COMPLETED else DownloadTaskStatus.FAILED,
+                    error = if (done) "" else error.ifBlank { "Download failed" },
+                    progressFraction = cur.completedCount.toFloat() / cur.totalCount.coerceAtLeast(1),
+                    bytesPerSecond = 0L,
+                ).also(::finishLocked)
+            }
+            runCatching { onTaskTerminal?.invoke(finished) }
         }
     }
 
-    private suspend fun runTask(initial: DownloadTaskSnapshot) {
+    private fun finishLocked(task: DownloadTaskSnapshot) {
+        _currentTask.value = task
+        val status = when (task.status) {
+            DownloadTaskStatus.COMPLETED -> DownloadHistoryRecord.STATUS_COMPLETED
+            DownloadTaskStatus.CANCELLED -> DownloadHistoryRecord.STATUS_CANCELLED
+            else -> DownloadHistoryRecord.STATUS_FAILED
+        }
+        runCatching { recordHistory(task, status) }
+        waiters.remove(task.id)?.complete(task)
+        _offlineRevision.value++
+        pendingQueue.removeFirstOrNull()?.let(::startSnapshotLocked) ?: checkpointLocked()
+    }
+
+    private suspend fun runTask(initial: DownloadTaskSnapshot, owner: Job): String {
         val req = initial.request
         req.offlineIllust?.let { d ->
             offlineStore.saveIllustMetadata(d, req.offlinePages)
@@ -268,6 +381,7 @@ class DownloadManager(
         req.offlineNovel?.let { n ->
             offlineStore.saveNovelMetadata(n)
         }
+        val parts = store.parts
         val cfg = settings.current
         val concurrency = cfg.downloadConcurrency
             .coerceIn(SettingsStore.MIN_DOWNLOAD_CONCURRENCY, SettingsStore.MAX_DOWNLOAD_CONCURRENCY)
@@ -291,7 +405,6 @@ class DownloadManager(
 
         val windowBytes = AtomicLong(0L)
         val totalItems = req.items.size.coerceAtLeast(1)
-        val updateMutex = Mutex()
         var firstError = ""
 
         val speedJob = scope.launch {
@@ -312,9 +425,9 @@ class DownloadManager(
                 val avgFraction = (0 until req.items.size)
                     .sumOf { idx -> (itemFractions[req.items[idx].pageIndex] ?: 0f).toDouble() }
                     .toFloat() / totalItems
-                updateMutex.withLock {
+                stateMutex.withLock {
                     val cur = _currentTask.value
-                    if (cur != null && cur.id == initial.id && cur.status == DownloadTaskStatus.DOWNLOADING) {
+                    if (cur != null && activeJob === owner && cur.status == DownloadTaskStatus.DOWNLOADING) {
                         _currentTask.value = cur.copy(
                             completedIndices = completedSet.toSet(),
                             progressFraction = avgFraction.coerceIn(0f, 1f),
@@ -327,58 +440,73 @@ class DownloadManager(
             }
         }
 
+        suspend fun savePage(target: DownloadPageTarget): DownloadSavedFile = when (target) {
+            is DownloadPageTarget.RemoteImage -> {
+                val gif = req.illustType == 2
+                val ext = if (gif) "gif" else DownloadNameFormatter.extensionOfUrl(target.url)
+                val fileName = DownloadNameFormatter.formatFileName(
+                    template = cfg.downloadNameFormat,
+                    workId = req.workId,
+                    pageIndex = target.pageIndex,
+                    title = req.title,
+                    userId = req.userId,
+                    userName = req.userName,
+                    extension = ext,
+                )
+                if (gif) {
+                    downloader.saveGif(appContext, req.workId, fileName, subfolder,
+                        partsDir = parts,
+                        paused = { _currentTask.value?.status == DownloadTaskStatus.PAUSED },
+                    ) { delta, fraction ->
+                        windowBytes.addAndGet(delta)
+                        itemFractions[target.pageIndex] = fraction
+                    }
+                } else downloader.downloadWithProgress(
+                    context = appContext,
+                    url = target.url,
+                    partsDir = parts,
+                    fileName = fileName,
+                    subfolderSegments = subfolder,
+                ) { delta, totalRead, contentLength ->
+                    windowBytes.addAndGet(delta)
+                    if (contentLength > 0L) {
+                        itemFractions[target.pageIndex] =
+                            (totalRead.toFloat() / contentLength).coerceIn(0f, 0.99f)
+                    }
+                }
+            }
+
+            is DownloadPageTarget.TextFile -> {
+                val fileName = DownloadNameFormatter.formatFileName(
+                    template = cfg.downloadNameFormat,
+                    workId = req.workId,
+                    pageIndex = target.pageIndex,
+                    title = req.title,
+                    userId = req.userId,
+                    userName = req.userName,
+                    extension = target.extension,
+                )
+                downloader.saveTextWithResult(
+                    context = appContext,
+                    fileName = fileName,
+                    text = target.content,
+                    subfolderSegments = subfolder,
+                )
+            }
+        }
+
         val remaining = req.items.filterNot { it.pageIndex in completedSet }
         val semaphore = Semaphore(concurrency)
         try {
             coroutineScope {
                 remaining.map { target ->
                     async {
-                        semaphore.withPermit {
-                            val result = when (target) {
-                                is DownloadPageTarget.RemoteImage -> {
-                                    val ext = DownloadNameFormatter.extensionOfUrl(target.url)
-                                    val fileName = DownloadNameFormatter.formatFileName(
-                                        template = cfg.downloadNameFormat,
-                                        workId = req.workId,
-                                        pageIndex = target.pageIndex,
-                                        title = req.title,
-                                        userId = req.userId,
-                                        userName = req.userName,
-                                        extension = ext,
-                                    )
-                                    downloader.downloadWithProgress(
-                                        context = appContext,
-                                        url = target.url,
-                                        fileName = fileName,
-                                        subfolderSegments = subfolder,
-                                    ) { delta, totalRead, contentLength ->
-                                        windowBytes.addAndGet(delta)
-                                        if (contentLength > 0L) {
-                                            itemFractions[target.pageIndex] =
-                                                (totalRead.toFloat() / contentLength).coerceIn(0f, 0.99f)
-                                        }
-                                    }
-                                }
-
-                                is DownloadPageTarget.TextFile -> {
-                                    val fileName = DownloadNameFormatter.formatFileName(
-                                        template = cfg.downloadNameFormat,
-                                        workId = req.workId,
-                                        pageIndex = target.pageIndex,
-                                        title = req.title,
-                                        userId = req.userId,
-                                        userName = req.userName,
-                                        extension = target.extension,
-                                    )
-                                    downloader.saveTextWithResult(
-                                        context = appContext,
-                                        fileName = fileName,
-                                        text = target.content,
-                                        subfolderSegments = subfolder,
-                                    )
-                                }
+                        try {
+                            val result = retryDownload {
+                                semaphore.withPermit { savePage(target) }
                             }
-                            updateMutex.withLock {
+                            stateMutex.withLock {
+                                if (activeJob !== owner || !owner.isActive) return@withLock
                                 completedSet += target.pageIndex
                                 itemFractions[target.pageIndex] = 1f
                                 result.contentUri?.let { uri ->
@@ -420,77 +548,22 @@ class DownloadManager(
                                         lastSavedPath = lastPath,
                                         pageFingerprints = fingerprintMap.toMap(),
                                     )
+                                    checkpointLocked()
                                 }
                             }
-                        }
-                    }
-                }.map { deferred ->
-                    runCatching { deferred.await() }.onFailure { err ->
-                        if (err is CancellationException) throw err
-                        updateMutex.withLock {
-                            if (firstError.isEmpty()) {
-                                firstError = sanitizeUserFacingError(err.message, "Download failed")
+                        } catch (e: Exception) {
+                            currentCoroutineContext().ensureActive()
+                            stateMutex.withLock {
+                                if (firstError.isEmpty()) firstError = sanitizeUserFacingError(e.message, "Download failed")
                             }
                         }
                     }
-                }
+                }.awaitAll()
             }
-        } catch (e: CancellationException) {
-            speedJob.cancel()
-            // Do not overwrite PAUSED or CANCELLED state already committed by caller.
-            updateMutex.withLock {
-                val cur = _currentTask.value
-                if (cur != null && cur.id == initial.id) {
-                    _currentTask.value = cur.copy(
-                        completedIndices = completedSet.toSet(),
-                        savedUris = uriList.toList(),
-                        lastSavedPath = lastPath,
-                        bytesPerSecond = 0L,
-                    )
-                }
-            }
-            throw e
         } finally {
             speedJob.cancel()
         }
-
-        val (finishedTask, nextFromQueue) = stateMutex.withLock {
-            val allDone = completedSet.size == req.items.size
-            val finalStatus = if (allDone) DownloadTaskStatus.COMPLETED else DownloadTaskStatus.FAILED
-            val finished = (_currentTask.value ?: initial).copy(
-                completedIndices = completedSet.toSet(),
-                progressFraction = if (allDone) 1f else (completedSet.size.toFloat() / totalItems).coerceIn(0f, 1f),
-                bytesPerSecond = 0L,
-                savedUris = uriList.toList(),
-                lastSavedPath = lastPath,
-                status = finalStatus,
-                error = if (allDone) "" else firstError,
-                pageFingerprints = fingerprintMap.toMap(),
-            )
-            _currentTask.value = finished
-            recordHistory(
-                finished,
-                if (allDone) DownloadHistoryRecord.STATUS_COMPLETED else DownloadHistoryRecord.STATUS_FAILED,
-            )
-            terminalEvents.tryEmit(finished)
-            activeJob = null
-            finished to (if (pendingQueue.isNotEmpty()) pendingQueue.removeFirst() else null)
-        }
-        _offlineRevision.value = _offlineRevision.value + 1
-        onTaskTerminal?.invoke(finishedTask)
-
-        if (nextFromQueue != null) {
-            stateMutex.withLock {
-                startSnapshotLocked(
-                    DownloadTaskSnapshot(
-                        id = nextFromQueue.id,
-                        request = nextFromQueue.request,
-                        status = DownloadTaskStatus.DOWNLOADING,
-                        createdAt = nextFromQueue.createdAt,
-                    ),
-                )
-            }
-        }
+        return firstError
     }
 
     private fun recordHistory(snapshot: DownloadTaskSnapshot, status: String) {

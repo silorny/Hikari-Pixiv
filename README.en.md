@@ -103,7 +103,7 @@ Built natively with Jetpack Compose & [COUI-Kit](https://github.com/ItosEO/COUI-
 | Area | Capabilities |
 | :--- | :--- |
 | **🎨 Pure COUI Aesthetics** | Built without Material 3, adhering strictly to the `COUI-Kit 17.0.2-alpha2` design contract with System / Light / Dark appearance, an independent edge-glow toggle, and left-handed floating action bar adaptation. |
-| **🏠 Home Feed & Offline Cache** | Four-section feed (For You, Ranking, Following, Bookmarks) with horizontal Pixivision spotlights, curated tag fallback when signed out, per-account isolated `HomeFeedCache`, tiered image quality, and R-18 / R-18G / AI filters. |
+| **🏠 Home Feed & Offline Cache** | Four-section feed (For You, Ranking, Following, Bookmarks) with horizontal Pixivision spotlights, curated tag fallback when signed out, per-account isolated local feed cache, tiered image quality, and R-18 / R-18G / AI filters. |
 | **🔎 Tokenized Search & Deep Links** | Four-category search (Illust, Manga, Novel, Authors) with multi-tag bubble input and include/exclude (`-`) toggling, autocomplete, popularity sorting, bookmark-count (`100+`–`10000+`), AI, and date-range filters; supports text-selection "Open with Hikari" and Pixiv / Pixivision / `pixiv.me` link handling. |
 | **🖼️ Viewer & Download Manager** | Full-screen viewer with vertical continuous scroll and horizontal paging, multi-step double-tap and pinch zoom, plus full-screen avatar/banner previews; download queue supports live speed, pause/resume/retry, custom naming templates, auto-folder rules, concurrency control, and offline playback. |
 | **📖 Immersive Novel Reader** | Supports official series navigation, chapter outline, `[chapter:]` / `[newpage]` / `[[rb:]]` ruby furigana and embedded illustrations, scroll & exact pagination modes, full-text search, Simplified/Traditional Chinese conversion, volume-key page turning, auto-saved progress, and TXT export. |
@@ -115,7 +115,7 @@ Built natively with Jetpack Compose & [COUI-Kit](https://github.com/ItosEO/COUI-
 
 - **Requirements**: Android 14+ (`minSdk = 34`, `targetSdk = 37`)
 - **Application ID**: `moe.huiguang.pixiv`
-- **Current Version**: `0.3.9.1`
+- **Current Version**: `0.4.0`
 
 1. Download the signed `app-release.apk` from [GitHub Releases](https://github.com/silorny/Hikari-Pixiv/releases) and install it on your device.
 2. On first launch, review and accept the User Agreement & Privacy Notice to enable network access and optional background notification polling.
@@ -131,7 +131,7 @@ Built natively with Jetpack Compose & [COUI-Kit](https://github.com/ItosEO/COUI-
 - **Startup Consent Gate**: Network loading and background polling stay blocked until the user explicitly accepts the User Agreement & Privacy Notice on first launch.
 - **Encrypted Credentials & Zero Cloud Backup**: Credentials are obtained via system browser / Chrome Custom Tabs without touching passwords; OAuth2 tokens, account identifiers, and compatible session tokens are encrypted via `AndroidKeyStore` (AES-256-GCM) in private storage. Signing out clears encrypted credentials, notification baselines, local favorites/following caches, account caches, and image/update caches. `allowBackup` and cross-device cloud extraction (`dataExtractionRules`) are disabled.
 - **Strict Host Whitelisting & Header Stripping**: Pixiv Web `Cookie` headers are restricted to `pixiv.net`, `www.pixiv.net`, and `touch.pixiv.net`; OAuth/API tokens are bound to official Pixiv HTTPS endpoints with OAuth redirects disabled. Cross-site redirects or non-target hosts automatically strip `Cookie`, `Authorization`, `Referer`, `Accept-Language`, `Origin`, and `X-Csrf-Token`.
-- **Stateless Public Update Checks**: Developer profile display, manual update checks, and background release checks use an isolated stateless HTTP client (`AppUpdateService.publicHttp`) to read GitHub (`api.github.com` / `github.com` / `*.githubusercontent.com`) with zero Pixiv `Referer`, cookies, or device/language tracking headers.
+- **Stateless Public Update Checks**: Developer profile display, manual update checks, and background release checks use an isolated stateless HTTP client to read GitHub (`api.github.com` / `github.com` / `*.githubusercontent.com`) with zero Pixiv `Referer`, cookies, or device/language tracking headers.
 - **In-App License Disclosures**: Full license texts (`MPL-2.0`, `Apache-2.0`, `BSD-3-Clause`, `ISC`, `MIT`, and `COUI-Kit NOTICE`) are bundled in `app/src/main/assets/licenses/` and viewable under **Settings → About → Open Source Licenses**, as well as in [`NOTICE`](NOTICE).
 
 </details>
@@ -214,14 +214,12 @@ Hikari-Pixiv/
 ├── app/                         # App shell, Compose design system & UI screens (:app)
 │   ├── src/main/assets/licenses # Bundled open-source licenses & COUI-Kit NOTICE
 │   ├── src/main/java/moe/huiguang/pixiv/
-│   │   ├── design/              # COUI wrappers, GlowSurface & shared components
+│   │   ├── design/              # COUI wrappers & shared design components
 │   │   ├── nav/                 # Activity routing, deep links & text-selection entry
 │   │   └── ui/                  # Home / Search / Detail / Viewer / Downloads / Reader / Profile / Settings / About
 │   └── proguard-rules.pro       # Release R8 keep & log-stripping rules
 ├── data/                        # Network clients, parsers, download queue & encrypted stores (:data)
 ├── docs/
-│   ├── design-contract.md       # Visual baseline & component design contract
-│   ├── data-layer.md            # Data-layer contracts & test checklist
 │   └── showcase/                # README showcase screenshots
 ├── LICENSE                      # Mozilla Public License 2.0
 ├── NOTICE                       # Copyright notice, disclaimer & third-party inventory

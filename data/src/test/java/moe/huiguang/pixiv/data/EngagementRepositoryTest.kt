@@ -27,6 +27,7 @@ class EngagementRepositoryTest {
     private var baseUrl = ""
     private var failNext = false
     private val touchHits = AtomicInteger()
+    private val privatePages = AtomicInteger()
     @Volatile
     private var lastTouchBody = ""
     @Volatile
@@ -41,6 +42,13 @@ class EngagementRepositoryTest {
             val path = exchange.requestURI.path
             val bodyText = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
             val (code, body) = when (path) {
+                "/ajax/user/123/following" -> {
+                    privatePages.incrementAndGet()
+                    val users = if (exchange.requestURI.query.contains("rest=hide")) {
+                        if (exchange.requestURI.query.contains("offset=0&")) 1..30 else 31..34
+                    } else IntRange.EMPTY
+                    200 to """{"body":{"users":[${users.joinToString { """{"userId":"$it"}""" }}]}}"""
+                }
                 "/" -> 200 to """<meta name="global-data" id="meta-global-data" content="{&quot;token&quot;:&quot;0123456789abcdef0123456789abcdef&quot;}">"""
                 "/touch/ajax_api/ajax_api.php" -> {
                     lastTouchBody = bodyText
@@ -75,6 +83,7 @@ class EngagementRepositoryTest {
     private fun repo(
         defaultPrivateFollow: Boolean = false,
         defaultPrivateBookmark: Boolean = false,
+        account: () -> String? = { null },
     ): EngagementRepository {
         val api = PixivApi(baseUrl = baseUrl, cookieProvider = { "PHPSESSID=123_ok" })
         val fav = FavoriteStore(InMemoryKeyValueStore())
@@ -85,7 +94,32 @@ class EngagementRepositoryTest {
             cooldownMs = 100L,
             defaultPrivateFollowProvider = { defaultPrivateFollow },
             defaultPrivateBookmarkProvider = { defaultPrivateBookmark },
+            accountIdProvider = account,
         )
+    }
+
+    @Test
+    fun `resolve private follows across pages and keep account and list changes isolated`() = runBlocking {
+        var owner = "123"
+        val r = repo(account = { owner })
+        r.syncFollow("33", true)
+        r.syncFollow("90", true)
+        kotlinx.coroutines.withTimeout(5000) { r.followedPrivate.first { it.size == 2 } }
+        assertEquals(true, r.followPrivacyOf("33"))
+        assertEquals(false, r.followPrivacyOf("90"))
+        assertEquals(2, privatePages.get())
+        r.syncFollowingPage("999", listOf("33"), false)
+        assertEquals(true, r.followPrivacyOf("33"))
+        r.syncFollowingPage(owner, listOf("33"), false)
+        r.syncFollow("33", true)
+        assertEquals(false, r.followPrivacyOf("33"))
+        r.syncFollow("33", false)
+        assertEquals(null, r.followPrivacyOf("33"))
+        owner = "456"
+        r.clear()
+        r.syncFollowingPage("123", listOf("33"), true)
+        assertTrue(r.followedPrivate.value.isEmpty())
+        assertFalse(r.isFollowed("33"))
     }
 
     @Test

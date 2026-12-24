@@ -323,22 +323,8 @@ fun NovelDetailScreen(
     var translatingTags by remember(novelId, tagTransCfg.provider, tagTransCfg.targetLanguage, localeTag) { mutableStateOf(false) }
     val editedNames = rememberEditedTagNames(current?.tags.orEmpty(), translation, settingsState.translationConfig)
 
-    LaunchedEffect(current?.id) {
-        val work = current ?: return@LaunchedEffect
-        settings.addHistory(
-            moe.huiguang.pixiv.data.model.HistoryEntry(
-                pid = work.id,
-                kind = moe.huiguang.pixiv.data.model.HistoryEntry.KIND_NOVEL,
-                title = work.title,
-                thumbUrl = work.coverUrl,
-                at = System.currentTimeMillis(),
-                userName = work.userName,
-                illustType = -1,
-                xRestrict = work.xRestrict,
-                aiType = work.aiType,
-                tags = work.tags,
-            ),
-        )
+    LaunchedEffect(current?.id, current?.title) {
+        current?.let(settings::recordNovelVisit)
     }
 
     LaunchedEffect(current?.userId, resumeTick) {

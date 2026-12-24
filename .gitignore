@@ -22,3 +22,4 @@ refs/
 *.pfx
 *.bks
 signing.properties
+.wrangler/

@@ -57,6 +57,7 @@
    - 许可协议：Apache-2.0
    - 版权归属：JetBrains s.r.o. and Compose Multiplatform Contributors
    - 主页：https://github.com/JetBrains/compose-multiplatform
+   - 说明：含由其传递引入的 org.jetbrains.androidx.lifecycle 与 org.jetbrains.androidx.savedstate（Apache-2.0，JetBrains s.r.o. / The Android Open Source Project）
 
 5. AndroidX & Jetpack Compose
    - 许可协议：Apache-2.0
@@ -122,3 +123,20 @@
     - 主页：https://gitee.com/itgsa_sharedviewkit/SharedViewDemo
     - 构件溯源：app/libs/sharedview-kit-1.0.0.5.aar（SHA-256: 7C0937ECDE545A262619E5FA19D56A21B0AD3FD8013CBC4FE058C497808702BD）
     - 说明：支持一镜到底窗口转场协议的设备端窗口过渡支持库（仅用于受支持设备上作品卡片与详情/查看器之间的连贯转场，不支持的设备自动回退系统原生转场）
+
+四、开发与测试期依赖（不随应用安装包分发）
+------------------------------------------
+
+以下依赖仅在构建或单元测试阶段使用，不会打包进发布 APK：
+
+1. JUnit 4 (junit:junit)
+   - 许可协议：EPL-1.0
+   - 版权归属：JUnit Contributors
+   - 主页：https://junit.org/junit4/
+   - 说明：仅用于单元测试（testImplementation），不随应用 APK 分发
+
+2. Android JSON Stub (com.vaadin.external.google:android-json)
+   - 许可协议：Apache-2.0
+   - 版权归属：The Android Open Source Project / Vaadin Ltd.
+   - 主页：https://github.com/vaadin/android-json
+   - 说明：仅用于 :data 模块 JVM 单元测试（testImplementation），不随应用 APK 分发

@@ -103,7 +103,7 @@
 | 模块 | 亮点能力 |
 | :--- | :--- |
 | **🎨 纯正 COUI 凝光美学** | 全应用不依赖 Material 3，严格遵循 `COUI-Kit 17.0.2-alpha2` 视觉与动效契约；支持「跟随系统 / 浅色 / 深色」主题、「凝光轮廓光」独立开关与「惯用左手」悬浮操作栏适配。 |
-| **🏠 首页瀑布流与离线缓存** | 集成「推荐」「排行榜」「关注新作」「收藏」分区及 Pixivision 横向特辑；未登录提供精选标签兜底，按账号隔离本地首屏缓存（`HomeFeedCache`），支持画质分级与 R-18 / R-18G / AI 过滤策略。 |
+| **🏠 首页瀑布流与离线缓存** | 集成「推荐」「排行榜」「关注新作」「收藏」分区及 Pixivision 横向特辑；未登录提供精选标签兜底，按账号隔离本地首屏缓存，支持画质分级与 R-18 / R-18G / AI 过滤策略。 |
 | **🔎 多标签组合与外链接管** | 支持插画 / 漫画 / 小说 / 作者四分区搜索、多标签气泡与包含/排除（`-`）切换、智能联想、热门排序及收藏数（`100+`–`10000+`）/ AI / 时间范围筛选；支持划词「用绘光打开」及 Pixiv / Pixivision / `pixiv.me` 短链跳转。 |
 | **🖼️ 查看器与下载归档中心** | 全屏大图查看器支持纵向连续与左右翻页切换、多段双击与双指缩放、头像/封面大图预览；下载中心支持实时进度与网速、暂停/继续/重试、自定义命名格式、自动分类文件夹与并发数配置，已下载作品支持断网离线浏览。 |
 | **📖 沉浸式小说阅读器** | 完整支持官方系列上下话连读、章节目录、`[chapter:]` / `[newpage]` / `[[rb:]]` 振假名与内嵌插图排版；提供滚动与精确分页双模式、全文检索、简繁转换、振假名显隐、字号/字重/行距/边距/音量键翻页、进度自动保存及 TXT 导出。 |
@@ -115,7 +115,7 @@
 
 - **系统要求**：Android 14 及以上（`minSdk = 34`，`targetSdk = 37`）
 - **应用包名**：`moe.huiguang.pixiv`
-- **当前版本**：`0.3.9.1`
+- **当前版本**：`0.4.0`
 
 1. 前往 [GitHub Releases](https://github.com/silorny/Hikari-Pixiv/releases) 下载最新签名版 `app-release.apk` 并安装。
 2. 首次启动需阅读并同意「用户协议与隐私声明」后方会放行网络与后台通知轮询。
@@ -131,7 +131,7 @@
 - **启动隐私门禁**：首次启动须确认用户协议与隐私声明后才放行网络加载与后台通知轮询；拒绝则退出应用。
 - **会话凭证加密与零备份**：应用不读取或保存账号密码；OAuth2 访问令牌、刷新令牌、账号标识与兼容会话凭证均通过 `AndroidKeyStore`（AES-256-GCM）加密存储在私有目录。退出登录时同步清除本地加密凭证、通知基线、本地收藏与关注缓存、账号缓存及图片/更新缓存；已关闭 `allowBackup` 与跨设备云端数据迁移（`dataExtractionRules`）。
 - **网络域边界隔离与白名单校验**：Pixiv Web `Cookie` 严格限定仅发送至 `pixiv.net`、`www.pixiv.net` 与 `touch.pixiv.net`，OAuth 与 App 令牌仅发往对应 Pixiv 官方 HTTPS 端点（OAuth 禁用重定向并锁死官方域）；跨站重定向或非目标主机时自动剥离 `Cookie`、`Authorization`、`Referer`、`Accept-Language`、`Origin` 与 `X-Csrf-Token`。
-- **无状态公开更新检查**：「关于」页展示开发者公开资料、手动点击「检查更新」及后台开启版本更新通知时，均使用无状态独立客户端（`AppUpdateService.publicHttp`）匿名只读访问 GitHub（`api.github.com` / `github.com` / `*.githubusercontent.com`），不携带 Pixiv `Referer`、Cookie 或语言/设备标识头。
+- **无状态公开更新检查**：「关于」页展示开发者公开资料、手动点击「检查更新」及后台开启版本更新通知时，均使用无状态独立 HTTP 客户端匿名只读访问 GitHub（`api.github.com` / `github.com` / `*.githubusercontent.com`），不携带 Pixiv `Referer`、Cookie 或语言/设备标识头。
 - **开源协议内置展示**：应用内「设置 → 关于 → 开放源代码许可」提供本项目及所有运行时第三方组件的许可信息及协议原文，完整说明亦见 [`NOTICE`](NOTICE)。
 
 </details>
@@ -215,14 +215,12 @@ Hikari-Pixiv/
 ├── app/                         # 应用壳层、Compose 设计层与各功能页面（:app）
 │   ├── src/main/assets/licenses # 内置开源协议与 COUI-Kit NOTICE 原文
 │   ├── src/main/java/moe/huiguang/pixiv/
-│   │   ├── design/              # COUI 适配封装、GlowSurface 等设计层组件
+│   │   ├── design/              # COUI 适配封装与共享设计层组件
 │   │   ├── nav/                 # Activity 路由、外部链接与划词打开入口
 │   │   └── ui/                  # 首页 / 搜索 / 详情 / 查看器 / 下载 / 阅读器 / 个人域 / 设置 / 关于
 │   └── proguard-rules.pro       # Release R8 混淆保留与日志裁剪规则
 ├── data/                        # 网络客户端、解析器、下载队列与本地加密/缓存存储（:data）
 ├── docs/
-│   ├── design-contract.md       # 视觉基线与组件设计契约
-│   ├── data-layer.md            # 数据层接口说明与测试清单
 │   └── showcase/                # README 展示截图资源
 ├── LICENSE                      # Mozilla Public License 2.0 项目级开源协议
 ├── NOTICE                       # 版权声明、免责声明与第三方开源组件清单

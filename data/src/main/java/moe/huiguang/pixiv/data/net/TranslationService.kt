@@ -5,6 +5,8 @@
  */
 package moe.huiguang.pixiv.data.net
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.huiguang.pixiv.data.store.ChineseScriptMode
@@ -115,6 +117,7 @@ data class TranslationConfig(
     val llmModel: String = "",
     val llmSystemPrompt: String = "",
     val autoTranslate: Boolean = false,
+    val fallbackProvider: TranslationProvider = TranslationProvider.GOOGLE,
     val novelEngine: TranslationProvider = TranslationProvider.CUSTOM_LLM,
     val titleEngine: TranslationProvider = TranslationProvider.GOOGLE,
     val captionEngine: TranslationProvider = TranslationProvider.GOOGLE,
@@ -142,16 +145,22 @@ data class TranslationConfig(
             TranslationScope.COMMENT -> commentEngine
         }
         return if (desired == TranslationProvider.CUSTOM_LLM && !isCustomLlmReady) {
-            TranslationProvider.GOOGLE
+            if (fallbackProvider == TranslationProvider.GOOGLE) TranslationProvider.GOOGLE else TranslationProvider.OFF
         } else {
             desired
         }
     }
 
+    internal fun alternate(): TranslationConfig? {
+        if (!isEnabled || fallbackProvider == provider || fallbackProvider == TranslationProvider.OFF) return null
+        if (fallbackProvider == TranslationProvider.CUSTOM_LLM && !isCustomLlmReady) return null
+        return copy(provider = fallbackProvider, fallbackProvider = TranslationProvider.OFF)
+    }
+
     fun forScope(scope: TranslationScope): TranslationConfig = copy(provider = resolveProvider(scope), contentScope = scope)
 
     val shouldTranslateNovelTitle: Boolean
-        get() = isEnabled && translateNovelTitle && resolveProvider(TranslationScope.TITLE) != TranslationProvider.OFF
+        get() = isAutoTranslateReady && translateNovelTitle && resolveProvider(TranslationScope.TITLE) != TranslationProvider.OFF
 
     val isAutoTranslateReady: Boolean
         get() = autoTranslate && isEnabled
@@ -194,7 +203,7 @@ data class TranslationResult(
 /** Raised when translation fails with a user-presentable, secret-redacted message. */
 private class UntranslatedTagException : TranslationException("No translated tag name returned")
 
-open class TranslationException(message: String, val code: Int = -1) : IOException(message)
+open class TranslationException(message: String, val code: Int = -1, cause: Throwable? = null) : IOException(message, cause)
 
 /** Internal signal that an LLM endpoint blocked or filtered content (safe to degrade to GTX). */
 private class LlmContentBlockedException(message: String, code: Int = -1) :
@@ -326,6 +335,21 @@ class TranslationService internal constructor(
         }
     }
 
+    // Connection details select where to request a translation, not which completed text to show.
+    private fun contentKey(config: TranslationConfig, target: String, prompt: String, text: String, tag: Boolean): String {
+        val scope = if (tag) TranslationScope.TAG else config.contentScope
+        val effective = if (config.provider == TranslationProvider.CUSTOM_LLM) prompt else ""
+        return buildCacheKey(config.provider, target, "content-v3:$scope", "", 0,
+            "${effective.length}:$effective$text", tag)
+    }
+
+    private inline fun lookup(key: String, legacy: () -> String): TranslationResult? {
+        getCached(key)?.let { return it }
+        val old = getCached(legacy()) ?: return null
+        putCached(key, old)
+        return old
+    }
+
     private fun evictIfNeededLocked() {
         val iter = cache.entries.iterator()
         while ((cache.size > CACHE_CAPACITY || cachedChars > MAX_CACHE_CHARS) && iter.hasNext()) {
@@ -415,37 +439,14 @@ class TranslationService internal constructor(
     }
 
     private fun scheduleDiskFlush() {
-        val file = cacheFile ?: return
+        if (cacheFile == null) return
         diskFlushDirty.set(true)
         if (!diskFlushScheduled.compareAndSet(false, true)) return
         thread(isDaemon = true, name = "translation-cache-flush") {
             try {
-                while (diskFlushDirty.getAndSet(false)) {
+                while (diskFlushDirty.get()) {
                     Thread.sleep(CACHE_FLUSH_DEBOUNCE_MS)
-                    val snapshot = synchronized(cache) {
-                        val entries = JSONArray()
-                        for ((k, v) in cache) {
-                            if (v.result.translatedText.isNotBlank()) {
-                                entries.put(
-                                    JSONObject()
-                                        .put("k", k)
-                                        .put("t", v.result.translatedText)
-                                        .put("ts", v.updatedAt),
-                                )
-                            }
-                        }
-                        JSONObject()
-                            .put("v", CACHE_SCHEMA_VERSION)
-                            .put("entries", entries)
-                            .toString()
-                    }
-                    file.parentFile?.mkdirs()
-                    val tmp = File(file.parentFile, "${file.name}.tmp")
-                    tmp.writeText(snapshot, Charsets.UTF_8)
-                    if (!tmp.renameTo(file)) {
-                        file.writeText(snapshot, Charsets.UTF_8)
-                        tmp.delete()
-                    }
+                    flushCache()
                 }
             } catch (_: Throwable) {
                 // Best-effort disk cache persistence.
@@ -465,7 +466,39 @@ class TranslationService internal constructor(
         TranslationCacheStats(entryCount = cache.size, sizeBytes = sizeBytes)
     }
 
-    fun clearCache() {
+    private val diskLock = Any()
+
+    /** Call on IO when the app leaves the foreground. Serialize publication with clear. */
+    fun flushCache() = synchronized(diskLock) {
+        val file = cacheFile ?: return@synchronized
+        if (!diskFlushDirty.getAndSet(false)) return@synchronized
+        val snapshot = synchronized(cache) {
+            val entries = JSONArray()
+            for ((k, v) in cache) {
+                if (v.result.translatedText.isNotBlank()) {
+                    entries.put(
+                        JSONObject()
+                            .put("k", k)
+                            .put("t", v.result.translatedText)
+                            .put("ts", v.updatedAt),
+                    )
+                }
+            }
+            JSONObject()
+                .put("v", CACHE_SCHEMA_VERSION)
+                .put("entries", entries)
+                .toString()
+        }
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(snapshot, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(snapshot, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    fun clearCache(): Unit = synchronized(diskLock) {
         synchronized(cache) {
             cache.clear()
             cachedChars = 0L
@@ -521,8 +554,14 @@ class TranslationService internal constructor(
         if (!config.isCustomLlmReady || tag.isBlank()) throw TranslationException("Missing model or tag")
         val target = TranslationTargetLanguage.resolvePromptName(config.targetLanguage, appLocaleTag)
         val (endpoint, payload) = TagWebSearch.request(config, tag, target)
+        val validatedBase = validateLlmBaseUrl(config.llmBaseUrl, allowLoopbackForTest)
         val url = endpoint.toHttpUrlOrNull() ?: throw TranslationException("Invalid endpoint")
         ensureAllowedScheme(url.scheme, url.host)
+        if (url.host != validatedBase.host || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            url.query != null || url.fragment != null
+        ) {
+            throw TranslationException("Invalid endpoint")
+        }
         val key = config.llmApiKey.trim()
         val request = Request.Builder().url(url).header("Authorization", "Bearer $key")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
@@ -544,6 +583,16 @@ class TranslationService internal constructor(
         allowMachineFallback = false,
     )
 
+    // Only failures indicating unavailability can switch services. Configuration,
+    // authentication and malformed requests must remain visible to the user.
+    private suspend fun alternateOnFailure(config: TranslationConfig, error: TranslationException): TranslationConfig {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (error.code !in listOf(408, 429) && error.code !in 500..599 &&
+            error.cause !is IOException && !(config.provider == TranslationProvider.GOOGLE && error.code == 302)
+        ) throw error
+        return config.alternate() ?: throw error
+    }
+
     suspend fun translate(
         text: String,
         config: TranslationConfig,
@@ -551,6 +600,7 @@ class TranslationService internal constructor(
         useCache: Boolean = true,
         allowMachineFallback: Boolean = true,
         isTagName: Boolean = false,
+        refresh: Boolean = false,
     ): TranslationResult = withContext(Dispatchers.IO) {
         val tag = isTagName || config.contentScope == TranslationScope.TAG
         val cleaned = if (tag) TagTranslation.words(text) else text.trim()
@@ -561,21 +611,41 @@ class TranslationService internal constructor(
         val targetName = TranslationTargetLanguage.resolvePromptName(config.targetLanguage, appLocaleTag)
         val prompt = if (tag) TagTranslation.prompt(config.llmSystemPrompt, targetName)
             else config.systemPromptFor(targetName, batch = false)
-        val cacheKey = buildCacheKey(
-            provider = config.provider,
-            targetCode = targetCode,
-            baseUrl = config.llmBaseUrl.trim(),
-            model = config.llmModel.trim(),
-            promptHash = if (config.provider == TranslationProvider.CUSTOM_LLM) prompt.hashCode() else config.llmSystemPrompt.trim().hashCode(),
-            text = cleaned,
-            isTagName = tag,
-        )
-        if (useCache) {
-            getCached(cacheKey)?.let { cached ->
+        val cacheKey = contentKey(config, targetCode, prompt, cleaned, tag)
+        if (useCache && !refresh) {
+            lookup(cacheKey) {
+                buildCacheKey(
+                    provider = config.provider,
+                    targetCode = targetCode,
+                    baseUrl = config.llmBaseUrl.trim(),
+                    model = config.llmModel.trim(),
+                    promptHash = if (config.provider == TranslationProvider.CUSTOM_LLM) prompt.hashCode() else config.llmSystemPrompt.trim().hashCode(),
+                    text = cleaned,
+                    isTagName = tag,
+                )
+            }?.let { cached ->
                 return@withContext cached.copy(fromCache = true)
             }
         }
-        val rawResult = when (config.provider) {
+        val rawResult = try {
+            requestTranslation(cleaned, config, prompt, targetName, targetCode, tag, allowMachineFallback)
+        } catch (e: TranslationException) {
+            if (!allowMachineFallback) throw e
+            val alternate = alternateOnFailure(config, e)
+            return@withContext translate(cleaned, alternate, appLocaleTag, useCache, false, tag, refresh)
+        }
+        val result = normalizeChineseScriptResult(rawResult, targetCode)
+        if (tag && TagTranslation.invalid(result.translatedText, cleaned)) throw UntranslatedTagException()
+        if (useCache && result.translatedText.isNotBlank()) putCached(cacheKey, result)
+        result
+    }
+
+    private suspend fun requestTranslation(
+        cleaned: String, config: TranslationConfig, prompt: String, targetName: String, targetCode: String,
+        tag: Boolean, allowMachineFallback: Boolean,
+    ): TranslationResult {
+        val allowGoogle = allowMachineFallback && config.fallbackProvider == TranslationProvider.GOOGLE
+        return when (config.provider) {
             TranslationProvider.OFF -> throw TranslationException("Translation is disabled")
             TranslationProvider.GOOGLE -> translateWithGoogle(cleaned, targetCode)
             TranslationProvider.CUSTOM_LLM -> {
@@ -588,7 +658,7 @@ class TranslationService internal constructor(
                     if (isLlmRefusal(res.translatedText, cleaned) ||
                         (tag && TagTranslation.invalid(res.translatedText, cleaned))
                     ) {
-                        if (allowMachineFallback) {
+                        if (allowGoogle) {
                             translateWithGoogle(cleaned, targetCode).copy(fallbackToMachine = true)
                         } else {
                             throw TranslationException("Blocked by provider content filter")
@@ -597,7 +667,7 @@ class TranslationService internal constructor(
                         res
                     }
                 } catch (e: LlmContentBlockedException) {
-                    if (allowMachineFallback) {
+                    if (allowGoogle) {
                         translateWithGoogle(cleaned, targetCode).copy(fallbackToMachine = true)
                     } else {
                         throw e
@@ -620,20 +690,13 @@ class TranslationService internal constructor(
                 }
             }
         }
-        val result = normalizeChineseScriptResult(rawResult, targetCode)
-        if (tag && TagTranslation.invalid(result.translatedText, cleaned)) {
-            throw UntranslatedTagException()
-        }
-        if (useCache && result.translatedText.isNotBlank()) {
-            putCached(cacheKey, result)
-        }
-        result
     }
 
     /**
      * Fetches available model IDs from an OpenAI-compatible `/models` endpoint.
      */
     suspend fun fetchModels(config: TranslationConfig): List<String> = withContext(Dispatchers.IO) {
+        validateLlmBaseUrl(config.llmBaseUrl, allowLoopbackForTest)
         val endpoint = normalizeModelsUrl(config.llmBaseUrl)
         val parsedUrl = endpoint.toHttpUrlOrNull()
             ?: throw TranslationException("Invalid API Base URL")
@@ -677,6 +740,24 @@ class TranslationService internal constructor(
         onSegmentUpdate = { _, _, _ -> },
     )
 
+    /** Load all known paragraphs first, so an earlier cache miss cannot block later hits. */
+    suspend fun cachedNovelParagraphs(
+        texts: Map<Int, String>,
+        config: TranslationConfig,
+        locale: String,
+    ): Map<Int, String> = withContext(Dispatchers.IO) {
+        val target = TranslationTargetLanguage.resolveGoogleCode(config.targetLanguage, locale)
+        val name = TranslationTargetLanguage.resolvePromptName(config.targetLanguage, locale)
+        val prompt = config.systemPromptFor(name, batch = true)
+        val hits = mutableMapOf<Int, String>()
+        for ((index, raw) in texts) {
+            val text = raw.trim()
+            val key = contentKey(config, target, prompt, text, false)
+            getCached(key)?.let { hits[index] = it.translatedText }
+        }
+        hits
+    }
+
     /**
      * Streaming batch translation that preserves 1:1 list length and emits cached,
      * partial (SSE), and finalized segment translations via [onSegmentUpdate].
@@ -690,6 +771,7 @@ class TranslationService internal constructor(
         appLocaleTag: String,
         contextHint: String = "",
         anchorPair: PromptAnchorPair? = null,
+        refresh: Boolean = false,
         onSegmentUpdate: suspend (index: Int, text: String, isFinal: Boolean) -> Unit,
     ): List<String> = withContext(Dispatchers.IO) {
         if (segments.isEmpty()) return@withContext emptyList()
@@ -716,16 +798,18 @@ class TranslationService internal constructor(
                 results[i] = segments[i]
                 continue
             }
-            val key = buildCacheKey(
-                provider = config.provider,
-                targetCode = targetCode,
-                baseUrl = baseUrlKey,
-                model = modelKey,
-                promptHash = promptHash,
-                text = cleaned,
-                isTagName = tagBatch,
-            )
-            val cached = getCached(key)
+            val key = contentKey(config, targetCode, batchPrompt, cleaned, tagBatch)
+            val cached = if (refresh) null else lookup(key) {
+                buildCacheKey(
+                    provider = config.provider,
+                    targetCode = targetCode,
+                    baseUrl = baseUrlKey,
+                    model = modelKey,
+                    promptHash = promptHash,
+                    text = cleaned,
+                    isTagName = tagBatch,
+                )
+            }
             if (cached != null) {
                 results[i] = cached.translatedText
                 onSegmentUpdate(i, cached.translatedText, true)
@@ -759,36 +843,44 @@ class TranslationService internal constructor(
                     text = batchTexts[0],
                     config = config,
                     appLocaleTag = appLocaleTag,
-                    useCache = true,
+                    refresh = refresh,
                 ).translatedText
                 results[batchIndices[0]] = single
                 if (single.isNotBlank()) onSegmentUpdate(batchIndices[0], single, true)
                 continue
             }
 
-            val parsedMap: Map<Int, TranslationResult> = when (config.provider) {
-                TranslationProvider.CUSTOM_LLM -> translateLlmBatchWithFallback(
-                    batchIndices = batchIndices,
-                    batchTexts = batchTexts,
-                    config = config.copy(llmSystemPrompt = batchPrompt),
-                    targetCode = targetCode,
-                    targetName = targetName,
-                    contextHint = contextHint,
-                    anchorPair = anchorPair,
-                    allowSplit = true,
-                    onSegmentUpdate = onSegmentUpdate,
-                )
-                TranslationProvider.GOOGLE -> {
-                    val googleMap = translateGoogleBatchSegments(batchTexts, targetCode)
-                    for ((k, res) in googleMap) {
-                        val normalized = normalizeChineseScriptResult(res, targetCode)
-                        if (normalized.translatedText.isNotBlank()) {
-                            onSegmentUpdate(batchIndices[k], normalized.translatedText, true)
+            val parsedMap: Map<Int, TranslationResult> = try {
+                when (config.provider) {
+                    TranslationProvider.CUSTOM_LLM -> translateLlmBatchWithFallback(
+                        batchIndices = batchIndices,
+                        batchTexts = batchTexts,
+                        config = config.copy(llmSystemPrompt = batchPrompt),
+                        targetCode = targetCode,
+                        targetName = targetName,
+                        contextHint = contextHint,
+                        anchorPair = anchorPair,
+                        allowSplit = true,
+                        onSegmentUpdate = onSegmentUpdate,
+                    )
+                    TranslationProvider.GOOGLE -> {
+                        val googleMap = translateGoogleBatchSegments(batchTexts, targetCode)
+                        for ((k, res) in googleMap) {
+                            val normalized = normalizeChineseScriptResult(res, targetCode)
+                            if (normalized.translatedText.isNotBlank()) {
+                                onSegmentUpdate(batchIndices[k], normalized.translatedText, true)
+                            }
                         }
+                        googleMap
                     }
-                    googleMap
+                    TranslationProvider.OFF -> emptyMap()
                 }
-                TranslationProvider.OFF -> emptyMap()
+            } catch (e: TranslationException) {
+                val alternate = alternateOnFailure(config, e)
+                val recovered = translateBatchStreaming(batchTexts, alternate, appLocaleTag, contextHint,
+                    refresh = refresh) { k, text, final -> onSegmentUpdate(batchIndices[k], text, final) }
+                batchIndices.forEachIndexed { k, index -> results[index] = recovered[k] }
+                continue
             }
 
             val resolvedMap = LinkedHashMap<Int, TranslationResult>(batchIndices.size)
@@ -796,7 +888,7 @@ class TranslationService internal constructor(
                 val rawText = batchTexts[k]
                 val candidate = parsedMap[k]?.takeIf { it.translatedText.isNotBlank() }
                 resolvedMap[k] = candidate ?: try {
-                    translate(rawText, config, appLocaleTag, useCache = true)
+                    translate(rawText, config, appLocaleTag, refresh = refresh)
                 } catch (e: UntranslatedTagException) {
                     // An unknown proper name must not discard the rest of the translated tags.
                     if (!tagBatch) throw e
@@ -841,16 +933,7 @@ class TranslationService internal constructor(
                 )
                 if (tagBatch && TagTranslation.invalid(finalRes.translatedText, rawText)) continue
                 if (finalRes.translatedText.isNotBlank()) {
-                    val key = buildCacheKey(
-                        provider = config.provider,
-                        targetCode = targetCode,
-                        baseUrl = baseUrlKey,
-                        model = modelKey,
-                        promptHash = promptHash,
-                        text = rawText,
-                        isTagName = tagBatch,
-                    )
-                    putCached(key, finalRes)
+                    putCached(contentKey(config, targetCode, batchPrompt, rawText, tagBatch), finalRes)
                     onSegmentUpdate(originalIndex, finalRes.translatedText, true)
                 }
                 results[originalIndex] = finalRes.translatedText
@@ -994,7 +1077,7 @@ class TranslationService internal constructor(
                 targetName = targetName,
                 anchorPair = anchorPair,
                 onProgress = { visibleText ->
-                    val partialMap = parseBatchMarkers(visibleText, batchTexts.size)
+                    val partialMap = parseBatchMarkers(visibleText.replace(TRAILING_MARKER_FRAGMENT, ""), batchTexts.size)
                     if (partialMap.isEmpty()) return@translateWithCustomLlmStream
                     val orderedKeys = partialMap.keys.sorted()
                     val lastKey = orderedKeys.last()
@@ -1009,11 +1092,11 @@ class TranslationService internal constructor(
                         ).translatedText
                         if (k < lastKey) {
                             if (emittedFinals.add(k)) {
-                                onSegmentUpdate(batchIndices[k], normalized, true)
+                                onSegmentUpdate(batchIndices[k], normalized, false)
                             }
                         } else if (k !in emittedFinals) {
-                            val grew = k != lastPartialKey || normalized.length - lastPartialLen >= 6
-                            val intervalOk = k != lastPartialKey || now - lastEmitAtMs >= 160L
+                            val grew = k != lastPartialKey || normalized.length > lastPartialLen
+                            val intervalOk = k != lastPartialKey || now - lastEmitAtMs >= 64L
                             if (grew && intervalOk) {
                                 lastPartialKey = k
                                 lastPartialLen = normalized.length
@@ -1058,6 +1141,7 @@ class TranslationService internal constructor(
             val trimmed = rawTranslated.trim()
             if (trimmed.isEmpty()) continue
             if (isLlmRefusal(trimmed, batchTexts[k])) {
+                if (config.fallbackProvider != TranslationProvider.GOOGLE) throw LlmContentBlockedException("Blocked by provider content filter", 400)
                 runCatching {
                     translateWithGoogle(batchTexts[k], targetCode).copy(fallbackToMachine = true)
                 }.getOrNull()?.let { out[k] = it }
@@ -1079,6 +1163,9 @@ class TranslationService internal constructor(
         allowSplit: Boolean,
         onSegmentUpdate: suspend (index: Int, text: String, isFinal: Boolean) -> Unit,
     ): Map<Int, TranslationResult> {
+        if (config.fallbackProvider != TranslationProvider.GOOGLE) {
+            throw LlmContentBlockedException("Blocked by provider content filter", 400)
+        }
         if (allowSplit && batchTexts.size >= 6) {
             val mid = batchTexts.size / 2
             val firstHalf = translateLlmBatchWithFallback(
@@ -1302,6 +1389,7 @@ class TranslationService internal constructor(
         anchorPair: PromptAnchorPair?,
         stream: Boolean,
     ): Pair<Request, String> {
+        validateLlmBaseUrl(config.llmBaseUrl, allowLoopbackForTest)
         val endpoint = normalizeChatCompletionsUrl(config.llmBaseUrl)
         val parsedUrl = endpoint.toHttpUrlOrNull()
             ?: throw TranslationException("Invalid API Base URL")
@@ -1383,98 +1471,123 @@ class TranslationService internal constructor(
             anchorPair = anchorPair,
             stream = true,
         )
-        val response = try {
-            http.newCall(request).execute()
-        } catch (e: IOException) {
-            val sanitized = redactSecret(sanitizeUserFacingError(e.message, "Network error"), apiKey)
-            throw TranslationException(sanitized)
-        }
-        response.use { resp ->
-            val code = resp.code
-            val contentType = resp.header("Content-Type").orEmpty().lowercase()
-            if (code != 200) {
-                val body = resp.body.string()
-                val detail = extractLlmErrorMessage(body, apiKey)
-                val filterHint = extractLlmErrorMetadata(body, apiKey)
-                val msg = if (detail.isNotEmpty()) "HTTP $code: $detail" else "HTTP $code"
-                if (isContentFilterError(code, "$detail $filterHint")) {
-                    throw LlmContentBlockedException(msg, code)
+        try {
+            val response = http.newCall(request).execute()
+            response.use { resp ->
+                val code = resp.code
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                if (code != 200) {
+                    val body = readBoundedBody(resp, MAX_ERROR_BODY_BYTES)
+                    val detail = extractLlmErrorMessage(body, apiKey)
+                    val filterHint = extractLlmErrorMetadata(body, apiKey)
+                    val msg = if (detail.isNotEmpty()) "HTTP $code: $detail" else "HTTP $code"
+                    if (isContentFilterError(code, "$detail $filterHint")) {
+                        throw LlmContentBlockedException(msg, code)
+                    }
+                    throw TranslationException(msg, code)
                 }
-                throw TranslationException(msg, code)
-            }
-            // Some OpenAI-compatible gateways ignore stream=true and respond with plain JSON.
-            if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
-                val parsed = parseOpenAiChatResponse(resp.body.string())
-                onProgress(parsed.translatedText)
-                return parsed
-            }
-            val rawBuilder = StringBuilder()
-            var lastFinishReason = ""
-            var refusalSeen = false
-            val reader = resp.body.charStream().buffered()
-            while (true) {
-                val line = reader.readLine() ?: break
-                val trimmedLine = line.trim()
-                if (!trimmedLine.startsWith("data:")) continue
-                val payloadStr = trimmedLine.removePrefix("data:").trim()
-                if (payloadStr == "[DONE]") break
-                if (payloadStr.isEmpty()) continue
-                val chunk = runCatching { JSONObject(payloadStr) }.getOrNull() ?: continue
-                val choices = chunk.optJSONArray("choices") ?: continue
-                val first = choices.optJSONObject(0) ?: continue
-                val finishReason = first.optString("finish_reason").trim().lowercase()
-                if (finishReason.isNotEmpty() && finishReason != "null") {
-                    lastFinishReason = finishReason
+                // Some OpenAI-compatible gateways ignore stream=true and respond with plain JSON.
+                if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
+                    val parsed = parseOpenAiChatResponse(readBoundedBody(resp, MAX_RESPONSE_BYTES))
+                    onProgress(parsed.translatedText)
+                    return parsed
                 }
-                val delta = first.optJSONObject("delta") ?: first.optJSONObject("message") ?: continue
-                if (delta.optString("refusal").isNotBlank() && delta.optString("refusal") != "null") {
-                    refusalSeen = true
-                }
-                val rawContent = delta.opt("content")
-                val piece = when (rawContent) {
-                    null -> ""
-                    is String -> rawContent
-                    is JSONArray -> buildString {
-                        for (i in 0 until rawContent.length()) {
-                            append(rawContent.optJSONObject(i)?.optString("text").orEmpty())
+                val rawBuilder = StringBuilder()
+                var totalReadChars = 0L
+                var lastFinishReason = ""
+                var refusalSeen = false
+                val reader = resp.body.charStream().buffered()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    totalReadChars += line.length + 1
+                    if (totalReadChars > MAX_STREAM_CHARS) {
+                        throw TranslationException("Translation response too large")
+                    }
+                    val trimmedLine = line.trim()
+                    if (!trimmedLine.startsWith("data:")) continue
+                    val payloadStr = trimmedLine.removePrefix("data:").trim()
+                    if (payloadStr == "[DONE]") break
+                    if (payloadStr.isEmpty()) continue
+                    val chunk = runCatching { JSONObject(payloadStr) }.getOrNull() ?: continue
+                    val choices = chunk.optJSONArray("choices") ?: continue
+                    val first = choices.optJSONObject(0) ?: continue
+                    val finishReason = first.optString("finish_reason").trim().lowercase()
+                    if (finishReason.isNotEmpty() && finishReason != "null") {
+                        lastFinishReason = finishReason
+                    }
+                    val delta = first.optJSONObject("delta") ?: first.optJSONObject("message") ?: continue
+                    if (delta.optString("refusal").isNotBlank() && delta.optString("refusal") != "null") {
+                        refusalSeen = true
+                    }
+                    val rawContent = delta.opt("content")
+                    val piece = when (rawContent) {
+                        null -> ""
+                        is String -> rawContent
+                        is JSONArray -> buildString {
+                            for (i in 0 until rawContent.length()) {
+                                append(rawContent.optJSONObject(i)?.optString("text").orEmpty())
+                            }
+                        }
+                        else -> ""
+                    }
+                    if (piece.isNotEmpty()) {
+                        rawBuilder.append(piece)
+                        val visible = sanitizeLlmTranslation(rawBuilder.toString())
+                        if (visible.isNotEmpty()) {
+                            onProgress(visible)
                         }
                     }
-                    else -> ""
                 }
-                if (piece.isNotEmpty()) {
-                    rawBuilder.append(piece)
-                    val visible = sanitizeLlmTranslation(rawBuilder.toString())
-                    if (visible.isNotEmpty()) {
-                        onProgress(visible)
+                val finalText = sanitizeLlmTranslation(rawBuilder.toString())
+                if (finalText.isEmpty()) {
+                    if (lastFinishReason in BLOCKED_FINISH_REASONS || refusalSeen) {
+                        throw LlmContentBlockedException("Blocked by provider content filter")
                     }
+                    throw TranslationException("Empty LLM response")
                 }
-            }
-            val finalText = sanitizeLlmTranslation(rawBuilder.toString())
-            if (finalText.isEmpty()) {
-                if (lastFinishReason in BLOCKED_FINISH_REASONS || refusalSeen) {
+                if (lastFinishReason in BLOCKED_FINISH_REASONS && isLlmRefusal(finalText, "")) {
                     throw LlmContentBlockedException("Blocked by provider content filter")
                 }
-                throw TranslationException("Empty LLM response")
+                return TranslationResult(translatedText = finalText)
             }
-            if (lastFinishReason in BLOCKED_FINISH_REASONS && isLlmRefusal(finalText, "")) {
-                throw LlmContentBlockedException("Blocked by provider content filter")
-            }
-            return TranslationResult(translatedText = finalText)
+        } catch (e: TranslationException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            val sanitized = redactSecret(sanitizeUserFacingError(e.message, "Network error"), apiKey)
+            throw TranslationException(sanitized, cause = e)
         }
+    }
+
+    private fun readBoundedBody(response: okhttp3.Response, maxBytes: Long): String {
+        val declared = response.body.contentLength()
+        if (declared > maxBytes) {
+            throw TranslationException("Translation response too large")
+        }
+        val source = response.body.source()
+        source.request(maxBytes + 1)
+        if (source.buffer.size > maxBytes) {
+            throw TranslationException("Translation response too large")
+        }
+        return source.buffer.readUtf8()
     }
 
     private fun executeRequestDetailed(request: Request, secretToRedact: String = ""): HttpResponse {
         return try {
             http.newCall(request).execute().use { resp ->
+                val maxBytes = if (resp.code == 200) MAX_RESPONSE_BYTES else MAX_ERROR_BODY_BYTES
                 HttpResponse(
                     code = resp.code,
-                    body = resp.body.string(),
+                    body = readBoundedBody(resp, maxBytes),
                     location = resp.header("Location"),
                 )
             }
+        } catch (e: TranslationException) {
+            throw e
         } catch (e: IOException) {
             val sanitized = redactSecret(sanitizeUserFacingError(e.message, "Network error"), secretToRedact)
-            throw TranslationException(sanitized)
+            throw TranslationException(sanitized, cause = e)
         }
     }
 
@@ -1493,6 +1606,9 @@ class TranslationService internal constructor(
 
     companion object {
         const val DEFAULT_GOOGLE_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
+        private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
+        private const val MAX_ERROR_BODY_BYTES = 256L * 1024
+        private const val MAX_STREAM_CHARS = 4 * 1024 * 1024
         private const val GOOGLE_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
         private const val GOOGLE_ROUTE_COOLDOWN_MS = 10 * 60_000L
@@ -1507,6 +1623,7 @@ class TranslationService internal constructor(
         private val HANDLE_REGEX = Regex("""@[A-Za-z0-9_.-]+""")
         private val THINK_BLOCK_REGEX = Regex("""(?is)<think>.*?</think>\s*""")
         private val OUTER_CODE_FENCE_REGEX = Regex("""(?s)^```[A-Za-z0-9_-]*\s*\n(.*?)\n```\s*$""")
+        private val TRAILING_MARKER_FRAGMENT = Regex("""(?:<{1,2}|<<<(?:S(?:E(?:G(?:_\d*>?)?)?)?)?)$""")
         private val LLM_BATCH_MARKER_REGEX = Regex("""<<<SEG_(\d+)>>>""")
         private val GOOGLE_BATCH_MARKER_REGEX = Regex("""###\s*(\d+)\s*###""")
         private val PAREN_ANNOTATION_REGEX = Regex("""（[^（）\n]*）|\([^()\n]*\)|《[^《》\n]*》""")
@@ -1825,6 +1942,36 @@ class TranslationService internal constructor(
             }
         }
 
+        internal fun validateLlmBaseUrl(rawBaseUrl: String, allowLoopbackForTest: Boolean = false): HttpUrl {
+            val trimmed = rawBaseUrl.trim()
+            val parsed = trimmed.toHttpUrlOrNull()
+                ?: throw TranslationException("Invalid API Base URL")
+            val isHttps = parsed.scheme.equals("https", ignoreCase = true)
+            val host = parsed.host.lowercase()
+            val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
+            if (!isHttps && !(allowLoopbackForTest && isLoopback)) {
+                throw TranslationException("Only HTTPS endpoints are supported")
+            }
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+                throw TranslationException("API Base URL must not contain embedded credentials")
+            }
+            if (parsed.query != null || parsed.fragment != null) {
+                throw TranslationException("API Base URL must not contain query parameters or fragments")
+            }
+            return parsed
+        }
+
+        internal fun isSafeExportBaseUrl(rawBaseUrl: String): Boolean {
+            val trimmed = rawBaseUrl.trim()
+            if (trimmed.isEmpty()) return false
+            val parsed = trimmed.toHttpUrlOrNull() ?: return false
+            return parsed.isHttps &&
+                parsed.username.isEmpty() &&
+                parsed.password.isEmpty() &&
+                parsed.query == null &&
+                parsed.fragment == null
+        }
+
         internal fun normalizeChatCompletionsUrl(rawBaseUrl: String): String {
             val trimmed = rawBaseUrl.trim().trimEnd('/')
             if (trimmed.isEmpty()) return ""
@@ -2101,7 +2248,7 @@ class TranslationService internal constructor(
             return TranslationResult(translatedText = text)
         }
 
-        internal fun redactSecret(message: String, secret: String): String {
+        fun redactSecret(message: String, secret: String): String {
             if (secret.length < 4) return message
             return message.replace(secret, "…")
         }

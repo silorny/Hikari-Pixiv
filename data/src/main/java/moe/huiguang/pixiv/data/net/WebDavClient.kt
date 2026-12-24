@@ -277,6 +277,9 @@ class WebDavClient(
         if (httpUrl.scheme != "https" && !(httpUrl.scheme == "http" && isLoopback)) {
             throw WebDavException("WebDAV server URL must use HTTPS")
         }
+        if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) {
+            throw WebDavException("WebDAV server URL must not contain embedded credentials")
+        }
         if (httpUrl.query != null || httpUrl.fragment != null) {
             throw WebDavException("WebDAV server URL must not contain query parameters or fragments")
         }

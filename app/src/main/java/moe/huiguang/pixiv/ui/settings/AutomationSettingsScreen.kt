@@ -185,22 +185,23 @@ fun AutomationSettingsScreen(
                 Menu(
                     anchor = anchor,
                     expanded = immersiveMenuExpanded,
+                    showSelectionCheckmark = true,
                     onDismissRequest = { immersiveMenuExpanded = false },
                     items = listOf(
                         CouiMenuItem(
                             value = ImmersiveViewingMask.ILLUST,
                             text = illustLabel,
-                            checked = (mask and ImmersiveViewingMask.ILLUST) != 0,
+                            selected = (mask and ImmersiveViewingMask.ILLUST) != 0,
                         ),
                         CouiMenuItem(
                             value = ImmersiveViewingMask.MANGA,
                             text = mangaLabel,
-                            checked = (mask and ImmersiveViewingMask.MANGA) != 0,
+                            selected = (mask and ImmersiveViewingMask.MANGA) != 0,
                         ),
                         CouiMenuItem(
                             value = ImmersiveViewingMask.NOVEL,
                             text = novelLabel,
-                            checked = (mask and ImmersiveViewingMask.NOVEL) != 0,
+                            selected = (mask and ImmersiveViewingMask.NOVEL) != 0,
                         ),
                     ),
                     onItemClick = { item ->

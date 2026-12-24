@@ -9,6 +9,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class HistoryFilterTest {
+    @Test fun returnFromSeriesAddsMissingNovelsWithoutMovingExistingTargets() {
+        val novel = sample.copy(kind = HistoryEntry.KIND_NOVEL)
+        val next = novel.copy(pid = "783")
+        val revisited = novel.copy(at = 99)
+        val result = mergeHistoryVisits(listOf(sample, novel), listOf(next, revisited, sample))
+        assertEquals(listOf(next, sample, revisited), result)
+        assertEquals(listOf(next, revisited), result.filter { matchesHistoryFilter(it, 4, "") })
+        assertEquals(listOf(next), mergeHistoryVisits(result, listOf(next)))
+    }
+
     private val sample = HistoryEntry("782", HistoryEntry.KIND_ILLUST, "Blue sky", "", 1,
         userName = "Sunny", tags = listOf("Cloud", "summer"))
     private val entries = listOf(

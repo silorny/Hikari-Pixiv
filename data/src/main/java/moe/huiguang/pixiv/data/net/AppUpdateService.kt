@@ -210,28 +210,43 @@ class AppUpdateService private constructor(
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw PixivException("HTTP ${resp.code}", resp.code)
             val total = resp.body.contentLength()
+            if (total > MAX_APK_BYTES) {
+                throw IOException("APK exceeds maximum allowed size")
+            }
             var downloaded = 0L
             val buffer = ByteArray(16 * 1024)
-            resp.body.byteStream().use { input ->
-                tempFile.outputStream().use { output ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        onProgress(downloaded, total)
+            try {
+                resp.body.byteStream().use { input ->
+                    tempFile.outputStream().use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            downloaded += read
+                            if (downloaded > MAX_APK_BYTES) {
+                                throw IOException("APK exceeds maximum allowed size")
+                            }
+                            output.write(buffer, 0, read)
+                            onProgress(downloaded, total)
+                        }
                     }
                 }
+            } catch (e: Throwable) {
+                tempFile.delete()
+                throw e
             }
             if (downloaded == 0L || (total > 0L && downloaded != total)) {
                 tempFile.delete()
                 throw IOException("Incomplete download ($downloaded/$total)")
             }
         }
-        // Validate APK (ZIP container) header magic before exposing to PackageInstaller.
+        // Validate APK (ZIP local file header PK\x03\x04) magic before exposing to PackageInstaller.
         val validApk = tempFile.inputStream().use { stream ->
-            val header = ByteArray(2)
-            stream.read(header) == 2 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()
+            val header = ByteArray(4)
+            stream.read(header) == 4 &&
+                header[0] == 0x50.toByte() &&
+                header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() &&
+                header[3] == 0x04.toByte()
         }
         if (!validApk) {
             tempFile.delete()
@@ -252,6 +267,8 @@ class AppUpdateService private constructor(
             "https://github.com/silorny/Hikari-Pixiv"
         const val GITHUB_RELEASES_HTML =
             "https://github.com/silorny/Hikari-Pixiv/releases"
+        private const val MAX_ATOM_XML_BYTES = 4 * 1024 * 1024
+        private const val MAX_APK_BYTES = 256L * 1024 * 1024
 
         private val APK_HREF_RE = Regex(
             """href=["']([^"']+/releases/download/[^"']+\.apk)["']""",
@@ -540,13 +557,24 @@ class AppUpdateService private constructor(
         }
 
         internal fun parseAtomReleases(atomXml: String, webBaseUrl: String): List<AppReleaseInfo> {
+            val xmlBytes = atomXml.toByteArray(Charsets.UTF_8)
+            if (xmlBytes.size > MAX_ATOM_XML_BYTES) {
+                throw IOException("Atom feed exceeds maximum allowed size")
+            }
+            if (atomXml.contains("<!DOCTYPE", ignoreCase = true)) {
+                throw IOException("Unexpected Atom XML DTD")
+            }
             val factory = DocumentBuilderFactory.newInstance().apply {
                 runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
                 runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
                 isExpandEntityReferences = false
             }
-            val doc = factory.newDocumentBuilder()
-                .parse(ByteArrayInputStream(atomXml.toByteArray(Charsets.UTF_8)))
+            val doc = factory.newDocumentBuilder().apply {
+                setEntityResolver { _, _ -> throw IOException("External Atom XML entity") }
+            }.parse(ByteArrayInputStream(xmlBytes))
             val entries = doc.getElementsByTagName("entry")
             val base = webBaseUrl.trimEnd('/')
             return buildList {

@@ -377,4 +377,34 @@ class AppUpdateServiceTest {
         assertEquals("• دعم اللغة العربية واتجاه RTL\n• إصلاح ترجمة Google", parsed["ar"])
         assertEquals("• Add Arabic support", parsed["en"])
     }
+
+    @Test(expected = java.io.IOException::class)
+    fun `parseAtomReleases rejects doctype XXE payloads`() {
+        val malicious = """<!DOCTYPE feed [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><feed xmlns="http://www.w3.org/2005/Atom"/>"""
+        AppUpdateService.parseAtomReleases(malicious, "https://github.com/silorny/Hikari-Pixiv")
+    }
+
+    @Test
+    fun `downloadApk rejects files with only 2-byte PK header`() = runBlocking {
+        val fakeBytes = byteArrayOf(0x50, 0x4B, 0x00, 0x00, 1, 2, 3, 4)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/bad.apk") { ex ->
+                ex.sendResponseHeaders(200, fakeBytes.size.toLong())
+                ex.responseBody.use { it.write(fakeBytes) }
+            }
+            start()
+        }
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "huiguang_bad_apk_${System.nanoTime()}")
+        try {
+            val service = AppUpdateService(baseApiUrl = "http://127.0.0.1:${server.address.port}/releases", allowLoopbackForTest = true)
+            val err = runCatching {
+                service.downloadApk("http://127.0.0.1:${server.address.port}/bad.apk", File(tempDir, "bad.apk")) { _, _ -> }
+            }.exceptionOrNull()
+            assertTrue(err is java.io.IOException)
+            assertFalse(File(tempDir, "bad.apk").exists())
+        } finally {
+            tempDir.deleteRecursively()
+            server.stop(0)
+        }
+    }
 }

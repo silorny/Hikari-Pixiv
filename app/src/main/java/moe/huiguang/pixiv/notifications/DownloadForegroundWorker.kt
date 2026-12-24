@@ -47,6 +47,18 @@ class DownloadForegroundWorker(
             ),
         )
 
+        try {
+            monitorQueue(app, compat)
+        } catch (_: QueueFinishedException) {
+            // Idle grace elapsed normally.
+        }
+        return Result.success()
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun monitorQueue(app: App, compat: NotificationManagerCompat) {
+        val container = app.container
+        val notifications = container.notifications
         var lastNotifyMs = 0L
         withTimeoutOrNull(MAX_WORKER_DURATION_MS) {
             container.downloadManager.currentTask.collectLatest { snapshot ->
@@ -83,7 +95,6 @@ class DownloadForegroundWorker(
                 }
             }
         }
-        return Result.success()
     }
 
     private class QueueFinishedException : RuntimeException()

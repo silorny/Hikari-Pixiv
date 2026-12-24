@@ -720,7 +720,7 @@ private val OpenSourceComponents = listOf(
         copyright = "JetBrains s.r.o.",
     ),
     OpenSourceComponent(
-        name = "JetBrains Compose Multiplatform",
+        name = "JetBrains Compose Multiplatform (Compose / Lifecycle / SavedState)",
         licenseShort = "Apache-2.0",
         licenseAsset = "apache-2.0",
         homepageHost = "github.com",
@@ -806,6 +806,7 @@ private val OpenSourceComponents = listOf(
         homepageHost = "gitee.com",
         homepageUrl = "https://gitee.com/itgsa_sharedviewkit/SharedViewDemo",
         copyright = "Copyright (c) 2026 金标联盟 (ITGSA)",
+        notesRes = R.string.license_sharedview_notes,
     ),
 )
 

@@ -29,8 +29,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -88,6 +90,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.R
+import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.data.sync.SyncMode
 import moe.huiguang.pixiv.data.sync.WebDavBackupEntry
@@ -153,6 +156,12 @@ fun WebDavSyncScreen(
     val passwordState = remember { TextFieldState(initialText = state.webdavPassword) }
     val remoteDirState = rememberTextFieldState(initialText = state.webdavRemoteDir)
     val passphraseState = remember { TextFieldState(initialText = state.webdavPassphrase) }
+    DisposableEffect(Unit) {
+        onDispose {
+            passwordState.clearText()
+            passphraseState.clearText()
+        }
+    }
 
     LaunchedEffect(serverUrlState) {
         snapshotFlow { serverUrlState.text.toString() }
@@ -239,8 +248,10 @@ fun WebDavSyncScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = e.message?.takeIf { it.isNotBlank() }
-                    ?: resources.getString(R.string.webdav_sync_failed_generic)
+                errorMessage = sanitizeUserFacingError(
+                    e.message,
+                    resources.getString(R.string.webdav_sync_failed_generic),
+                )
             } finally {
                 busy = false
             }
@@ -466,8 +477,10 @@ fun WebDavSyncScreen(
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (e: Throwable) {
-                                            errorMessage = e.message?.takeIf { it.isNotBlank() }
-                                                ?: resources.getString(R.string.webdav_sync_failed_generic)
+                                            errorMessage = sanitizeUserFacingError(
+                                                e.message,
+                                                resources.getString(R.string.webdav_sync_failed_generic),
+                                            )
                                         } finally {
                                             busy = false
                                         }
@@ -500,8 +513,10 @@ fun WebDavSyncScreen(
                                             throw e
                                         } catch (e: Throwable) {
                                             backups = emptyList()
-                                            errorMessage = e.message?.takeIf { it.isNotBlank() }
-                                                ?: resources.getString(R.string.webdav_sync_failed_generic)
+                                            errorMessage = sanitizeUserFacingError(
+                                                e.message,
+                                                resources.getString(R.string.webdav_sync_failed_generic),
+                                            )
                                         } finally {
                                             loadingBackups = false
                                         }

@@ -33,8 +33,6 @@ import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.net.TranslationTargetLanguage
-import moe.huiguang.pixiv.data.store.ChineseScriptMode
-import moe.huiguang.pixiv.data.text.ChineseScriptConverter
 import moe.huiguang.pixiv.data.text.NovelLanguage
 
 internal enum class NovelTranslationMode {
@@ -53,8 +51,9 @@ internal class NovelTranslationController(
     private val appLocaleTag: String,
     private val scope: CoroutineScope,
 ) {
-    private val bodyConfig: TranslationConfig? = config?.forScope(TranslationScope.NOVEL_BODY)
-    private val titleConfig: TranslationConfig? = config?.forScope(TranslationScope.TITLE)
+    private var connection = config
+    private val bodyConfig: TranslationConfig? get() = connection?.forScope(TranslationScope.NOVEL_BODY)
+    private val titleConfig: TranslationConfig? get() = connection?.forScope(TranslationScope.TITLE)
 
     val resolvedTargetCode: String = TranslationTargetLanguage.resolveGoogleCode(
         target = config?.targetLanguage ?: TranslationTargetLanguage.FOLLOW_APP,
@@ -66,8 +65,10 @@ internal class NovelTranslationController(
         if (text != null && text.isNotBlank()) index else null
     }
 
+    private val chineseToChinese = novelLanguage == NovelLanguage.CHINESE && resolvedTargetCode.startsWith("zh", true)
+
     private val needsNovelTranslation: Boolean = run {
-        if (service == null || bodyConfig?.isEnabled != true) return@run false
+        if (chineseToChinese || service == null || bodyConfig?.isEnabled != true) return@run false
         val sample = buildString {
             if (title.isNotBlank()) append(title).append('\n')
             for (idx in translatableIndices) {
@@ -87,6 +88,45 @@ internal class NovelTranslationController(
     var translatedTitle by mutableStateOf<String?>(null)
         private set
     val translatedBlocks = mutableStateMapOf<Int, String>()
+    val previews = mutableStateMapOf<Int, String>()
+    private var generation = 0
+    private val refreshing = mutableSetOf<Int>()
+
+    fun reconnect(next: TranslationConfig?) {
+        if (connection == next) return
+        connection = next
+        val resume = translating
+        dispose()
+        titleAutoTriggered = false
+        triggerTitleTranslateIfNeeded()
+        if (resume) retry(priorityAnchor)
+    }
+
+    fun dispose() {
+        cancel()
+        titleJob?.cancel()
+    }
+
+    fun retranslate(anchor: Int) {
+        refreshing.addAll(translatableIndices)
+        retry(anchor)
+    }
+
+    private suspend fun update(token: Int, index: Int, text: String, final: Boolean) {
+        withContext(Dispatchers.Main) {
+            if (generation != token || text.isBlank()) return@withContext
+            if (final) {
+                previews.remove(index)
+                if (liveIndex == index) liveIndex = null
+                val previous = translatedBlocks.put(index, text)
+                if (refreshing.remove(index) || previous == null) completedCount++
+            } else {
+                liveIndex = index
+                previews[index] = text
+            }
+        }
+    }
+
     var translating by mutableStateOf(false)
         private set
     var completedCount by mutableIntStateOf(0)
@@ -104,12 +144,14 @@ internal class NovelTranslationController(
     @Volatile
     private var priorityAnchor: Int = 0
 
-    @Volatile
-    private var isPagedMode: Boolean = false
+    fun preview(index: Int): String? = previews[index]?.let { if (liveIndex == index) "$it▏" else it }
 
-    fun setPaged(paged: Boolean) {
-        isPagedMode = paged
-    }
+    var liveIndex by mutableStateOf<Int?>(null)
+        private set
+
+    var started by mutableStateOf(false)
+        private set
+    val canStart: Boolean get() = available && !translating && completedCount < totalCount
 
     fun setMode(next: NovelTranslationMode, anchorBlockIndex: Int = 0) {
         mode = next
@@ -118,12 +160,17 @@ internal class NovelTranslationController(
             return
         }
         priorityAnchor = anchorBlockIndex.coerceAtLeast(0)
-        if (!available) return
-        if (completedCount >= totalCount && totalCount > 0) {
-            return
-        }
-        if (!translating) {
-            startTranslation(anchorBlockIndex)
+        // Display changes may restore cached text, but only explicit actions start requests.
+        if (!canStart || started || job?.isActive == true) return
+        val svc = service ?: return
+        val cfg = bodyConfig ?: return
+        val token = generation
+        job = scope.launch {
+            val texts = translatableIndices.associateWith { blockProseText(sourceBlocks[it]).orEmpty() }
+            val cached = svc.cachedNovelParagraphs(texts, cfg, appLocaleTag)
+            if (token != generation) return@launch
+            translatedBlocks.putAll(cached)
+            completedCount = translatedBlocks.size
         }
     }
 
@@ -134,7 +181,7 @@ internal class NovelTranslationController(
     fun triggerTitleTranslateIfNeeded() {
         val svc = service ?: return
         val cfg = titleConfig ?: return
-        if (titleAutoTriggered || config?.shouldTranslateNovelTitle != true || !cfg.isEnabled) return
+        if (chineseToChinese || titleAutoTriggered || config?.shouldTranslateNovelTitle != true || !cfg.isEnabled) return
         if (translatedTitle != null || title.isBlank()) return
         if (!TranslationService.needsTranslation(title, resolvedTargetCode)) return
         titleAutoTriggered = true
@@ -155,17 +202,21 @@ internal class NovelTranslationController(
     fun triggerAutoTranslateIfNeeded(anchorBlockIndex: Int) {
         if (autoTriggered || !available || config?.isAutoTranslateReady != true) return
         autoTriggered = true
-        setMode(NovelTranslationMode.TRANSLATED, anchorBlockIndex)
+        retry(anchorBlockIndex)
     }
 
     fun cancel() {
+        generation++
+        liveIndex = null
+        previews.clear()
         job?.cancel()
         job = null
         translating = false
     }
 
     fun retry(anchorBlockIndex: Int) {
-        if (!available || mode == NovelTranslationMode.OFF) return
+        if (!available) return
+        if (mode == NovelTranslationMode.OFF) mode = NovelTranslationMode.TRANSLATED
         errorMessage = null
         startTranslation(anchorBlockIndex)
     }
@@ -177,46 +228,32 @@ internal class NovelTranslationController(
 
         priorityAnchor = anchorBlockIndex.coerceAtLeast(0)
         totalCount = translatableIndices.size
-        completedCount = translatableIndices.count { translatedBlocks.containsKey(it) }
+        val token = ++generation
+        liveIndex = null
+        previews.clear()
+        val refresh = refreshing.isNotEmpty()
+        completedCount = translatedBlocks.size - refreshing.count { it in translatedBlocks }
         errorMessage = null
 
-        val isPureChineseScriptSwap =
-            novelLanguage == NovelLanguage.CHINESE &&
-                resolvedTargetCode.trim().lowercase().startsWith("zh")
-
         job?.cancel()
+        started = true
         translating = true
         job = scope.launch {
             try {
-                if (isPureChineseScriptSwap) {
-                    val scriptMode = if (isTraditionalCode(resolvedTargetCode)) {
-                        ChineseScriptMode.TRADITIONAL
-                    } else {
-                        ChineseScriptMode.SIMPLIFIED
-                    }
-                    if (config?.shouldTranslateNovelTitle == true && title.isNotBlank()) {
-                        translatedTitle = ChineseScriptConverter.convert(title, scriptMode)
-                    }
-                    val convertedMap = withContext(Dispatchers.Default) {
-                        val out = LinkedHashMap<Int, String>(translatableIndices.size)
-                        for (idx in translatableIndices) {
-                            val raw = blockProseText(sourceBlocks[idx]).orEmpty()
-                            if (raw.isNotEmpty()) {
-                                out[idx] = ChineseScriptConverter.convert(raw, scriptMode)
-                            }
-                        }
-                        out
-                    }
-                    translatedBlocks.putAll(convertedMap)
-                    completedCount = translatableIndices.size
-                    return@launch
-                }
-
                 val pendingSet = LinkedHashSet<Int>(translatableIndices.size)
                 for (idx in translatableIndices) {
-                    if (!translatedBlocks.containsKey(idx)) pendingSet += idx
+                    if (idx in refreshing || !translatedBlocks.containsKey(idx)) pendingSet += idx
                 }
 
+                if (!refresh) {
+                    val cached = svc.cachedNovelParagraphs(
+                        pendingSet.associateWith { blockProseText(sourceBlocks[it]).orEmpty() }, cfg, appLocaleTag,
+                    )
+                    translatedBlocks.putAll(cached)
+                    completedCount = translatedBlocks.size
+                    pendingSet.removeAll(cached.keys)
+                    if (pendingSet.isEmpty()) return@launch
+                }
                 val steadyChunkSize = if (cfg.provider == TranslationProvider.CUSTOM_LLM) 20 else 24
                 val steadyMaxChars = if (cfg.provider == TranslationProvider.CUSTOM_LLM) 3200 else 3600
                 val workerCount = if (cfg.provider == TranslationProvider.CUSTOM_LLM) 3 else 1
@@ -226,11 +263,14 @@ internal class NovelTranslationController(
                     var anchorPair: PromptAnchorPair? = null
                     if (pendingSet.isNotEmpty() && mode != NovelTranslationMode.OFF) {
                         val orderedFirst = orderAroundAnchor(pendingSet, priorityAnchor)
-                        val firstIndices = ArrayList<Int>(12)
+                        val llm = cfg.provider == TranslationProvider.CUSTOM_LLM
+                        val firstLimit = if (llm) 3 else 12
+                        val firstBudget = if (llm) 420 else 1800
+                        val firstIndices = ArrayList<Int>(firstLimit)
                         var firstChars = 0
                         for (idx in orderedFirst) {
                             val txt = blockProseText(sourceBlocks[idx]).orEmpty()
-                            if (firstIndices.isNotEmpty() && (firstIndices.size >= 12 || firstChars + txt.length > 1800)) {
+                            if (firstIndices.isNotEmpty() && (firstIndices.size >= firstLimit || firstChars + txt.length > firstBudget)) {
                                 break
                             }
                             firstIndices += idx
@@ -244,26 +284,13 @@ internal class NovelTranslationController(
                                 config = cfg,
                                 appLocaleTag = appLocaleTag,
                                 anchorPair = null,
+                                refresh = refresh,
                                 onSegmentUpdate = { localIdx, text, isFinal ->
-                                    if (!isFinal && isPagedMode) return@translateBatchStreaming
-                                    val blockIdx = firstIndices[localIdx]
-                                    withContext(Dispatchers.Main) {
-                                        translatedBlocks[blockIdx] = text
-                                        if (isFinal) {
-                                            completedCount = translatableIndices.count { translatedBlocks.containsKey(it) }
-                                        }
-                                    }
+                                    update(token, firstIndices[localIdx], text, isFinal)
                                 },
                             )
                             if (cfg.provider == TranslationProvider.CUSTOM_LLM) {
                                 anchorPair = buildFrozenAnchorPair(firstTexts, firstOut)
-                            }
-                            withContext(Dispatchers.Main) {
-                                for (k in firstIndices.indices) {
-                                    val t = firstOut.getOrNull(k)?.trim().orEmpty()
-                                    if (t.isNotEmpty()) translatedBlocks[firstIndices[k]] = t
-                                }
-                                completedCount = translatableIndices.count { translatedBlocks.containsKey(it) }
                             }
                         }
                     }
@@ -298,29 +325,16 @@ internal class NovelTranslationController(
                                 if (batchIndices.isEmpty()) break
 
                                 val batchTexts = batchIndices.map { blockProseText(sourceBlocks[it]).orEmpty() }
-                                val translatedList = svc.translateBatchStreaming(
+                                svc.translateBatchStreaming(
                                     segments = batchTexts,
                                     config = cfg,
                                     appLocaleTag = appLocaleTag,
                                     anchorPair = anchorPair,
+                                    refresh = refresh,
                                     onSegmentUpdate = { localIdx, text, isFinal ->
-                                        if (!isFinal && isPagedMode) return@translateBatchStreaming
-                                        val blockIdx = batchIndices[localIdx]
-                                        withContext(Dispatchers.Main) {
-                                            translatedBlocks[blockIdx] = text
-                                            if (isFinal) {
-                                                completedCount = translatableIndices.count { translatedBlocks.containsKey(it) }
-                                            }
-                                        }
+                                        update(token, batchIndices[localIdx], text, isFinal)
                                     },
                                 )
-                                withContext(Dispatchers.Main) {
-                                    for (k in batchIndices.indices) {
-                                        val t = translatedList.getOrNull(k)?.trim().orEmpty()
-                                        if (t.isNotEmpty()) translatedBlocks[batchIndices[k]] = t
-                                    }
-                                    completedCount = translatableIndices.count { translatedBlocks.containsKey(it) }
-                                }
                             }
                         }
                     }
@@ -331,7 +345,11 @@ internal class NovelTranslationController(
             } catch (e: Throwable) {
                 errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "Error"
             } finally {
-                translating = false
+                if (token == generation) {
+                    liveIndex = null
+                    previews.clear()
+                    translating = false
+                }
             }
         }
     }
@@ -369,25 +387,11 @@ internal class NovelTranslationController(
     }
 
     private fun orderAroundAnchor(pending: Set<Int>, anchor: Int): List<Int> {
-        val windowStart = (anchor - 2).coerceAtLeast(0)
-        val windowEnd = anchor + 40
-        val immediate = ArrayList<Int>()
-        val after = ArrayList<Int>()
-        val before = ArrayList<Int>()
-        for (idx in pending) {
-            when {
-                idx in windowStart..windowEnd -> immediate += idx
-                idx > windowEnd -> after += idx
-                else -> before += idx
-            }
-        }
-        return immediate + after + before
+        // A small first request must start on the visible paragraph, not the preceding page.
+        val (forward, earlier) = pending.partition { it >= anchor }
+        return forward + earlier
     }
 
-    private fun isTraditionalCode(code: String): Boolean {
-        val n = code.trim().lowercase()
-        return n == "zh-tw" || n == "zh-hk" || n == "zh-mo" || n.contains("hant")
-    }
 }
 
 @Composable
@@ -399,25 +403,14 @@ internal fun rememberNovelTranslation(
     service: TranslationService?,
     config: TranslationConfig?,
     anchorBlockIndex: Int,
-    isPaged: Boolean,
 ): NovelTranslationController {
     val scope = rememberCoroutineScope()
     val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
     val controller = remember(
         novelId,
-        sourceBlocks.size,
-        novelLanguage,
-        service,
-        config?.provider,
-        config?.targetLanguage,
-        config?.novelEngine,
-        config?.titleEngine,
-        config?.translateNovelTitle,
-        config?.llmBaseUrl,
-        config?.llmModel,
-        config?.llmSystemPrompt,
-        config?.llmApiKey,
-        localeTag,
+        sourceBlocks, title, novelLanguage, service,
+        config?.copy(llmBaseUrl = "", llmModel = "", llmApiKey = ""),
+        config?.isCustomLlmReady, localeTag,
     ) {
         NovelTranslationController(
             title = title,
@@ -429,9 +422,8 @@ internal fun rememberNovelTranslation(
             scope = scope,
         )
     }
-    LaunchedEffect(controller, isPaged) {
-        controller.setPaged(isPaged)
-    }
+    androidx.compose.runtime.DisposableEffect(controller) { onDispose { controller.dispose() } }
+    LaunchedEffect(controller, config) { controller.reconnect(config) }
     LaunchedEffect(controller, config?.shouldTranslateNovelTitle) {
         if (config?.shouldTranslateNovelTitle == true) {
             controller.triggerTitleTranslateIfNeeded()
@@ -467,27 +459,14 @@ internal fun applyNovelTranslation(
     if (mode == NovelTranslationMode.OFF || translations.isEmpty()) return blocks
     return blocks.mapIndexed { index, block ->
         val translated = translations[index]?.takeIf { it.isNotBlank() } ?: return@mapIndexed block
-        when (block) {
-            is NovelBlock.Chapter -> {
-                val combined = when (mode) {
-                    NovelTranslationMode.TRANSLATED -> translated
-                    NovelTranslationMode.BILINGUAL -> "${block.title}\n$translated"
-                    NovelTranslationMode.OFF -> block.title
-                }
-                NovelBlock.Chapter(combined)
-            }
-            is NovelBlock.Paragraph -> {
-                val combined = when (mode) {
-                    NovelTranslationMode.TRANSLATED -> translated
-                    NovelTranslationMode.BILINGUAL -> "${block.text}\n$translated"
-                    NovelTranslationMode.OFF -> block.text
-                }
-                block.copy(
-                    text = combined,
-                    spans = listOf(NovelSpan.Text(combined)),
-                )
-            }
-            is NovelBlock.Image, NovelBlock.PageBreak -> block
-        }
+        val source = blockProseText(block) ?: return@mapIndexed block
+        val text = if (mode == NovelTranslationMode.BILINGUAL) "${source}\n$translated" else translated
+        translatedBlock(block, text)
     }
+}
+
+internal fun translatedBlock(block: NovelBlock, text: String): NovelBlock = when (block) {
+    is NovelBlock.Chapter -> NovelBlock.Chapter(text)
+    is NovelBlock.Paragraph -> block.copy(text = text, spans = listOf(NovelSpan.Text(text)))
+    is NovelBlock.Image, NovelBlock.PageBreak -> block
 }

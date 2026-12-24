@@ -877,6 +877,14 @@ class PixivApi(
     }
 
     /** Per-page URLs: the ~1200px render plus the full-resolution original. */
+    internal suspend fun ugoiraMetadata(id: String): UgoiraMetadata = withContext(Dispatchers.IO) {
+        require(isValidPathId(id))
+        if (useAppApi()) return@withContext appApi.ugoiraMetadata(id)
+        val (code, body) = getJson("$baseUrl/ajax/illust/$id/ugoira_meta")
+        if (code != 200) throw PixivException("HTTP $code")
+        parseUgoiraMetadata(JSONObject(body).getJSONObject("body"))
+    }
+
     suspend fun illustPages(id: String): List<IllustPage> = withContext(Dispatchers.IO) {
         if (!isValidPathId(id)) return@withContext emptyList()
         if (useAppApi()) return@withContext appApi.illustPages(id)

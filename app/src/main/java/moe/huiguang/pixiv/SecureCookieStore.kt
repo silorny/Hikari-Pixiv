@@ -46,7 +46,7 @@ internal class CookieEncryptingKeyValueStore(
         val encrypted = encrypt(value)
         if (encrypted != null) {
             delegate.putString(key, encrypted)
-        } else {
+        } else if (key != moe.huiguang.pixiv.data.store.PROFILE_STORE_KEY) {
             delegate.remove(key)
         }
     }
@@ -113,6 +113,7 @@ internal class CookieEncryptingKeyValueStore(
             KEY_USER_ID,
             KEY_USER_NAME,
             KEY_TRANSLATION_LLM_API_KEY,
+            moe.huiguang.pixiv.data.store.PROFILE_STORE_KEY,
             KEY_WEBDAV_PASSWORD,
             KEY_WEBDAV_PASSPHRASE,
         )

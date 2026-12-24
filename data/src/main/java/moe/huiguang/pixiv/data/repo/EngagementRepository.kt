@@ -63,6 +63,7 @@ class EngagementRepository(
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
     private val defaultPrivateFollowProvider: () -> Boolean = { false },
     private val defaultPrivateBookmarkProvider: () -> Boolean = { false },
+    private val accountIdProvider: () -> String? = { null },
 ) {
 
     private data class WriteTask(
@@ -83,6 +84,13 @@ class EngagementRepository(
 
     private val _followedPrivate = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val followedPrivate: StateFlow<Map<String, Boolean>> = _followedPrivate.asStateFlow()
+    private class PrivateIndex {
+        val mutex = Mutex()
+        val ids = mutableSetOf<String>()
+        var offset = 0
+        var complete = false
+    }
+    @Volatile private var privateIndex = PrivateIndex()
 
     private val _bookmarkedIllusts = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val bookmarkedIllusts: StateFlow<Map<String, Boolean>> = _bookmarkedIllusts.asStateFlow()
@@ -143,6 +151,48 @@ class EngagementRepository(
         _followedAuthors.update { it + (userId to followed) }
         updateFollowPrivateState(userId, if (followed) isPrivate else null, remove = !followed)
         favorites.setFollowed(userId, followed)
+        if (followed && isPrivate == null && followPrivacyOf(userId) == null) {
+            val owner = accountIdProvider() ?: return
+            val index = privateIndex
+            scope.launch { resolvePrivacy(owner, userId, index) }
+        }
+    }
+
+    /** Only the signed-in user's own list is evidence about our relationship with a creator. */
+    @Synchronized
+    fun syncFollowingPage(owner: String, ids: List<String>, isPrivate: Boolean) {
+        if (owner.isBlank() || owner != accountIdProvider()) return
+        val visible = ids.filter { it.isNotBlank() && "follow:$it" !in activeKeys }
+        _followedPrivate.update { it + visible.associateWith { isPrivate } }
+        _followedAuthors.update { it + visible.associateWith { true } }
+    }
+
+    /** Profile responses only carry isFollowed. Resolve missing visibility off the UI path,
+     * sharing the cursor across visits and stopping as soon as this creator is found. */
+    private suspend fun resolvePrivacy(owner: String, id: String, index: PrivateIndex) {
+        fun current() = index === privateIndex && owner == accountIdProvider() &&
+            isFollowed(id) && followPrivacyOf(id) == null && "follow:$id" !in activeKeys
+        index.mutex.withLock {
+            while (current() && !index.complete && id !in index.ids) {
+                val page = try {
+                    api.userFollowing(owner, offset = index.offset, limit = 30, privateOnly = true)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return
+                }
+                if (!current()) return
+                val fresh = index.ids.addAll(page.map { it.userId })
+                index.offset += page.size
+                index.complete = !fresh || page.size < 30
+                if (!index.complete && id !in index.ids) delay(250)
+            }
+            synchronized(this) {
+                if (current()) _followedPrivate.update { known ->
+                    if (id in known) known else known + (id to (id in index.ids))
+                }
+            }
+        }
     }
 
     fun syncBookmark(
@@ -301,8 +351,10 @@ class EngagementRepository(
         )
     }
 
+    @Synchronized
     fun clear() {
         sessionEpoch++
+        privateIndex = PrivateIndex()
         _followedAuthors.value = emptyMap()
         _followedPrivate.value = emptyMap()
         _bookmarkedIllusts.value = emptyMap()

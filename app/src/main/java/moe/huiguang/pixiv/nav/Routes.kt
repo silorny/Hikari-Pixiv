@@ -27,6 +27,8 @@ sealed interface Route {
     data object AppearanceSettings : Route
     data object LanguageSettings : Route
     data object TranslationSettings : Route
+    data object TranslationProfiles : Route
+    data class TranslationEditor(val profileId: String = "") : Route
     data object AutomationSettings : Route
     data object ContentFilter : Route
     data object QualitySettings : Route
@@ -101,6 +103,8 @@ object RouteCodec {
         Route.AppearanceSettings -> "appearancesettings"
         Route.LanguageSettings -> "languagesettings"
         Route.TranslationSettings -> "translationsettings"
+        Route.TranslationProfiles -> "translationprofiles"
+        is Route.TranslationEditor -> "translationeditor|${encodeComponent(route.profileId)}"
         Route.AutomationSettings -> "automationsettings"
         Route.ContentFilter -> "contentfilter"
         Route.QualitySettings -> "qualitysettings"
@@ -156,6 +160,10 @@ object RouteCodec {
             "appearancesettings" -> Route.AppearanceSettings
             "languagesettings" -> Route.LanguageSettings
             "translationsettings" -> Route.TranslationSettings
+            "translationprofiles" -> Route.TranslationProfiles
+            "translationeditor" -> parts.getOrNull(1)?.takeIf { parts.size == 2 }?.let {
+                Route.TranslationEditor(decodeComponent(it))
+            }
             "automationsettings" -> Route.AutomationSettings
             "contentfilter" -> Route.ContentFilter
             "qualitysettings" -> Route.QualitySettings

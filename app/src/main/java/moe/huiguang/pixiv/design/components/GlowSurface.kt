@@ -18,10 +18,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +38,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
@@ -54,11 +53,13 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.chip.CouiChipTabDefaults
 import com.itos.coui.effect.CouiFloatingRenderer
@@ -138,6 +139,8 @@ fun GlowSurface(
     staticSurface: Boolean = false,
     /** Optional fixed square size so [staticSurface] hits cache on Frame 1 without BoxWithConstraints. */
     fixedSize: Dp? = null,
+    /** Key identifying content that may change measured size (e.g. button label text) on [staticSurface]. */
+    contentSizeKey: Any? = null,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -149,7 +152,20 @@ fun GlowSurface(
     var bounds by remember(fixedSizePx) {
         mutableStateOf(fixedSizePx?.let { IntSize(it, it) } ?: IntSize.Zero)
     }
+    val liveSizeRef = remember { LiveSizeRef() }
+    if (fixedSizePx != null) {
+        liveSizeRef.width = fixedSizePx
+        liveSizeRef.height = fixedSizePx
+    }
     var fullyInViewport by remember { mutableStateOf(false) }
+
+    var settledSizeKey by remember { mutableStateOf(contentSizeKey) }
+    val sizeKeyPending = staticSurface && contentSizeKey != settledSizeKey
+    if (staticSurface) {
+        LaunchedEffect(contentSizeKey) {
+            settledSizeKey = contentSizeKey
+        }
+    }
 
     val staticKey = if (staticSurface && bounds.width > 0 && bounds.height > 0) {
         StaticGlowKey(
@@ -182,7 +198,7 @@ fun GlowSurface(
         mutableStateOf(staticKey?.let { StaticGlowChromeCache.get(it) })
     }
     // Crossfade cached glass+caustic chrome bitmaps when a staticSurface chip changes visual
-    // state (e.g., unselected -> selected/followed) so full COUI glow and rims never vanish.
+    // state (e.g., unselected -> selected/followed) at the same size so COUI rims never vanish.
     val visualSignature = if (staticSurface) {
         remember(
             dark,
@@ -211,18 +227,35 @@ fun GlowSurface(
     var lastSettledChrome by remember { mutableStateOf<CachedStaticGlowChrome?>(null) }
     var lastSettledSignature by remember { mutableStateOf(visualSignature) }
     var outgoingChrome by remember { mutableStateOf<CachedStaticGlowChrome?>(null) }
+    var transitionPending by remember { mutableStateOf(false) }
     val chromeTransition = remember { Animatable(1f) }
+    if (staticSurface && sizeKeyPending) {
+        outgoingChrome = null
+        transitionPending = false
+    }
     if (staticSurface && visualSignature != lastSettledSignature) {
-        outgoingChrome = lastSettledChrome
+        val candidate = lastSettledChrome
+        val canCrossfade = !sizeKeyPending &&
+            candidate != null &&
+            candidate.width == bounds.width &&
+            candidate.height == bounds.height
+        outgoingChrome = if (canCrossfade) candidate else null
+        transitionPending = canCrossfade
         lastSettledSignature = visualSignature
     }
-    if (staticSurface && capturedChrome != null) {
+    if (staticSurface &&
+        !sizeKeyPending &&
+        capturedChrome != null &&
+        capturedChrome!!.width == bounds.width &&
+        capturedChrome!!.height == bounds.height
+    ) {
         lastSettledChrome = capturedChrome
     }
     if (staticSurface) {
         LaunchedEffect(visualSignature) {
             if (outgoingChrome != null) {
                 chromeTransition.snapTo(0f)
+                transitionPending = false
                 chromeTransition.animateTo(
                     targetValue = 1f,
                     animationSpec = spring(
@@ -232,6 +265,7 @@ fun GlowSurface(
                 )
                 outgoingChrome = null
             } else {
+                transitionPending = false
                 chromeTransition.snapTo(1f)
             }
         }
@@ -286,13 +320,149 @@ fun GlowSurface(
         onLongClick = onLongClick,
     )
 
-    // Fast path for static chrome cache hits: skip material/shadow allocations and scroll-frame coordinate walks.
-    val cachedEntry = if (staticSurface) capturedChrome else null
-    if (staticSurface && cachedEntry != null) {
+    // Unified staticSurface tree keeps GlowInteractiveBox mounted in slot 0 across cached and
+    // uncached states, measures content FIRST so chrome matches width on Frame 1, and guards
+    // crossfades strictly by matching (width, height).
+    if (staticSurface) {
+        val cachedEntry = if (!sizeKeyPending) capturedChrome else null
+        val useCached = cachedEntry != null
         val activeOutgoing = outgoingChrome
-        val transitionT = chromeTransition.value.coerceIn(0f, 1f)
+        val transitionT = if (transitionPending) 0f else chromeTransition.value.coerceIn(0f, 1f)
+
+        val capsule = bounds.width != bounds.height ||
+            (bounds == IntSize.Zero && shape === CouiCapsuleShape && fixedSizePx == null)
+        val toolbarStyle = if (!useCached && toolbarMaterial) CouiFloatingToolbarDefaults.style(dark) else null
+        val actionGlassStyle = if (!useCached && toolbarMaterial) CouiNavigationBarDefaults.transparentActionStyle(dark) else null
+        val material = if (!useCached) {
+            remember(dark, capsule, search, colored, contourColor, themeTint, density, blurRadius, whiteMaterial, toolbarMaterial, segmentMaterial, toolbarStyle) {
+                when {
+                    toolbarStyle != null -> {
+                        toolbarStyle.material.copy(
+                            strokeType = if (capsule) 1 else 2,
+                            extension = with(density) { 4.dp.roundToPx() },
+                            blurRadius = if (blurRadius > 0f) blurRadius else toolbarStyle.material.blurRadius,
+                        )
+                    }
+
+                    segmentMaterial -> {
+                        val base = CouiSegmentedControlDefaults.material(dark)
+                        base.copy(
+                            strokeType = if (capsule) 1 else 2,
+                            extension = with(density) { 4.dp.roundToPx() },
+                            themeTint = themeTint,
+                            blurRadius = if (blurRadius > 0f) blurRadius else base.blurRadius,
+                        )
+                    }
+
+                    whiteMaterial && !dark -> {
+                        CouiTopAppBarButtonDefaults.material(false, capsule, search = search).copy(
+                            firstColor = Color(0xCCFFFFFF),
+                            firstBlendMode = BlendMode.SRC_OVER,
+                            secondColor = Color(0x33FFFFFF),
+                            secondBlendMode = BlendMode.OVERLAY,
+                            blurRadius = if (blurRadius > 0f) blurRadius else 20f,
+                            edgeAlpha = 0.7f,
+                            innerGlowAlpha = 0.12f,
+                            index = 2,
+                            extension = with(density) { 4.dp.roundToPx() },
+                            themeTint = Color.Transparent,
+                        )
+                    }
+
+                    colored != null -> {
+                        val base = CouiFabDefaults.material(
+                            colored,
+                            dark,
+                            extension = with(density) { 4.dp.roundToPx() },
+                        )
+                        val tinted = if (contourColor != null) {
+                            base.copy(
+                                secondColor = Color.Transparent,
+                                edgeAlpha = 0f,
+                                innerGlowAlpha = 0f,
+                            )
+                        } else {
+                            base
+                        }
+                        if (blurRadius > 0f) tinted.copy(blurRadius = blurRadius) else tinted
+                    }
+
+                    else -> {
+                        CouiTopAppBarButtonDefaults.material(dark, capsule, search = search).copy(
+                            index = 2,
+                            extension = with(density) { 4.dp.roundToPx() },
+                            themeTint = themeTint,
+                            blurRadius = if (blurRadius > 0f) blurRadius else 0f,
+                        )
+                    }
+                }
+            }
+        } else {
+            null
+        }
+        val shadow = if (!useCached) {
+            remember(dark, capsule, search, colored, contourColor, chipTabShadow, disableShadow, density, contour, toolbarMaterial, toolbarStyle, actionGlassStyle) {
+                if (disableShadow) {
+                    CouiChipTabDefaults.shadow(
+                        dark = dark,
+                        density = density.density,
+                        checkedFraction = 0f,
+                        caustic = false,
+                    )
+                } else if (toolbarStyle != null) {
+                    if (capsule) toolbarStyle.shadow else checkNotNull(actionGlassStyle).shadow
+                } else if (colored != null) {
+                    CouiFabDefaults.shadow(contourColor ?: colored, density.density, contour)
+                } else if (chipTabShadow) {
+                    CouiChipTabDefaults.shadow(
+                        dark = dark,
+                        density = density.density,
+                        checkedFraction = 0f,
+                        caustic = contour,
+                    )
+                } else {
+                    CouiTopAppBarButtonDefaults.shadow(
+                        dark = dark,
+                        capsule = capsule,
+                        density = density.density,
+                        contour = contour,
+                        search = search,
+                    )
+                }
+            }
+        } else {
+            null
+        }
+        val hasOuterShadow = shadow != null && (shadow.elevation > 0f || (contour && shadow.causticColor.alpha > 0f))
+        val padH = if (!useCached) with(density) { (if (hasOuterShadow) 40.dp else 8.dp).roundToPx() } else 0
+        val padTop = if (!useCached) with(density) { (if (hasOuterShadow) 36.dp else 8.dp).roundToPx() } else 0
+        val padBottom = if (!useCached) with(density) { (if (hasOuterShadow) 48.dp else 12.dp).roundToPx() } else 0
+
+        val viewportTrackModifier = if (!useCached) {
+            Modifier.onGloballyPositioned { coords ->
+                if (!coords.isAttached) {
+                    fullyInViewport = false
+                } else {
+                    val viewport = coords.localBoundingBoxOf(coords.findRootCoordinates(), false)
+                    fullyInViewport =
+                        viewport.left <= 0f &&
+                        viewport.top <= 0f &&
+                        viewport.right >= coords.size.width.toFloat() &&
+                        viewport.bottom >= coords.size.height.toFloat()
+                }
+            }
+        } else {
+            Modifier
+        }
+
         val chromeDrawModifier = Modifier.drawBehind {
-            if (activeOutgoing != null && transitionT < 1f) {
+            val drawW = size.width.roundToInt()
+            val drawH = size.height.roundToInt()
+            val canCrossfade = activeOutgoing != null &&
+                transitionT < 1f &&
+                activeOutgoing.width == drawW &&
+                activeOutgoing.height == drawH
+            if (canCrossfade) {
                 val outAlpha = ((1f - transitionT) * 1.4f).coerceIn(0f, 1f)
                 if (outAlpha > 0f) {
                     drawImage(
@@ -301,20 +471,34 @@ fun GlowSurface(
                         alpha = outAlpha,
                     )
                 }
+            }
+            if (cachedEntry != null && cachedEntry.width == drawW && cachedEntry.height == drawH) {
                 drawImage(
                     cachedEntry.bitmap,
                     dstOffset = IntOffset(-cachedEntry.padH, -cachedEntry.padTop),
-                    alpha = transitionT,
+                    alpha = if (canCrossfade) transitionT else 1f,
                 )
-            } else {
-                drawImage(cachedEntry.bitmap, dstOffset = IntOffset(-cachedEntry.padH, -cachedEntry.padTop))
             }
         }
-        if (fixedSizePx != null) {
-            Box(modifier) {
+
+        Layout(
+            modifier = modifier
+                .onSizeChanged { newSize ->
+                    if (fixedSizePx == null) {
+                        bounds = newSize
+                    }
+                    val outgoing = outgoingChrome
+                    if (outgoing != null && (outgoing.width != newSize.width || outgoing.height != newSize.height)) {
+                        outgoingChrome = null
+                        transitionPending = false
+                    }
+                }
+                .then(viewportTrackModifier),
+            content = {
+                // Slot 0: Always mounted so press/touch motion state is never discarded.
                 GlowInteractiveBox(
-                    fillWidth = true,
-                    fillHeight = true,
+                    fillWidth = false,
+                    fillHeight = false,
                     interactive = interactive,
                     cancelSpotlightOnScroll = cancelSpotlightOnScroll,
                     motion = motion,
@@ -330,27 +514,119 @@ fun GlowSurface(
                     contentAlignment = contentAlignment,
                     content = content,
                 )
+                // Slot 1: Live COUI chrome capture wrapper when no matching bitmap is cached.
+                if (!useCached && material != null && shadow != null) {
+                    val renderer = remember { CouiFloatingRenderer.standalone() }
+                    val emptyContentLayer = rememberGraphicsLayer()
+                    val captureLayer = rememberGraphicsLayer()
+                    if (staticKey != null && fullyInViewport && !sizeKeyPending) {
+                        LaunchedEffect(staticKey, fullyInViewport, sizeKeyPending) {
+                            // Capture only once the pill is completely inside the root viewport so
+                            // CouiFloatingSurfaces never clips off-screen or half-visible regions.
+                            withFrameNanos { }
+                            repeat(8) {
+                                withFrameNanos { }
+                                val expectedW = bounds.width + padH * 2
+                                val expectedH = bounds.height + padTop + padBottom
+                                val bmp = runCatching { captureLayer.toImageBitmap() }.getOrNull()
+                                if (bmp != null &&
+                                    bmp.width == expectedW &&
+                                    bmp.height == expectedH &&
+                                    hasVisibleChromePixels(bmp, padH, padTop, bounds.width, bounds.height)
+                                ) {
+                                    val cached = CachedStaticGlowChrome(bmp, bounds.width, bounds.height, padH, padTop)
+                                    StaticGlowChromeCache.put(staticKey, cached)
+                                    capturedChrome = cached
+                                    return@LaunchedEffect
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val totalH = liveSizeRef.height + padTop + padBottom
+                                transformOrigin = TransformOrigin(
+                                    pivotFractionX = 0.5f,
+                                    pivotFractionY = if (totalH > 0) (padTop + liveSizeRef.height * 0.5f) / totalH else 0.5f,
+                                )
+                                translationX = motion.translationX.value
+                                translationY = motion.translationY.value
+                                scaleX = motion.scaleX.value + press.scale.value - 1f
+                                scaleY = motion.scaleY.value + press.scale.value - 1f
+                                val canCrossfade = activeOutgoing != null &&
+                                    transitionT < 1f &&
+                                    activeOutgoing.width == liveSizeRef.width &&
+                                    activeOutgoing.height == liveSizeRef.height
+                                alpha = if (canCrossfade) transitionT.coerceAtLeast(0.01f) else 1f
+                            }
+                            .drawWithContent {
+                                val cw = size.width.roundToInt()
+                                val ch = size.height.roundToInt()
+                                if (cw > 0 && ch > 0) {
+                                    captureLayer.record(size = IntSize(cw, ch)) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(captureLayer)
+                                }
+                            },
+                    ) {
+                        Layout(
+                            content = {
+                                Box(
+                                    Modifier.couiFloatingSurface(
+                                        backdrop = backdrop,
+                                        renderer = renderer,
+                                        material = material,
+                                        shadow = shadow,
+                                        shape = shape,
+                                        contentLayer = emptyContentLayer,
+                                        contourGlowEnabled = contour,
+                                        foregroundComposition = foregroundComposition,
+                                    ) {
+                                        CouiFloatingSurface(
+                                            bounds = Rect(
+                                                Offset.Zero,
+                                                Size(liveSizeRef.width.toFloat(), liveSizeRef.height.toFloat()),
+                                            ),
+                                            scaleX = 1f,
+                                            scaleY = 1f,
+                                            cornerWeight = cornerWeight,
+                                        )
+                                    },
+                                )
+                            },
+                        ) { innerMeasurables, innerConstraints ->
+                            val boxW = (innerConstraints.maxWidth - padH * 2).coerceAtLeast(0)
+                            val boxH = (innerConstraints.maxHeight - padTop - padBottom).coerceAtLeast(0)
+                            val p = innerMeasurables.first().measure(Constraints.fixed(boxW, boxH))
+                            layout(innerConstraints.maxWidth, innerConstraints.maxHeight) {
+                                p.place(padH, padTop)
+                            }
+                        }
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val childConstraints = if (fixedSizePx != null) {
+                Constraints.fixed(fixedSizePx, fixedSizePx)
+            } else {
+                constraints
             }
-        } else {
-            BoxWithConstraints(modifier.onSizeChanged { bounds = it }) {
-                GlowInteractiveBox(
-                    fillWidth = constraints.hasFixedWidth,
-                    fillHeight = constraints.hasFixedHeight,
-                    interactive = interactive,
-                    cancelSpotlightOnScroll = cancelSpotlightOnScroll,
-                    motion = motion,
-                    press = press,
-                    shape = shape,
-                    touchMotionModifier = touchMotionModifier,
-                    spotlightInput = spotlightInput,
-                    borderModifier = borderModifier,
-                    drawSpotlight = drawSpotlight,
-                    feedback = feedback,
-                    clickModifier = clickModifier,
-                    chromeModifier = chromeDrawModifier,
-                    contentAlignment = contentAlignment,
-                    content = content,
-                )
+            val contentPlaceable = measurables[0].measure(childConstraints)
+            val w = contentPlaceable.width
+            val h = contentPlaceable.height
+            liveSizeRef.width = w
+            liveSizeRef.height = h
+            val chromePlaceable = if (measurables.size > 1 && w > 0 && h > 0) {
+                measurables[1].measure(Constraints.fixed(w + padH * 2, h + padTop + padBottom))
+            } else {
+                null
+            }
+            layout(w, h) {
+                chromePlaceable?.place(-padH, -padTop)
+                contentPlaceable.place(0, 0)
             }
         }
         return
@@ -456,164 +732,6 @@ fun GlowSurface(
                 search = search,
             )
         }
-    }
-
-    if (staticSurface) {
-        val hasOuterShadow = shadow.elevation > 0f || (contour && shadow.causticColor.alpha > 0f)
-        val padH = with(density) { (if (hasOuterShadow) 40.dp else 8.dp).roundToPx() }
-        val padTop = with(density) { (if (hasOuterShadow) 36.dp else 8.dp).roundToPx() }
-        val padBottom = with(density) { (if (hasOuterShadow) 48.dp else 12.dp).roundToPx() }
-        BoxWithConstraints(
-            modifier
-                .onSizeChanged { bounds = it }
-                .onGloballyPositioned { coords ->
-                    if (!coords.isAttached) {
-                        fullyInViewport = false
-                    } else {
-                        val viewport = coords.localBoundingBoxOf(coords.findRootCoordinates(), false)
-                        fullyInViewport =
-                            viewport.left <= 0f &&
-                            viewport.top <= 0f &&
-                            viewport.right >= coords.size.width.toFloat() &&
-                            viewport.bottom >= coords.size.height.toFloat()
-                    }
-                },
-        ) {
-            val fillWidth = constraints.hasFixedWidth
-            val fillHeight = constraints.hasFixedHeight
-            if (bounds.width > 0 && bounds.height > 0) {
-                val renderer = remember { CouiFloatingRenderer.standalone() }
-                val emptyContentLayer = rememberGraphicsLayer()
-                val captureLayer = rememberGraphicsLayer()
-                if (staticKey != null && fullyInViewport) {
-                    LaunchedEffect(staticKey, fullyInViewport) {
-                        // Capture only once the pill is completely inside the root viewport so
-                        // CouiFloatingSurfaces never clips off-screen or half-visible regions.
-                        withFrameNanos { }
-                        repeat(8) {
-                            withFrameNanos { }
-                            val bmp = runCatching { captureLayer.toImageBitmap() }.getOrNull()
-                            if (bmp != null && hasVisibleChromePixels(bmp, padH, padTop, bounds.width, bounds.height)) {
-                                val cached = CachedStaticGlowChrome(bmp, padH, padTop)
-                                StaticGlowChromeCache.put(staticKey, cached)
-                                capturedChrome = cached
-                                return@LaunchedEffect
-                            }
-                        }
-                    }
-                }
-                val capW = bounds.width + padH * 2
-                val capH = bounds.height + padTop + padBottom
-                val capWidthDp = with(density) { capW.toDp() }
-                val capHeightDp = with(density) { capH.toDp() }
-                val boxWidthDp = with(density) { bounds.width.toDp() }
-                val boxHeightDp = with(density) { bounds.height.toDp() }
-                val activeOutgoing = outgoingChrome
-                val transitionT = chromeTransition.value.coerceIn(0f, 1f)
-                Layout(
-                    modifier = Modifier
-                        .then(
-                            if (activeOutgoing != null && transitionT < 1f) {
-                                Modifier.drawBehind {
-                                    val outAlpha = ((1f - transitionT) * 1.4f).coerceIn(0f, 1f)
-                                    if (outAlpha > 0f) {
-                                        drawImage(
-                                            activeOutgoing.bitmap,
-                                            dstOffset = IntOffset(-activeOutgoing.padH, -activeOutgoing.padTop),
-                                            alpha = outAlpha,
-                                        )
-                                    }
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .graphicsLayer {
-                            translationX = motion.translationX.value
-                            translationY = motion.translationY.value
-                            scaleX = motion.scaleX.value + press.scale.value - 1f
-                            scaleY = motion.scaleY.value + press.scale.value - 1f
-                            if (activeOutgoing != null && transitionT < 1f) {
-                                alpha = transitionT.coerceAtLeast(0.01f)
-                            }
-                        },
-                    content = {
-                        Box(
-                            Modifier
-                                .requiredSize(capWidthDp, capHeightDp)
-                                .drawWithContent {
-                                    captureLayer.record(size = IntSize(capW, capH)) {
-                                        this@drawWithContent.drawContent()
-                                    }
-                                    drawLayer(captureLayer)
-                                },
-                        ) {
-                            Box(
-                                Modifier
-                                    .offset { IntOffset(padH, padTop) }
-                                    .size(boxWidthDp, boxHeightDp)
-                                    .couiFloatingSurface(
-                                        backdrop = backdrop,
-                                        renderer = renderer,
-                                        material = material,
-                                        shadow = shadow,
-                                        shape = shape,
-                                        contentLayer = emptyContentLayer,
-                                        contourGlowEnabled = contour,
-                                        foregroundComposition = foregroundComposition,
-                                    ) {
-                                        CouiFloatingSurface(
-                                            bounds = Rect(
-                                                Offset.Zero,
-                                                Size(bounds.width.toFloat(), bounds.height.toFloat()),
-                                            ),
-                                            scaleX = 1f,
-                                            scaleY = 1f,
-                                            cornerWeight = cornerWeight,
-                                        )
-                                    },
-                            )
-                        }
-                    },
-                ) { measurables, _ ->
-                    val placeable = measurables.first().measure(
-                        androidx.compose.ui.unit.Constraints.fixed(capW, capH),
-                    )
-                    layout(bounds.width, bounds.height) {
-                        placeable.placeRelative(-padH, -padTop)
-                    }
-                }
-                GlowInteractiveBox(
-                    fillWidth = fillWidth,
-                    fillHeight = fillHeight,
-                    interactive = interactive,
-                    cancelSpotlightOnScroll = cancelSpotlightOnScroll,
-                    motion = motion,
-                    press = press,
-                    shape = shape,
-                    touchMotionModifier = touchMotionModifier,
-                    spotlightInput = spotlightInput,
-                    borderModifier = borderModifier,
-                    drawSpotlight = drawSpotlight,
-                    feedback = feedback,
-                    clickModifier = clickModifier,
-                    contentAlignment = contentAlignment,
-                    content = content,
-                )
-            } else {
-                Box(
-                    Modifier
-                        .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-                        .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier)
-                        .clip(shape)
-                        .then(borderModifier)
-                        .then(clickModifier),
-                    contentAlignment = contentAlignment,
-                    content = content,
-                )
-            }
-        }
-        return
     }
 
     val renderer = remember { CouiFloatingRenderer.standalone() }
@@ -758,8 +876,12 @@ private data class StaticGlowKey(
     val density: Float,
 )
 
+private class LiveSizeRef(var width: Int = 0, var height: Int = 0)
+
 private data class CachedStaticGlowChrome(
     val bitmap: ImageBitmap,
+    val width: Int,
+    val height: Int,
     val padH: Int,
     val padTop: Int,
 )

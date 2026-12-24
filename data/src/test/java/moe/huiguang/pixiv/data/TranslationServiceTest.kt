@@ -2,6 +2,9 @@ package moe.huiguang.pixiv.data
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import okio.buffer
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.ResponseBody.Companion.toResponseBody
 import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationException
 import moe.huiguang.pixiv.data.net.TranslationProvider
@@ -275,6 +278,103 @@ class TranslationServiceTest {
     }
 
     @Test
+    fun `ordinary HTTP 400 is retryable and cannot replace cached novel translations`() = runBlocking {
+        val calls = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { ex ->
+                val request = JSONObject(ex.requestBody.bufferedReader().use { it.readText() })
+                val reject = request.getString("model") == "reject"
+                calls.incrementAndGet()
+                val body = when {
+                    reject -> """{"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}"""
+                    request.optBoolean("stream") -> """{"choices":[{"message":{"content":"<<<SEG_0>>>\n第一段。\n<<<SEG_1>>>\n第二段。"}}]}"""
+                    else -> """{"choices":[{"message":{"content":"你好。"}}]}"""
+                }.toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(if (reject) 400 else 200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val service = TranslationService(googleEndpoint = base, allowLoopbackForTest = true)
+            val config = TranslationConfig(
+                provider = TranslationProvider.CUSTOM_LLM,
+                llmBaseUrl = "$base/v1",
+                llmApiKey = "test-key",
+                llmModel = "reject",
+            )
+            val failure = runCatching { service.translate("Hello.", config, "zh-CN") }.exceptionOrNull()
+            assertEquals(400, (failure as? TranslationException)?.code)
+            assertEquals(1, calls.get())
+            val working = config.copy(llmModel = "working")
+            assertEquals("你好。", service.translate("Hello.", working, "zh-CN").translatedText)
+
+            suspend fun readNovel(profile: TranslationConfig, refresh: Boolean = false) =
+                service.translateBatchStreaming(
+                    listOf("First paragraph.", "Second paragraph."),
+                    profile.copy(contentScope = TranslationScope.NOVEL_BODY), "zh-CN", refresh = refresh,
+                ) { _, _, _ -> }
+
+            val expected = listOf("第一段。", "第二段。")
+            assertEquals(expected, readNovel(working))
+            assertEquals(expected, readNovel(config))
+            assertEquals(3, calls.get())
+            val error = runCatching { readNovel(config, refresh = true) }.exceptionOrNull()
+            assertEquals(400, (error as? TranslationException)?.code)
+            assertTrue(error?.message.orEmpty().contains("temperature"))
+            assertEquals(expected, readNovel(config))
+            assertEquals(4, calls.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `fallback is opt out, scoped to unavailable requests and never used by connection tests`() = runBlocking {
+        val google = AtomicInteger()
+        val llm = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/v1/chat/completions") { ex ->
+                llm.incrementAndGet()
+                ex.sendResponseHeaders(503, -1)
+                ex.close()
+            }
+            createContext("/translate_a/single") { ex ->
+                google.incrementAndGet()
+                val bytes = """[[["你好。","Hello",null,null,10]],null,"en"]""".toByteArray()
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val service = TranslationService(googleEndpoint = "$base/translate_a/single", allowLoopbackForTest = true)
+            val cfg = TranslationConfig(provider = TranslationProvider.CUSTOM_LLM,
+                llmBaseUrl = "$base/v1", llmModel = "demo", llmApiKey = "test")
+            val off = cfg.copy(fallbackProvider = TranslationProvider.OFF)
+            assertEquals(TranslationProvider.OFF, off.copy(llmApiKey = "").resolveProvider(TranslationScope.NOVEL_BODY))
+            assertTrue(runCatching { service.testConnection(cfg, "zh-CN") }.isFailure)
+            assertTrue(runCatching { service.translate("Hello", off, "zh-CN") }.isFailure)
+            assertTrue(runCatching { service.translateBatch(listOf("Hello"), off, "zh-CN") }.isFailure)
+            assertEquals(0, google.get())
+            assertEquals(listOf("你好。"), service.translateBatch(listOf("Hello"), cfg, "zh-CN"))
+            assertEquals(1, google.get())
+            assertEquals(4, llm.get())
+            for (provider in listOf(TranslationProvider.GOOGLE, TranslationProvider.CUSTOM_LLM)) {
+                assertTrue(cfg.copy(provider = provider, fallbackProvider = provider).alternate() == null)
+            }
+            val reverse = cfg.copy(provider = TranslationProvider.GOOGLE, fallbackProvider = TranslationProvider.CUSTOM_LLM)
+            assertEquals(TranslationProvider.CUSTOM_LLM, reverse.alternate()?.provider)
+            assertTrue(reverse.alternate()?.alternate() == null)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun `target language resolves follow_app locale codes accurately`() {
         assertEquals("zh-TW", TranslationTargetLanguage.resolveGoogleCode(TranslationTargetLanguage.FOLLOW_APP, "zh-HK"))
         assertEquals("zh-TW", TranslationTargetLanguage.resolveGoogleCode(TranslationTargetLanguage.FOLLOW_APP, "zh-Hant-TW"))
@@ -463,8 +563,13 @@ class TranslationServiceTest {
             assertEquals(2, calls.get())
 
             // Second call should hit cache entirely (0 extra HTTP calls)
-            val cached = service.translateBatch(input, config, appLocaleTag = "zh-CN")
+            val cached = service.translateBatch(input, config.copy(llmApiKey = "rotated",
+                llmModel = "another", llmBaseUrl = "https://unused.invalid/v1"), appLocaleTag = "zh-CN")
             assertEquals(out, cached)
+            val mixed = mapOf(1 to "未取得の段落", 50 to input.last(), 70 to input.first())
+            val changed = config.copy(llmApiKey = "different", llmModel = "other")
+            assertEquals(mapOf(50 to out.last(), 70 to out.first()), service.cachedNovelParagraphs(mixed, changed, "zh-CN"))
+            assertTrue(service.cachedNovelParagraphs(mixed, changed.copy(llmSystemPrompt = "other style"), "zh-CN").isEmpty())
             assertEquals(2, calls.get())
         } finally {
             server.stop(0)
@@ -758,7 +863,7 @@ class TranslationServiceTest {
                         "<<<SEG_0>>>\n",
                         "第一段正在流畅",
                         "流式输出中。\n",
-                        "<<<SEG_1>>>\n",
+                        "<<<SEG_", "1>>", ">\n",
                         "第二段也完成了。",
                     )
                     for (piece in chunks) {
@@ -801,6 +906,8 @@ class TranslationServiceTest {
             assertEquals(listOf("第一段正在流畅流式输出中。", "第二段也完成了。"), out)
             // Think block must NEVER leak to UI callbacks.
             assertTrue(events.none { it.second.contains("<think>") || it.second.contains("analyze tone") })
+            assertTrue(events.any { !it.third && it.first == 0 && it.second == "第一段正在流畅" })
+            assertTrue(events.none { it.second.contains("<<<") })
             // Both segments must emit final callbacks.
             assertTrue(events.any { it.first == 0 && it.third && it.second == "第一段正在流畅流式输出中。" })
             assertTrue(events.any { it.first == 1 && it.third && it.second == "第二段也完成了。" })
@@ -893,7 +1000,7 @@ class TranslationServiceTest {
             assertTrue("expected disk cache file to be flushed", tempFile.exists())
 
             val restartedService = TranslationService(endpoint, allowLoopbackForTest = true, cacheFile = tempFile)
-            val hit = restartedService.translate("こんにちは世界", config, "zh-CN")
+            val hit = restartedService.translate("こんにちは世界", config.copy(llmModel = "irrelevant"), "zh-CN")
             assertEquals("你好世界", hit.translatedText)
             assertTrue(hit.fromCache)
             assertEquals(1, calls.get())
@@ -928,9 +1035,10 @@ class TranslationServiceTest {
         assertEquals(TranslationProvider.GOOGLE, configured.resolveProvider(moe.huiguang.pixiv.data.net.TranslationScope.CAPTION))
         assertEquals(TranslationProvider.GOOGLE, configured.resolveProvider(moe.huiguang.pixiv.data.net.TranslationScope.COMMENT))
         assertEquals(TranslationProvider.GOOGLE, configured.resolveProvider(moe.huiguang.pixiv.data.net.TranslationScope.TITLE))
-        assertTrue(configured.shouldTranslateNovelTitle)
+        assertFalse(configured.shouldTranslateNovelTitle)
+        assertTrue(configured.copy(autoTranslate = true).shouldTranslateNovelTitle)
 
-        val disabled = configured.copy(provider = TranslationProvider.OFF)
+        val disabled = configured.copy(provider = TranslationProvider.OFF, autoTranslate = true)
         assertEquals(TranslationProvider.OFF, disabled.resolveProvider(moe.huiguang.pixiv.data.net.TranslationScope.NOVEL_BODY))
         assertFalse(disabled.shouldTranslateNovelTitle)
     }
@@ -1280,5 +1388,90 @@ class TranslationServiceTest {
         assertTrue(TranslationService.isLlmRefusal("عذراً، لا أستطيع ترجمة هذا المحتوى.", "مرحبا"))
         assertTrue(TranslationService.isLlmRefusal("لا يمكنني ترجمة محتوى للبالغين.", "مرحبا"))
         assertFalse(TranslationService.isLlmRefusal("عذراً، تأخرت اليوم.", "ごめん、遅れた。"))
+    }
+
+    @Test
+    fun `llm base url rejects embedded credentials, query parameters, and fragments`() = runBlocking {
+        val service = TranslationService()
+        val unsafeUrls = listOf(
+            "https://user:pass@api.example.com/v1",
+            "https://api.example.com/v1?key=sk-secret-123456",
+            "https://api.example.com/v1#frag",
+        )
+        for (unsafe in unsafeUrls) {
+            assertFalse("expected unsafe: $unsafe", TranslationService.isSafeExportBaseUrl(unsafe))
+            val cfg = TranslationConfig(
+                provider = TranslationProvider.CUSTOM_LLM,
+                llmBaseUrl = unsafe,
+                llmModel = "gpt-4o-mini",
+                llmApiKey = "sk-test-123456",
+            )
+            assertTrue(runCatching { service.translate("hello", cfg, "zh-CN", allowMachineFallback = false) }.exceptionOrNull() is TranslationException)
+            assertTrue(runCatching { service.fetchModels(cfg) }.exceptionOrNull() is TranslationException)
+            assertTrue(runCatching { service.searchTagName("test", cfg, "zh-CN") }.exceptionOrNull() is TranslationException)
+        }
+        assertTrue(TranslationService.isSafeExportBaseUrl("https://api.example.com/v1"))
+    }
+
+    @Test
+    fun `streaming llm read failure redacts api key and rejects oversized response`() = runBlocking {
+        val secretKey = "sk-stream-secret-999999"
+        val failingStreamClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val failingSource = object : okio.Source {
+                    override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                        throw java.io.IOException("stream reset for $secretKey")
+                    }
+                    override fun timeout(): okio.Timeout = okio.Timeout.NONE
+                    override fun close() = Unit
+                }
+                val body = object : okhttp3.ResponseBody() {
+                    override fun contentType() = "text/event-stream".toMediaTypeOrNull()
+                    override fun contentLength() = -1L
+                    override fun source() = failingSource.buffer()
+                }
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "text/event-stream")
+                    .body(body)
+                    .build()
+            }
+            .build()
+        val failService = TranslationService(allowLoopbackForTest = true, customClient = failingStreamClient)
+        val cfg = TranslationConfig(
+            provider = TranslationProvider.CUSTOM_LLM,
+            llmBaseUrl = "https://api.example.com/v1",
+            llmModel = "test-model",
+            llmApiKey = secretKey,
+            fallbackProvider = TranslationProvider.OFF,
+        )
+        val streamErr = runCatching {
+            failService.translateBatchStreaming(listOf("テスト"), cfg, "zh-CN") { _, _, _ -> }
+        }.exceptionOrNull()
+        assertTrue("expected TranslationException, got $streamErr", streamErr is TranslationException)
+        assertFalse("secret leaked in ${streamErr?.message}", streamErr?.message.orEmpty().contains(secretKey))
+
+        val hugeClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val body = " ".repeat(4 * 1024 * 1024 + 64)
+                    .toResponseBody("application/json".toMediaTypeOrNull())
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body)
+                    .build()
+            }
+            .build()
+        val hugeService = TranslationService(allowLoopbackForTest = true, customClient = hugeClient)
+        val sizeErr = runCatching {
+            hugeService.fetchModels(cfg)
+        }.exceptionOrNull()
+        assertTrue("expected TranslationException for oversized body, got $sizeErr", sizeErr is TranslationException)
+        assertTrue(sizeErr?.message.orEmpty().contains("too large", ignoreCase = true))
     }
 }

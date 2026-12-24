@@ -247,13 +247,20 @@ fun ViewerScreen(
             loading = true
             error = null
         }
-        runCatching { api.illustPages(workId) }
+        runCatching {
+            val loaded = api.illustPages(workId)
+            if (detail == null) detail = runCatching { api.illust(workId) }.getOrNull()
+            val work = detail
+            if (work?.illustType == 2) {
+                loaded.take(1).ifEmpty { listOf(IllustPage(work.previewUrl, work.originalUrl, work.width, work.height)) }
+            } else loaded
+        }
             .onSuccess { loaded ->
                 if (loaded.isEmpty()) {
                     if (pages.isEmpty()) error = resources.getString(R.string.error_illust_not_found)
                 } else {
                     pages = loaded
-                    val loadedDetail = detail ?: runCatching { api.illust(workId) }.getOrNull()
+                    val loadedDetail = detail
                     if (loadedDetail != null) {
                         detail = loadedDetail
                         cache.put(workId, ArtworkCache.Entry(loadedDetail, loaded))
@@ -412,6 +419,10 @@ fun ImageViewerContent(
 
     var focusedSinglePage by rememberSaveable(workId) { mutableStateOf<Int?>(null) }
     val localPageUris = offlineRecord?.localPageUris.orEmpty()
+    val player = if (detail?.illustType == 2 && offlineChecked) {
+        // A download finishing during playback should not restart the animation.
+        remember(workId, downloads) { UgoiraPlayback(workId, downloads.ugoira, offlineRecord?.localGifUri) }
+    } else null
     // Keep downloads on the source pages. Display and adjacent prefetch share one quality policy.
     val quality = settingsState?.viewerQuality ?: ImageQuality.ORIGINAL
     val effectivePages = remember(pages, localPageUris, quality) {
@@ -457,7 +468,7 @@ fun ImageViewerContent(
     var zoomed by remember { mutableStateOf(false) }
     var showChrome by rememberSaveable { mutableStateOf(true) }
     var menuExpanded by remember { mutableStateOf(false) }
-    val currentPageDownloaded = currentPage in localPageUris
+    val currentPageDownloaded = if (player != null) offlineRecord?.localGifUri != null else currentPage in localPageUris
     val allPagesDownloaded = effectivePages.isNotEmpty() && effectivePages.indices.all { it in localPageUris }
 
     val decodedSizes = remember(workId) { mutableStateMapOf<Int, IntSize>() }
@@ -564,7 +575,10 @@ fun ImageViewerContent(
         } else {
             scope.launch {
                 val name = ImageDownloader.fileNameFor(page.originalUrl, workId, currentPage)
-                val result = runCatching { downloads.download(context, page.originalUrl, name) }
+                val result = runCatching {
+                    if (player != null) downloads.saveGif(context, workId, name.substringBeforeLast('.') + ".gif").displayPath
+                    else downloads.download(context, page.originalUrl, name)
+                }
                 Toast.makeText(
                     context,
                     resources.getString(
@@ -578,6 +592,7 @@ fun ImageViewerContent(
     }
 
     fun saveAll() {
+        if (player != null) return saveCurrent()
         if (pages.isEmpty()) return
         if (downloadManager != null) {
             val typeLabel = resources.getString(
@@ -598,6 +613,7 @@ fun ImageViewerContent(
                 xRestrict = detail?.xRestrict ?: 0,
                 aiType = detail?.aiType ?: 0,
                 typeLabel = typeLabel,
+                allPages = true,
                 items = pages.mapIndexed { index, page ->
                     DownloadPageTarget.RemoteImage(index, page.originalUrl)
                 },
@@ -641,7 +657,11 @@ fun ImageViewerContent(
     val activeDimSize = decodedSizes[currentPage] ?: activePageInfo?.let {
         if (it.width > 0 && it.height > 0) IntSize(it.width, it.height) else null
     }
-    val pillLabel = remember(pages.size, currentPage, activeDimSize, activeSinglePage) {
+    val pillLabel = if (player?.failed == true) {
+        stringResource(R.string.ugoira_failed)
+    } else if (player?.size == IntSize.Zero) {
+        if (player.percent > 0) "${player.percent}%" else stringResource(R.string.search_loading)
+    } else remember(pages.size, currentPage, activeDimSize, activeSinglePage) {
         when {
             pages.isEmpty() -> ""
             activeSinglePage != null -> if (activeDimSize != null && activeDimSize.width > 0 && activeDimSize.height > 0) {
@@ -721,6 +741,7 @@ fun ImageViewerContent(
             } else if (effectivePages.size == 1) {
                 ZoomableImage(
                     page = effectivePages[0],
+                    player = player,
                     isCurrentPage = true,
                     dark = dark,
                     onZoomChanged = { zoomed = it },
@@ -836,6 +857,27 @@ fun ImageViewerContent(
                         }
                     }
                     Spacer(Modifier.weight(1f))
+                    if (player != null) {
+                        CircleTopBarButton(
+                            icon = when {
+                                player.failed -> LucideThin.RotateCcw
+                                player.playing -> LucideThin.Pause
+                                else -> LucideThin.Play
+                            },
+                            contentDescription = stringResource(when {
+                                player.failed -> R.string.action_retry
+                                player.playing -> R.string.ugoira_pause
+                                else -> R.string.ugoira_play
+                            }),
+                            onClick = player::toggle,
+                            backdrop = backdrop,
+                            dark = dark,
+                            whiteMaterial = !dark,
+                            toolbarMaterial = dark,
+                            iconTint = inkColor,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
                     if (showDetailButton && isNumericArtworkId && onOpenDetail != null) {
                         CircleTopBarButton(
                             icon = CouiIcons.Outlined.Info,
@@ -853,7 +895,8 @@ fun ImageViewerContent(
                     CircleTopBarButton(
                         icon = if (currentPageDownloaded) LucideThin.Check else LucideThin.Download,
                         contentDescription = stringResource(
-                            if (currentPageDownloaded) R.string.detail_action_downloaded else R.string.viewer_save,
+                            if (currentPageDownloaded) R.string.detail_action_downloaded
+                            else if (player != null) R.string.ugoira_save else R.string.viewer_save,
                         ),
                         onClick = { saveCurrent() },
                         backdrop = backdrop,
@@ -894,6 +937,7 @@ fun ImageViewerContent(
                             )
                             val menuItems = buildList {
                                 val currentSaveLabel = when {
+                                    player != null -> stringResource(R.string.ugoira_save)
                                     currentPageDownloaded && (effectivePages.size <= 1 || activeSinglePage != null) ->
                                         stringResource(R.string.detail_action_downloaded)
                                     currentPageDownloaded ->
@@ -1108,8 +1152,9 @@ private fun ZoomableImage(
     onZoomChanged: (Boolean) -> Unit,
     onToggleChrome: () -> Unit,
     onIntrinsicSize: (IntSize) -> Unit,
-    fallbackPainter: Painter? = null,
     modifier: Modifier = Modifier,
+    player: UgoiraPlayback? = null,
+    fallbackPainter: Painter? = null,
 ) {
     val feedback = LocalHapticFeedback.current
     var targetScale by remember(page.originalUrl) { mutableFloatStateOf(1f) }
@@ -1240,9 +1285,15 @@ private fun ZoomableImage(
             },
         contentAlignment = Alignment.Center,
     ) {
-        ViewerImage(
+        val transform = Modifier.fillMaxSize().graphicsLayer(
+            scaleX = scale,
+            scaleY = scale,
+            translationX = offset.x,
+            translationY = offset.y,
+        )
+        if (player == null || player.size == IntSize.Zero) ViewerImage(
             previewUrl = page.regularUrl,
-            originalUrl = page.originalUrl,
+            originalUrl = if (player == null) page.originalUrl else page.regularUrl.ifBlank { page.originalUrl },
             darkPlaceholder = dark,
             fallbackPainter = fallbackPainter,
             onIntrinsicSize = { size ->
@@ -1252,15 +1303,17 @@ private fun ZoomableImage(
                 onIntrinsicSize(size)
             },
             modifier = Modifier.fillMaxSize(),
-            imageModifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y,
-                ),
+            imageModifier = transform,
         )
+        if (player != null) {
+            UgoiraPlayer(player, transform)
+            LaunchedEffect(player.size, page.originalUrl) {
+                if (player.size != IntSize.Zero) {
+                    intrinsicImageSize = player.size
+                    onIntrinsicSize(player.size)
+                }
+            }
+        }
     }
 }
 

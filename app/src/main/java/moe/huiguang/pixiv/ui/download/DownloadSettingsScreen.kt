@@ -434,9 +434,13 @@ private fun CurrentDownloadCard(
     val isCompleted = status == DownloadTaskStatus.COMPLETED
 
     val progress = task?.progressFraction?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
-    val countText = if (task != null) "\u2066${task.completedCount} / ${task.totalCount}\u2069" else "\u20660 / 0\u2069"
+    val gif = isDownloading && task?.request?.illustType == 2
+    val encoding = gif && progress >= moe.huiguang.pixiv.data.media.ImageDownloader.GIF_DOWNLOAD_SHARE
+    val countText = if (gif) {
+        stringResource(if (encoding) R.string.ugoira_encoding else R.string.ugoira_fetching)
+    } else if (task != null) "\u2066${task.completedCount} / ${task.totalCount}\u2069" else "\u20660 / 0\u2069"
     val speedText = when (status) {
-        DownloadTaskStatus.DOWNLOADING -> DownloadManager.formatSpeed(task.bytesPerSecond)
+        DownloadTaskStatus.DOWNLOADING -> if (encoding) "${(progress * 100).toInt()}%" else DownloadManager.formatSpeed(task.bytesPerSecond)
         DownloadTaskStatus.COMPLETED -> stringResource(R.string.download_status_done)
         DownloadTaskStatus.PAUSED -> stringResource(R.string.download_status_paused)
         DownloadTaskStatus.CANCELLED -> stringResource(R.string.download_status_cancelled)

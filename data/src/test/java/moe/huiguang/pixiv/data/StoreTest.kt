@@ -1227,6 +1227,20 @@ class StoreTest {
         store.updateAccountProfile(userId = "12345", backgroundUrl = "")
         assertEquals("", SettingsStore(kv).current.activeAccount?.backgroundUrl)
     }
+
+    @Test
+    fun `exportSyncSettingsJson blanks unsafe llm base url with credentials or query`() {
+        val kv = InMemoryKeyValueStore()
+        val store = SettingsStore(kv)
+        store.setTranslationLlmBaseUrl("https://user:pass@api.example.com/v1")
+        assertEquals("", store.exportSyncSettingsJson().optString("translationLlmBaseUrl"))
+
+        store.setTranslationLlmBaseUrl("https://api.example.com/v1?key=sk-secret")
+        assertEquals("", store.exportSyncSettingsJson().optString("translationLlmBaseUrl"))
+
+        store.setTranslationLlmBaseUrl("https://api.example.com/v1")
+        assertEquals("https://api.example.com/v1", store.exportSyncSettingsJson().optString("translationLlmBaseUrl"))
+    }
 }
 
 class UrlTest {

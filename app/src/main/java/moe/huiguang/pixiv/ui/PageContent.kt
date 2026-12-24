@@ -340,6 +340,7 @@ fun PageContent(
             )
 
             is Route.ProfileList -> ProfileListScreen(
+                engagement = container.engagement,
                 uid = route.uid,
                 kind = route.kind,
                 api = container.api,
@@ -416,7 +417,11 @@ fun PageContent(
                 onBack = onBack,
             )
 
-            Route.TranslationSettings -> TranslationSettingsScreen(
+            Route.TranslationSettings, Route.TranslationProfiles, is Route.TranslationEditor -> TranslationSettingsScreen(
+                managing = route == Route.TranslationProfiles,
+                editorId = (route as? Route.TranslationEditor)?.profileId,
+                onManage = { onOpen(Route.TranslationProfiles) },
+                onEdit = { id -> onOpen(Route.TranslationEditor(id)) },
                 settings = container.settings,
                 translation = container.translation,
                 onBack = onBack,

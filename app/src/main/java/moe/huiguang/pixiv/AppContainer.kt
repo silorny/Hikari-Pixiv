@@ -90,8 +90,15 @@ class AppContainer(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    fun flushTranslations() {
+        appScope.launch { runCatching { translation.flushCache() } }
+    }
+
     val downloads: ImageDownloader = ImageDownloader(
         client = api.client,
+        ugoira = moe.huiguang.pixiv.data.media.UgoiraSource(api) {
+            moe.huiguang.pixiv.data.media.downloadPartsDirectory(app.noBackupFilesDir, settings.current.session?.userId.orEmpty())
+        },
         downloadTreeUriProvider = { settings.current.downloadTreeUri },
     )
     val downloadManager: DownloadManager
@@ -132,6 +139,7 @@ class AppContainer(context: Context) {
         api = api,
         favorites = favorites,
         defaultPrivateFollowProvider = { settings.current.defaultPrivateFollow },
+        accountIdProvider = { settings.current.session?.userId },
         defaultPrivateBookmarkProvider = { settings.current.defaultPrivateBookmark },
     )
 
@@ -218,12 +226,13 @@ class AppContainer(context: Context) {
             context = app,
             downloader = downloads,
             settings = settings,
-            onTaskEnqueued = { req ->
+            refreshPages = { api.illustPages(it) },
+            onQueueActive = {
                 if (settings.current.notifDownload) {
                     runCatching { DownloadForegroundWorker.enqueue(app) }
                 }
-                handleAutoBookmarkOnDownload(req)
             },
+            onTaskEnqueued = ::handleAutoBookmarkOnDownload,
             onTaskTerminal = { snapshot ->
                 val msgRes = if (snapshot.status == DownloadTaskStatus.COMPLETED) {
                     R.string.download_toast_success
@@ -315,7 +324,7 @@ class AppContainer(context: Context) {
                     offlineNovel = detail,
                 )
             } else {
-                if (downloadManager.loadOfflineIllust(event.id) != null) return@launch
+                if (downloadManager.loadOfflineIllust(event.id)?.hasAllVerifiedPages == true) return@launch
                 val cached = artworkCache.get(event.id)
                 val detail = cached?.detail
                     ?: runCatching { api.illust(event.id) }.getOrNull()
@@ -342,6 +351,7 @@ class AppContainer(context: Context) {
                     xRestrict = detail.xRestrict,
                     aiType = detail.aiType,
                     typeLabel = typeLabel,
+                    allPages = true,
                     items = pages.mapIndexed { index, page ->
                         DownloadPageTarget.RemoteImage(index, page.originalUrl)
                     },
@@ -377,6 +387,7 @@ class AppContainer(context: Context) {
 
     /** Resets session-scoped caches when switching accounts or signing in as a new account. */
     fun onAccountSessionChanged() {
+        downloadManager.onAccountChanged()
         favorites.clear()
         engagement.clear()
         api.clearCsrfCache()
@@ -439,9 +450,7 @@ class AppContainer(context: Context) {
         val wasActive = settings.current.session?.userId == userId
         if (!settings.removeAccount(userId)) return false
         accountCoverCache.clear(userId)
-        if (wasActive) {
-            onAccountSessionChanged()
-        }
+        if (wasActive) onAccountSessionChanged() else downloadManager.onAccountChanged()
         if (settings.current.session == null) {
             clearDeviceSessionCaches()
         }
@@ -451,6 +460,7 @@ class AppContainer(context: Context) {
     /** Clears all stored accounts, WebView cookies/storage, and session-scoped caches. */
     fun logout() {
         settings.logout()
+        downloadManager.onAccountChanged()
         PixivNotificationPollWorker.syncSchedule(app, settings.current)
         favorites.clear()
         engagement.clear()

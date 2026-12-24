@@ -93,6 +93,7 @@ fun GlowChip(
         onLongClick = onLongClick,
         foregroundComposition = true,
         staticSurface = staticSurface,
+        contentSizeKey = if (supportingText.isNullOrBlank()) text else "$text|$supportingText",
     ) {
         BasicText(
             text = buildAnnotatedString {
@@ -120,7 +121,7 @@ fun GlowChip(
 /**
  * Shared follow button matching AuthorScreen's visual contract:
  * blue CTA when unfollowed, luminous white capsule when publicly followed,
- * and purple capsule ("悄悄关注") when privately followed, with smooth
+ * and orange capsule ("已悄悄关注") when privately followed, with smooth
  * 200ms color cross-fade across all three states.
  */
 @Composable
@@ -135,20 +136,20 @@ fun FollowChip(
 ) {
     val label = stringResource(
         when {
-            !isFollowed -> R.string.author_following
+            !isFollowed -> R.string.author_follow_chip
             isPrivate -> R.string.author_followed_private
             else -> R.string.author_followed
         },
     )
     val followAccent = CouiTheme.colorSchemeFor(dark).controlAccent
-    val privateColor = if (dark) Color(0xFF9E66FF) else Color(0xFF8E44EC)
+    val privateColor = if (dark) Color(0xFFFFAB59) else Color(0xFFC45100)
     val targetColor = when {
         !isFollowed -> followAccent
         isPrivate -> privateColor
         dark -> Color(0xEAEFF3F6)
         else -> null
     }
-    val targetTextColor = if (dark && isFollowed && !isPrivate) Color(0xFF14171A) else null
+    val targetTextColor = if (dark && isFollowed) Color(0xFF14171A) else null
     GlowChip(
         text = label,
         selected = !isFollowed,

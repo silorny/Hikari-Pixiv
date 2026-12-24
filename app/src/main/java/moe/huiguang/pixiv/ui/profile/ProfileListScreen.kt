@@ -74,6 +74,7 @@ import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.UserSearchItem
 import moe.huiguang.pixiv.data.net.PixivApi
+import moe.huiguang.pixiv.data.repo.EngagementRepository
 import moe.huiguang.pixiv.data.store.ContentFilter
 import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.data.store.SettingsStore
@@ -131,6 +132,7 @@ private data class FollowingTabState(
  */
 @Composable
 fun ProfileListScreen(
+    engagement: EngagementRepository,
     uid: String,
     kind: String,
     api: PixivApi,
@@ -142,6 +144,7 @@ fun ProfileListScreen(
     val isFollowingList = kind != "mypixiv" && kind != "works"
     if (isFollowingList) {
         FollowingProfileListScreen(
+            engagement = engagement,
             uid = uid,
             api = api,
             settings = settings,
@@ -412,6 +415,7 @@ fun ProfileListScreen(
 
 @Composable
 private fun FollowingProfileListScreen(
+    engagement: EngagementRepository,
     uid: String,
     api: PixivApi,
     settings: SettingsStore,
@@ -472,6 +476,7 @@ private fun FollowingProfileListScreen(
         runCatching {
             api.userFollowing(uid, offset = 0, limit = PAGE_SIZE, privateOnly = privateOnly)
         }.onSuccess { loaded ->
+            engagement.syncFollowingPage(uid, loaded.map { it.userId }, privateOnly)
             val updated = FollowingTabState(
                 items = loaded.distinctBy { it.userId },
                 loading = false,
@@ -500,6 +505,7 @@ private fun FollowingProfileListScreen(
         runCatching {
             api.userFollowing(uid, offset = currentItems.size, limit = PAGE_SIZE, privateOnly = privateOnly)
         }.onSuccess { more ->
+            engagement.syncFollowingPage(uid, more.map { it.userId }, privateOnly)
             val known = currentItems.mapTo(HashSet()) { it.userId }
             val fresh = more.filter { it.userId !in known }
             val updated = current.copy(
@@ -546,6 +552,7 @@ private fun FollowingProfileListScreen(
                 api.setFollowVisibility(user.userId, makePrivate = makePrivate)
             }.getOrDefault(false)
             if (ok) {
+                engagement.syncFollowingPage(uid, listOf(user.userId), makePrivate)
                 Toast.makeText(
                     context,
                     resources.getString(

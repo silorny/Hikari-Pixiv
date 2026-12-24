@@ -499,6 +499,13 @@ internal class PixivAppApi(
         parseNovelList(JSONArray().put(obj)).firstOrNull()
     }
 
+    internal suspend fun ugoiraMetadata(id: String): UgoiraMetadata = withContext(Dispatchers.IO) {
+        require(isValidPathId(id))
+        val (code, body) = getAppJson("/v1/ugoira/metadata?illust_id=$id")
+        if (code != 200) throw PixivException("HTTP $code")
+        parseUgoiraMetadata(JSONObject(body).getJSONObject("ugoira_metadata"))
+    }
+
     suspend fun illustPages(id: String): List<IllustPage> = withContext(Dispatchers.IO) {
         if (!isValidPathId(id)) return@withContext emptyList()
         val (code, body) = try {

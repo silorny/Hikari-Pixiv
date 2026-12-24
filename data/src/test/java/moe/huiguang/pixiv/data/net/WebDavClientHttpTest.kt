@@ -121,4 +121,14 @@ class WebDavClientHttpTest {
         )
         client.testConnection(creds)
     }
+
+    @Test(expected = WebDavException::class)
+    fun serverUrlWithEmbeddedCredentials_isRejected(): Unit = runBlocking {
+        val creds = WebDavCredentials(
+            serverUrl = "https://user:pass@example.com/dav/",
+            username = "alice",
+            password = "secret",
+        )
+        client.testConnection(creds)
+    }
 }

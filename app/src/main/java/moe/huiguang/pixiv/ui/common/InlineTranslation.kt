@@ -47,6 +47,7 @@ import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.net.TranslationTargetLanguage
+import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
 import moe.huiguang.pixiv.design.components.GlowChip
 import moe.huiguang.pixiv.design.components.softClickable
 
@@ -61,7 +62,7 @@ internal class InlineTranslationController(
     translationScope: TranslationScope = TranslationScope.CAPTION,
     private val isTagName: Boolean = false,
 ) {
-    private val effectiveConfig: TranslationConfig? = config?.forScope(translationScope)
+    private var effectiveConfig: TranslationConfig? = config?.forScope(translationScope)
 
     val resolvedTargetCode: String = TranslationTargetLanguage.resolveGoogleCode(
         target = effectiveConfig?.targetLanguage ?: TranslationTargetLanguage.FOLLOW_APP,
@@ -100,6 +101,18 @@ internal class InlineTranslationController(
         runTranslate()
     }
 
+    fun reconnect(next: TranslationConfig?) {
+        if (next == effectiveConfig) return
+        effectiveConfig = next
+        if (loading) {
+            job?.cancel()
+            loading = false
+            runTranslate()
+        }
+    }
+
+    fun dispose() { job?.cancel() }
+
     fun toggle() {
         if (!available || loading) return
         if (translatedText != null) {
@@ -129,9 +142,9 @@ internal class InlineTranslationController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "Error"
+                errorMessage = sanitizeUserFacingError(e.message, "Error")
             } finally {
-                loading = false
+                if (job == coroutineContext[Job]) loading = false
             }
         }
     }
@@ -148,7 +161,8 @@ internal fun rememberInlineTranslation(
 ): InlineTranslationController {
     val scope = rememberCoroutineScope()
     val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
-    val controller = remember(sourceText, service, config, localeTag, ignoredTokens, translationScope, isTagName) {
+    val content = config?.copy(llmBaseUrl = "", llmModel = "", llmApiKey = "")
+    val controller = remember(sourceText, service, content, config?.isCustomLlmReady, localeTag, ignoredTokens, translationScope, isTagName) {
         InlineTranslationController(
             sourceText = sourceText,
             service = service,
@@ -160,6 +174,8 @@ internal fun rememberInlineTranslation(
             isTagName = isTagName,
         )
     }
+    androidx.compose.runtime.DisposableEffect(controller) { onDispose { controller.dispose() } }
+    LaunchedEffect(controller, config) { controller.reconnect(config?.forScope(translationScope)) }
     LaunchedEffect(controller, config?.isAutoTranslateReady) {
         if (config?.isAutoTranslateReady == true && controller.available) {
             controller.triggerAutoTranslateIfNeeded()

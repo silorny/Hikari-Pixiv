@@ -17,6 +17,12 @@ class App : Application() {
     lateinit var container: AppContainer
         private set
 
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) container.flushTranslations()
+    }
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)

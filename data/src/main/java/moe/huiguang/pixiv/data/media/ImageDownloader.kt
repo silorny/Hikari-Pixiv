@@ -12,21 +12,20 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.PixivException
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.URLDecoder
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 
 /** Destination info for a completed save or download operation. */
 data class DownloadSavedFile(
@@ -44,8 +43,66 @@ data class DownloadSavedFile(
  */
 class ImageDownloader(
     private val client: OkHttpClient = PixivApi().client,
+    val ugoira: UgoiraSource = UgoiraSource(PixivApi()),
     private val downloadTreeUriProvider: () -> String = { "" },
 ) {
+    suspend fun saveGif(
+        context: Context,
+        workId: String,
+        fileName: String,
+        subfolderSegments: List<String> = emptyList(),
+        partsDir: File = context.cacheDir,
+        paused: () -> Boolean = { false },
+        progress: (delta: Long, fraction: Float) -> Unit = { _, _ -> },
+    ): DownloadSavedFile = ugoira.withFrames(context.cacheDir, workId, { delta, fraction ->
+        progress(delta, fraction * GIF_DOWNLOAD_SHARE)
+    }, paused, exportParts = partsDir) { frames ->
+        val job = currentCoroutineContext()
+        val digest = MessageDigest.getInstance("SHA-256")
+        var size = 0L
+        val saved = writeStream(context, fileName, "image/gif", subfolderSegments) { output ->
+            val stream = object : OutputStream() {
+                override fun write(b: Int) {
+                    digest.update(b.toByte())
+                    output.write(b)
+                    size++
+                }
+                override fun write(bytes: ByteArray, off: Int, len: Int) {
+                    digest.update(bytes, off, len)
+                    output.write(bytes, off, len)
+                    size += len
+                }
+            }.buffered(65536)
+            var writer: GifWriter? = null
+            var pixels = IntArray(0)
+            var width = 0
+            var height = 0
+            for (i in 0 until frames.count) {
+                job.ensureActive()
+                while (paused()) delay(150)
+                val frame = frames.decode(i)
+                try {
+                    if (writer == null) {
+                        width = frame.width
+                        height = frame.height
+                        pixels = IntArray(width * height)
+                        writer = GifWriter(stream, width, height)
+                    }
+                    require(frame.width == width && frame.height == height)
+                    frame.getPixels(pixels, 0, width, 0, 0, width, height)
+                } finally {
+                    frame.recycle()
+                }
+                writer.frame(pixels, frames.delayMs(i))
+                progress(0, GIF_DOWNLOAD_SHARE + (0.99f - GIF_DOWNLOAD_SHARE) * (i + 1) / frames.count)
+            }
+            job.ensureActive()
+            checkNotNull(writer).finish()
+            stream.flush()
+        }
+        saved.copy(sha256 = digest.digest().joinToString("") { "%02x".format(it) },
+            byteSize = size, mimeType = "image/gif")
+    }
 
     /** @return the human-readable destination path. */
     suspend fun download(
@@ -66,48 +123,25 @@ class ImageDownloader(
         url: String,
         fileName: String,
         subfolderSegments: List<String> = emptyList(),
+        partsDir: File = File(context.noBackupFilesDir, "download-parts"),
         onProgress: (deltaBytes: Long, bytesRead: Long, contentLength: Long) -> Unit = { _, _, _ -> },
     ): DownloadSavedFile = withContext(Dispatchers.IO) {
-        if (!isAllowedMediaUrl(url)) {
-            throw PixivException("Blocked untrusted media URL")
-        }
-        val coroutineCtx = currentCoroutineContext()
-        coroutineCtx.ensureActive()
-        val request = Request.Builder().url(url).get().build()
-        val downloadClient = client.newBuilder()
-            .readTimeout(90, TimeUnit.SECONDS)
-            .callTimeout(0, TimeUnit.SECONDS)
-            .build()
-        val call = downloadClient.newCall(request)
-        try {
-            call.execute().use { response ->
-                coroutineCtx.ensureActive()
-                if (!response.isSuccessful) throw PixivException("HTTP ${response.code}")
-                val expectedLength = response.body.contentLength()
-                val mime = mimeOf(fileName)
-                response.body.byteStream().use { input ->
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var byteSize = 0L
-                    val saved = writeStream(context, fileName, mime, subfolderSegments) { output ->
-                        val copied = copyStream(input, output, digest) { delta, total ->
-                            coroutineCtx.ensureActive()
-                            onProgress(delta, total, expectedLength)
-                        }
-                        if (copied == 0L || (expectedLength > 0L && copied != expectedLength)) {
-                            throw PixivException("incomplete body")
-                        }
-                        byteSize = copied
-                    }
-                    saved.copy(
-                        sha256 = digest.digest().joinToString("") { "%02x".format(it) },
-                        byteSize = byteSize,
-                        mimeType = mime,
-                    )
+        val job = currentCoroutineContext()
+        ResumableTransfer(partsDir, url, DownloadSecurity.MAX_IMAGE_FILE_BYTES).publish(client, onProgress) { file ->
+            job.ensureActive()
+            val mime = mimeOf(fileName)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val saved = writeStream(context, fileName, mime, subfolderSegments) { output ->
+                val size = file.inputStream().use { input ->
+                    copyStream(input, output, digest) { _, _ -> job.ensureActive() }
                 }
+                if (size == 0L || size != file.length()) throw PixivException("Incomplete file")
             }
-        } catch (e: CancellationException) {
-            call.cancel()
-            throw e
+            saved.copy(
+                sha256 = digest.digest().joinToString("") { "%02x".format(it) },
+                byteSize = file.length(),
+                mimeType = mime,
+            )
         }
     }
 
@@ -161,12 +195,12 @@ class ImageDownloader(
         return total
     }
 
-    private fun writeStream(
+    private suspend fun writeStream(
         context: Context,
         fileName: String,
         mime: String,
         subfolderSegments: List<String>,
-        writer: (OutputStream) -> Unit,
+        writer: suspend (OutputStream) -> Unit,
     ): DownloadSavedFile {
         val cleanSegments = subfolderSegments
             .map { safeName(it, "other") }
@@ -187,7 +221,7 @@ class ImageDownloader(
             ?: throw PixivException("MediaStore refused the insert")
 
         try {
-            resolver.openOutputStream(uri)?.use(writer)
+            resolver.openOutputStream(uri)?.use { writer(it) }
                 ?: throw PixivException("could not open the destination")
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
@@ -204,13 +238,13 @@ class ImageDownloader(
         )
     }
 
-    private fun writeToTree(
+    private suspend fun writeToTree(
         context: Context,
         treeUri: Uri,
         fileName: String,
         mime: String,
         subfolderSegments: List<String>,
-        writer: (OutputStream) -> Unit,
+        writer: suspend (OutputStream) -> Unit,
     ): DownloadSavedFile {
         val resolver = context.contentResolver
         val destUri = try {
@@ -221,7 +255,7 @@ class ImageDownloader(
             throw PixivException("Storage permission lost: ${e.message ?: "re-select folder"}")
         }
         try {
-            resolver.openOutputStream(destUri)?.use(writer)
+            resolver.openOutputStream(destUri)?.use { writer(it) }
                 ?: throw PixivException("could not open the destination")
         } catch (e: SecurityException) {
             runCatching { DocumentsContract.deleteDocument(resolver, destUri) }
@@ -297,6 +331,7 @@ class ImageDownloader(
         else "$DEFAULT_MEDIA_STORE_DIR/${segments.joinToString("/")}"
 
     companion object {
+        const val GIF_DOWNLOAD_SHARE = 0.4f
         const val DEFAULT_SUBDIR = "Hikari"
         val DEFAULT_MEDIA_STORE_DIR: String get() = "${Environment.DIRECTORY_DOWNLOADS}/$DEFAULT_SUBDIR"
         const val DEFAULT_DOWNLOAD_PATH = "/storage/emulated/0/Download/$DEFAULT_SUBDIR/"

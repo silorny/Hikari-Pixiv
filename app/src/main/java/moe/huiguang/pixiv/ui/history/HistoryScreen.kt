@@ -83,6 +83,14 @@ import moe.huiguang.pixiv.ui.common.SecondaryTopBar
 import moe.huiguang.pixiv.ui.common.smoothScrollListToTop
 import moe.huiguang.pixiv.ui.common.workMeta
 
+// Keep existing return targets stable, but include newly read episodes and updated metadata.
+internal fun mergeHistoryVisits(previous: List<HistoryEntry>, latest: List<HistoryEntry>): List<HistoryEntry> {
+    if (previous === latest) return previous
+    val remaining = latest.associateByTo(linkedMapOf()) { it.kind to it.pid }
+    val existing = previous.mapNotNull { remaining.remove(it.kind to it.pid) }
+    return remaining.values + existing
+}
+
 // PageActivity owns the session. SettingsStore replaces its immutable list on each
 // visit, so retaining the old list keeps return targets stable through recreation.
 private class HistorySession(private val settings: SettingsStore) : ViewModel() {
@@ -100,6 +108,10 @@ private class HistorySession(private val settings: SettingsStore) : ViewModel() 
         accountId = nextAccountId
         entries = settings.current.history
         return true
+    }
+
+    fun syncVisits(latest: List<HistoryEntry>) {
+        entries = mergeHistoryVisits(entries, latest)
     }
 
     fun remove(entry: HistoryEntry) {
@@ -153,9 +165,11 @@ fun HistoryScreen(
     LaunchedEffect(activeListState.isScrollInProgress) {
         if (activeListState.isScrollInProgress) swipeController.close()
     }
-    LaunchedEffect(state.session?.userId) {
+    LaunchedEffect(state.session?.userId, state.history) {
         if (session.syncAccount(state.session?.userId)) {
             resetScroll()
+        } else {
+            session.syncVisits(state.history)
         }
     }
     val effectDark = isDarkBackdrop(colors.background)

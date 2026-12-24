@@ -13,6 +13,7 @@ import moe.huiguang.pixiv.data.media.DownloadHistoryRecord
 import moe.huiguang.pixiv.data.media.TrustedDownloadManifestEntry
 import moe.huiguang.pixiv.data.media.VerifiedFileFingerprint
 import moe.huiguang.pixiv.data.model.HistoryEntry
+import moe.huiguang.pixiv.data.model.NovelDetail
 import moe.huiguang.pixiv.data.model.RecommendFilterConfig
 import moe.huiguang.pixiv.data.model.RecommendQualityLevel
 import moe.huiguang.pixiv.data.model.SearchAiFilter
@@ -314,6 +315,8 @@ data class SettingsState(
     val downloadHistoryFilter: Int = 0,
     val translationProvider: TranslationProvider = TranslationProvider.OFF,
     val translationTargetLanguage: TranslationTargetLanguage = TranslationTargetLanguage.FOLLOW_APP,
+    val translationProfiles: List<TranslationProfile> = emptyList(),
+    val activeProfileId: String = "",
     val translationLlmBaseUrl: String = "",
     val translationLlmApiKey: String = "",
     val translationLlmModel: String = "",
@@ -327,6 +330,7 @@ data class SettingsState(
     val translationCommentEngine: TranslationProvider = TranslationProvider.GOOGLE,
     val translateNovelTitle: Boolean = false,
     val autoTranslate: Boolean = false,
+    val translationFallback: TranslationProvider = TranslationProvider.GOOGLE,
     val immersiveViewingMask: Int = ImmersiveViewingMask.NONE,
     val webdavServerUrl: String = "",
     val webdavUsername: String = "",
@@ -358,6 +362,7 @@ data class SettingsState(
             llmModel = translationLlmModel,
             llmSystemPrompt = translationLlmPrompt,
             autoTranslate = autoTranslate,
+            fallbackProvider = translationFallback,
             novelEngine = translationNovelEngine,
             titleEngine = translationTitleEngine,
             captionEngine = translationCaptionEngine,
@@ -393,7 +398,67 @@ data class SettingsState(
  */
 class SettingsStore(private val store: KeyValueStore) {
 
-    private val _state = MutableStateFlow(load())
+    private val _state = MutableStateFlow(load().let { legacy ->
+        val raw = store.getString(PROFILE_STORE_KEY)
+        when {
+            raw != null -> runCatching {
+                legacy.restoreProfiles(raw) { restored ->
+                    store.putString(KEY_TRANSLATION_LLM_PROMPT, restored.translationLlmPrompt)
+                    persistProfiles(restored)
+                }
+            }.getOrElse { legacy }
+            legacy.translationLlmBaseUrl.isBlank() && legacy.translationLlmApiKey.isBlank() &&
+                legacy.translationLlmModel.isBlank() -> legacy
+            else -> {
+                val first = TranslationProfile("legacy", legacy.translationLlmModel.ifBlank { "API 1" },
+                    legacy.translationLlmBaseUrl, legacy.translationLlmModel, legacy.translationLlmApiKey)
+                val migrated = legacy.withProfiles(listOf(first), first.id)
+                if (persistProfiles(migrated)) migrated else legacy
+            }
+        }
+    })
+
+    private fun persistProfiles(next: SettingsState): Boolean {
+        val raw = next.encodeProfiles()
+        store.putString(PROFILE_STORE_KEY, raw)
+        return store.getString(PROFILE_STORE_KEY) == raw
+    }
+
+    private fun publishProfiles(profiles: List<TranslationProfile>, selected: String): Boolean {
+        val next = current.withProfiles(profiles, selected)
+        if (!persistProfiles(next)) return false
+        _state.value = next
+        for (key in listOf("translationLlmBaseUrl", "translationLlmModel")) preferenceTimes.touch(key)
+        return true
+    }
+
+    @Synchronized
+    fun saveProfile(draft: TranslationProfile): Boolean {
+        val profiles = current.translationProfiles
+        val profile = draft.copy(id = draft.id.ifEmpty { java.util.UUID.randomUUID().toString() },
+            name = draft.name.trim(), baseUrl = draft.baseUrl.trim(), model = draft.model.trim(),
+            apiKey = draft.apiKey.trim())
+        if (profile.name.isEmpty() || profiles.any { it.id != profile.id && it.name.equals(profile.name, true) }) return false
+        if (draft.id.isNotEmpty() && profiles.none { it.id == draft.id }) return false
+        val next = if (draft.id.isEmpty()) profiles + profile else profiles.map { if (it.id == profile.id) profile else it }
+        return publishProfiles(next, profile.id)
+    }
+
+    @Synchronized
+    fun selectProfile(id: String): Boolean = current.translationProfiles.any { it.id == id } &&
+        publishProfiles(current.translationProfiles, id)
+
+    @Synchronized
+    fun deleteProfile(id: String): Boolean {
+        val remaining = current.translationProfiles.filterNot { it.id == id }
+        if (remaining.size == current.translationProfiles.size) return false
+        val selected = if (id == current.activeProfileId) remaining.firstOrNull()?.id.orEmpty() else current.activeProfileId
+        if (!publishProfiles(remaining, selected)) return false
+        if (remaining.none { it.id == "legacy" }) {
+            listOf(KEY_TRANSLATION_LLM_API_KEY, KEY_TRANSLATION_LLM_MODEL, KEY_TRANSLATION_LLM_BASE_URL).forEach(store::remove)
+        }
+        return true
+    }
     val state: StateFlow<SettingsState> = _state.asStateFlow()
 
     val current: SettingsState get() = _state.value
@@ -1337,6 +1402,12 @@ class SettingsStore(private val store: KeyValueStore) {
     }
 
     @Synchronized
+    fun setTranslationFallback(provider: TranslationProvider) {
+        store.putString(KEY_TRANSLATION_FALLBACK, provider.key)
+        updatePreference("translationFallback", current.copy(translationFallback = provider))
+    }
+
+    @Synchronized
     fun setAutoTranslate(enabled: Boolean) {
         store.putBoolean(KEY_AUTO_TRANSLATE, enabled)
         updatePreference("autoTranslate", _state.value.copy(autoTranslate = enabled))
@@ -1509,7 +1580,7 @@ class SettingsStore(private val store: KeyValueStore) {
             put("immersiveViewingMask", s.immersiveViewingMask)
             put("translationProvider", s.translationProvider.key)
             put("translationTargetLanguage", s.translationTargetLanguage.key)
-            put("translationLlmBaseUrl", s.translationLlmBaseUrl)
+            put("translationLlmBaseUrl", s.translationLlmBaseUrl.takeIf(moe.huiguang.pixiv.data.net.TranslationService::isSafeExportBaseUrl).orEmpty())
             put("translationLlmModel", s.translationLlmModel)
             put("translationLlmPrompt", s.translationLlmPrompt)
             put("translationNovelEngine", s.translationNovelEngine.key)
@@ -1520,6 +1591,7 @@ class SettingsStore(private val store: KeyValueStore) {
             put("translationAuthorEngine", s.translationAuthorEngine.key)
             put("translationCommentEngine", s.translationCommentEngine.key)
             put("translateNovelTitle", s.translateNovelTitle)
+            put("translationFallback", s.translationFallback.key)
             put("autoTranslate", s.autoTranslate)
             put("reader", JSONObject().apply {
                 put("fontSize", r.fontSize)
@@ -1607,8 +1679,11 @@ class SettingsStore(private val store: KeyValueStore) {
             else if (json.has("immersiveViewing")) setImmersiveViewing(json.optBoolean("immersiveViewing"))
         if (json.has("translationProvider")) setTranslationProvider(TranslationProvider.fromKey(json.optString("translationProvider")))
         if (json.has("translationTargetLanguage")) setTranslationTargetLanguage(TranslationTargetLanguage.fromKey(json.optString("translationTargetLanguage")))
-        if (json.has("translationLlmBaseUrl")) setTranslationLlmBaseUrl(json.optString("translationLlmBaseUrl"))
-        if (json.has("translationLlmModel")) setTranslationLlmModel(json.optString("translationLlmModel"))
+        // A remote single configuration must never retarget a saved local credential.
+        if (current.translationProfiles.isEmpty()) {
+            if (json.has("translationLlmBaseUrl")) setTranslationLlmBaseUrl(json.optString("translationLlmBaseUrl"))
+            if (json.has("translationLlmModel")) setTranslationLlmModel(json.optString("translationLlmModel"))
+        }
         if (json.has("translationLlmPrompt")) setTranslationLlmPrompt(json.optString("translationLlmPrompt"))
         if (json.has("translationNovelEngine")) setTranslationEngine(TranslationScope.NOVEL_BODY, TranslationProvider.fromKey(json.optString("translationNovelEngine")))
         if (json.has("translationTitleEngine")) setTranslationEngine(TranslationScope.TITLE, TranslationProvider.fromKey(json.optString("translationTitleEngine")))
@@ -1618,6 +1693,7 @@ class SettingsStore(private val store: KeyValueStore) {
         if (json.has("translationAuthorEngine")) setTranslationEngine(TranslationScope.AUTHOR, TranslationProvider.fromKey(json.optString("translationAuthorEngine")))
         if (json.has("translationCommentEngine")) setTranslationEngine(TranslationScope.COMMENT, TranslationProvider.fromKey(json.optString("translationCommentEngine")))
         if (json.has("translateNovelTitle")) setTranslateNovelTitle(json.optBoolean("translateNovelTitle"))
+        if (json.has("translationFallback")) setTranslationFallback(TranslationProvider.fromKey(json.optString("translationFallback")))
         if (json.has("autoTranslate")) setAutoTranslate(json.optBoolean("autoTranslate"))
         json.optJSONObject("reader")?.let { r ->
             if (r.has("fontSize")) setReaderFontSize(r.optInt("fontSize", 17))
@@ -1820,6 +1896,7 @@ class SettingsStore(private val store: KeyValueStore) {
             put("activeUserId", s.session?.userId.orEmpty())
             put("accounts", JSONArray(encodeAccounts(s.accounts)))
             put("translationLlmApiKey", s.translationLlmApiKey)
+            put("translationKeyEndpoint", s.translationLlmBaseUrl)
         }
     }
 
@@ -1881,13 +1958,15 @@ class SettingsStore(private val store: KeyValueStore) {
         }
         publishSession(nextSession)
 
-        val remoteApiKey = json.optString("translationLlmApiKey")
+        val remoteApiKey = json.optString("translationLlmApiKey").takeIf {
+            json.optString("translationKeyEndpoint", current.translationLlmBaseUrl) == current.translationLlmBaseUrl
+        }.orEmpty()
         val nextApiKey = if (merge && remoteApiKey.isBlank()) {
             _state.value.translationLlmApiKey
         } else {
             remoteApiKey
         }
-        if (nextApiKey != _state.value.translationLlmApiKey) {
+        if (current.translationProfiles.isEmpty() && nextApiKey != _state.value.translationLlmApiKey) {
             setTranslationLlmApiKey(nextApiKey)
         }
 
@@ -1902,6 +1981,14 @@ class SettingsStore(private val store: KeyValueStore) {
     }
 
     // --------------------------------------------------------------- history
+
+    fun recordNovelVisit(work: NovelDetail) {
+        addHistory(HistoryEntry(
+            pid = work.id, kind = HistoryEntry.KIND_NOVEL, title = work.title,
+            thumbUrl = work.coverUrl, at = System.currentTimeMillis(), userName = work.userName,
+            illustType = -1, xRestrict = work.xRestrict, aiType = work.aiType, tags = work.tags,
+        ))
+    }
 
     /** Newest first, de-duplicated by (pid, kind), capped at [MAX_HISTORY]. */
     fun addHistory(entry: HistoryEntry) {
@@ -2328,6 +2415,7 @@ class SettingsStore(private val store: KeyValueStore) {
                 ?.let(TranslationProvider::fromKey)
                 ?: TranslationProvider.GOOGLE,
             translateNovelTitle = store.getBoolean(KEY_TRANSLATE_NOVEL_TITLE, false),
+            translationFallback = TranslationProvider.fromKey(store.getString(KEY_TRANSLATION_FALLBACK) ?: TranslationProvider.GOOGLE.key),
             autoTranslate = store.getBoolean(KEY_AUTO_TRANSLATE, false),
             immersiveViewingMask = readInt(KEY_IMMERSIVE_VIEWING_MASK, -1).let { saved ->
                 if (saved >= 0) saved and ImmersiveViewingMask.ALL
@@ -2881,6 +2969,7 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_TRANSLATION_AUTHOR_ENGINE = "translation_author_engine"
         private const val KEY_TRANSLATION_COMMENT_ENGINE = "translation_comment_engine"
         private const val KEY_TRANSLATE_NOVEL_TITLE = "translate_novel_title"
+        private const val KEY_TRANSLATION_FALLBACK = "translation_fallback"
         private const val KEY_AUTO_TRANSLATE = "auto_translate"
         private const val KEY_IMMERSIVE_VIEWING = "immersive_viewing"
         private const val KEY_IMMERSIVE_VIEWING_MASK = "immersive_viewing_mask"

@@ -185,6 +185,8 @@ import moe.huiguang.pixiv.design.components.resolveWaterfallThumbUrl
 import moe.huiguang.pixiv.design.components.toFavoriteEntry
 import moe.huiguang.pixiv.design.components.waterfallMaxDecodeSizePx
 import moe.huiguang.pixiv.design.icons.LucideThin
+import moe.huiguang.pixiv.ui.viewer.UgoiraPlayback
+import moe.huiguang.pixiv.ui.viewer.UgoiraPlayer
 import moe.huiguang.pixiv.design.rememberAdaptiveGridColumns
 import moe.huiguang.pixiv.design.rememberIsLandscapeSplit
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
@@ -229,6 +231,7 @@ class ArtworkDetailController internal constructor(
     private val api: PixivApi,
     private val settings: SettingsStore,
 ) {
+    internal val animationSource get() = downloads.ugoira
     var detail by mutableStateOf<IllustDetail?>(null)
         internal set
     var pages by mutableStateOf<List<IllustPage>>(emptyList())
@@ -390,6 +393,7 @@ class ArtworkDetailController internal constructor(
                 xRestrict = work.xRestrict,
                 aiType = work.aiType,
                 typeLabel = typeLabel,
+                allPages = true,
                 items = targets.mapIndexed { index, page ->
                     DownloadPageTarget.RemoteImage(index, page.originalUrl)
                 },
@@ -407,7 +411,10 @@ class ArtworkDetailController internal constructor(
                 var ok = 0
                 targets.forEachIndexed { index, page ->
                     val name = ImageDownloader.fileNameFor(page.originalUrl, work.id, index)
-                    runCatching { downloads.download(context, page.originalUrl, name) }
+                    runCatching {
+                        if (work.illustType == 2) downloads.saveGif(context, work.id, name.substringBeforeLast('.') + ".gif").displayPath
+                        else downloads.download(context, page.originalUrl, name)
+                    }
                         .onSuccess { ok++ }
                 }
                 Toast.makeText(
@@ -1045,8 +1052,15 @@ fun ArtworkDetailScaffold(
                             .background(colors.background),
                     )
                     val localPageUris = controller.offlineRecord?.localPageUris.orEmpty()
+                    val animation = if (workDetail.illustType == 2 && controller.offlineChecked) {
+                        remember(workDetail.id, controller) {
+                            UgoiraPlayback(workDetail.id, controller.animationSource, controller.offlineRecord?.localGifUri)
+                        }
+                    } else null
                     val expectedTotalPages = maxOf(pages.size, workDetail.pageCount, 1)
-                    val isWorkDownloaded = localPageUris.isNotEmpty() && localPageUris.size >= expectedTotalPages
+                    val isWorkDownloaded = if (workDetail.illustType == 2) {
+                        controller.offlineRecord?.localGifUri != null
+                    } else localPageUris.isNotEmpty() && localPageUris.size >= expectedTotalPages
 
                     val renderFeedGrid: @Composable (Boolean) -> Unit = { includeCoverInGrid ->
                         LazyVerticalStaggeredGrid(
@@ -1069,6 +1083,7 @@ fun ArtworkDetailScaffold(
                                         if (includeCoverInGrid) {
                                             Spacer(Modifier.height(statusTop + 52.dp + 8.dp))
                                             CoverPager(
+                                                animation = animation,
                                                 anchors = coverAnchors,
                                                 preview = preview,
                                                 detail = workDetail,
@@ -1445,6 +1460,7 @@ fun ArtworkDetailScaffold(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     CoverPager(
+                                        animation = animation,
                                         anchors = coverAnchors,
                                         preview = preview,
                                         detail = workDetail,
@@ -1491,6 +1507,7 @@ fun ArtworkDetailScaffold(
                         isFavorite = controller.isFavorite,
                         isFavoritePrivate = controller.isFavoritePrivate,
                         isDownloaded = isWorkDownloaded,
+                        isUgoira = workDetail.illustType == 2,
                         backgroundColor = colors.background,
                         onBack = onBack,
                         onToggleFavorite = controller::toggleFavorite,
@@ -1521,7 +1538,8 @@ fun ArtworkDetailScaffold(
                             items = listOf(
                                 DetailActionItem(
                                     label = stringResource(
-                                        if (isWorkDownloaded) R.string.detail_action_downloaded else R.string.detail_action_download,
+                                        if (isWorkDownloaded) R.string.detail_action_downloaded
+                                        else if (workDetail.illustType == 2) R.string.ugoira_save else R.string.detail_action_download,
                                     ),
                                     icon = if (isWorkDownloaded) LucideThin.Check else LucideThin.Download,
                                     iconTint = if (isWorkDownloaded) colors.accent else null,
@@ -1828,6 +1846,7 @@ private fun DetailTopBar(
     isFavorite: Boolean,
     isFavoritePrivate: Boolean?,
     isDownloaded: Boolean,
+    isUgoira: Boolean,
     backgroundColor: Color,
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -1906,7 +1925,8 @@ private fun DetailTopBar(
                         CouiMenuItem(
                             value = 1,
                             text = stringResource(
-                                if (isDownloaded) R.string.detail_action_downloaded else R.string.detail_action_download,
+                                if (isDownloaded) R.string.detail_action_downloaded
+                                else if (isUgoira) R.string.ugoira_save else R.string.detail_action_download,
                             ),
                             selected = isDownloaded,
                             dividerBefore = true,
@@ -1935,6 +1955,7 @@ private fun DetailTopBar(
 
 @Composable
 private fun CoverPager(
+    animation: UgoiraPlayback?,
     anchors: MutableMap<Int, ArtworkAnchor>,
     preview: Painter?,
     detail: IllustDetail,
@@ -2037,23 +2058,52 @@ private fun CoverPager(
                             }
                         }
                     }
-                    RetryableImage(
-                        url = coverUrl,
-                        loadingPreview = if (index == 0) preview else null,
-                        onReadyChanged = anchor?.let { a -> { a.ready = it } },
-                        contentDescription = detail.title,
-                        contentScale = ContentScale.Fit,
-                        constrainToBounds = localPageUris[index] == null,
-                        allowRgb565 = image.rgb565,
-                        maxDecodeSizePx = image.decodeSize,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .artworkSource(anchor)
-                            .softClickable { anchor.withMotion { onOpenViewer(index) } },
-                    )
+                    val open = Modifier.fillMaxSize().artworkSource(anchor)
+                        .softClickable { anchor.withMotion { onOpenViewer(index) } }
+                    val player = animation?.takeIf { index == 0 }
+                    Box(if (player != null) open else Modifier.fillMaxSize()) {
+                        if (player == null || player.size.width == 0) {
+                            RetryableImage(
+                                url = coverUrl,
+                                loadingPreview = if (index == 0) preview else null,
+                                onReadyChanged = anchor?.let { a -> { a.ready = it } },
+                                contentDescription = detail.title,
+                                contentScale = ContentScale.Fit,
+                                constrainToBounds = localPageUris[index] == null,
+                                allowRgb565 = image.rgb565,
+                                maxDecodeSizePx = image.decodeSize,
+                                modifier = if (player == null) open else Modifier.fillMaxSize(),
+                            )
+                        }
+                        if (player != null) {
+                            UgoiraPlayer(player, Modifier.fillMaxSize())
+                            LaunchedEffect(player.size, anchor) {
+                                if (player.size.width > 0) anchor?.ready = true
+                            }
+                        }
+                    }
                 }
             }
-            if (pages.size > 1) {
+            if (animation != null && (animation.failed || animation.size.width > 0)) {
+                CircleTopBarButton(
+                    icon = when {
+                        animation.failed -> LucideThin.RotateCcw
+                        animation.playing -> LucideThin.Pause
+                        else -> LucideThin.Play
+                    },
+                    contentDescription = stringResource(when {
+                        animation.failed -> R.string.action_retry
+                        animation.playing -> R.string.ugoira_pause
+                        else -> R.string.ugoira_play
+                    }),
+                    onClick = animation::toggle,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                    backdrop = backdrop,
+                    dark = CouiTheme.isDark,
+                    whiteMaterial = !CouiTheme.isDark,
+                    staticSurface = true,
+                )
+            } else if (pages.size > 1 || animation != null) {
                 GlowSurface(
                     backdrop = backdrop,
                     dark = true,
@@ -2067,7 +2117,11 @@ private fun CoverPager(
                     foregroundComposition = true,
                 ) {
                     BasicText(
-                        text = "\u2066${pagerState.currentPage + 1} / ${pages.size}\u2069",
+                        text = when {
+                            animation == null -> "\u2066${pagerState.currentPage + 1} / ${pages.size}\u2069"
+                            animation.percent > 0 -> "${animation.percent}%"
+                            else -> stringResource(R.string.search_loading)
+                        },
                         style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium),
                         modifier = Modifier.padding(horizontal = 10.dp),
                     )

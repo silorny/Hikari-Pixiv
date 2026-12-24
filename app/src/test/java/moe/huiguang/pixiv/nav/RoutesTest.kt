@@ -13,7 +13,8 @@ class RouteCodecTest {
         val routes = listOf(
             Route.Home, Route.Search, Route.Profile, Route.Login,
             Route.AccountManagement, Route.AccountInfo, Route.Settings,
-            Route.LanguageSettings, Route.TranslationSettings, Route.AutomationSettings,
+            Route.LanguageSettings, Route.TranslationSettings, Route.TranslationProfiles, Route.TranslationEditor(),
+            Route.TranslationEditor("legacy"), Route.AutomationSettings,
             Route.NotificationSettings,
             Route.ContentFilter, Route.QualitySettings, Route.ShareFormat,
             Route.History, Route.Bookmarks, Route.TagBookmarks(0), Route.TagBookmarks(1),

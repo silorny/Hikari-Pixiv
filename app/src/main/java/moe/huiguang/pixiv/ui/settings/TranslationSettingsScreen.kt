@@ -12,6 +12,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import moe.huiguang.pixiv.design.components.NavigationItem
+import moe.huiguang.pixiv.design.components.rememberControlAnchor
+import moe.huiguang.pixiv.design.components.artworkSource
+import moe.huiguang.pixiv.design.components.withMotion
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -28,9 +33,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import moe.huiguang.pixiv.data.store.TranslationProfile
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,7 +43,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,8 +86,6 @@ import com.itos.coui.text.Text
 import com.itos.coui.textfield.TextField
 import com.itos.coui.theme.CouiTheme
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.net.LlmProviderPreset
@@ -92,6 +93,7 @@ import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.net.TranslationTargetLanguage
+import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.AdaptiveTokens
 import moe.huiguang.pixiv.design.WindowWidthTier
@@ -115,12 +117,17 @@ fun TranslationSettingsScreen(
     settings: SettingsStore,
     translation: TranslationService,
     onBack: () -> Unit,
+    managing: Boolean,
+    editorId: String?,
+    onManage: () -> Unit,
+    onEdit: (String) -> Unit,
 ) {
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
     val backdrop = rememberCouiBackdrop()
     val windowBackdrop = rememberCouiWindowBackdrop()
     val overscroll = rememberCouiOverscrollEffect()
+    val editing = editorId != null
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
@@ -133,7 +140,7 @@ fun TranslationSettingsScreen(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var presetDialogVisible by rememberSaveable { mutableStateOf(false) }
-    var modelsDialogVisible by rememberSaveable { mutableStateOf(false) }
+    var modelsDialogVisible by remember { mutableStateOf(false) }
     var clearCacheDialogVisible by rememberSaveable { mutableStateOf(false) }
     var cacheStats by remember(translation) { mutableStateOf(translation.cacheStats()) }
     var fetchingModels by remember { mutableStateOf(false) }
@@ -143,33 +150,36 @@ fun TranslationSettingsScreen(
     var showApiKey by remember { mutableStateOf(false) }
     SecureWindowEffect(active = showApiKey)
 
-    val baseUrlState = rememberTextFieldState(initialText = state.translationLlmBaseUrl)
-    val modelState = rememberTextFieldState(initialText = state.translationLlmModel)
-    var apiKeyText by remember { mutableStateOf(state.translationLlmApiKey) }
-    val promptState = rememberTextFieldState(initialText = state.translationLlmPrompt)
-
-    LaunchedEffect(baseUrlState) {
-        snapshotFlow { baseUrlState.text.toString() }
-            .drop(1)
-            .distinctUntilChanged()
-            .collect { settings.setTranslationLlmBaseUrl(it) }
-    }
-    LaunchedEffect(modelState) {
-        snapshotFlow { modelState.text.toString() }
-            .drop(1)
-            .distinctUntilChanged()
-            .collect { settings.setTranslationLlmModel(it) }
-    }
-    LaunchedEffect(promptState) {
-        snapshotFlow { promptState.text.toString() }
-            .drop(1)
-            .distinctUntilChanged()
-            .collect { settings.setTranslationLlmPrompt(it) }
-    }
-
+    val profiles = state.translationProfiles
+    val active = profiles.firstOrNull { it.id == state.activeProfileId }
+    val empty = TranslationProfile("", "", "", "", "")
+    var draft by remember(editorId) { mutableStateOf(profiles.firstOrNull { it.id == editorId } ?: empty) }
+    var deleting by remember { mutableStateOf<TranslationProfile?>(null) }
+    var profileError by remember { mutableStateOf(false) }
+    var globalPrompt by remember(state.translationLlmPrompt) { mutableStateOf(state.translationLlmPrompt) }
+    val draftConfig = state.translationConfig.copy(llmBaseUrl = draft.baseUrl.trim(), llmModel = draft.model.trim(),
+        llmApiKey = draft.apiKey.trim())
+    val duplicateName = profiles.any { it.id != draft.id && it.name.equals(draft.name.trim(), ignoreCase = true) }
+    val canSave = draft.name.isNotBlank() && !duplicateName && draftConfig.isCustomLlmReady
+    var modelJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var testJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var testing by remember { mutableStateOf(false) }
     var testResultText by remember { mutableStateOf<String?>(null) }
     var testErrorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(draftConfig, editing) {
+        modelJob?.cancel()
+        testJob?.cancel()
+        fetchingModels = false
+        testing = false
+        modelsDialogVisible = false
+        // COUI validates the list throughout its exit animation. Replace it only on a successful fetch.
+        modelsErrorText = null
+        testResultText = null
+        testErrorText = null
+        profileError = false
+    }
+    LaunchedEffect(active, draft.baseUrl) { showApiKey = false }
 
     val targetLabel = when (state.translationTargetLanguage) {
         TranslationTargetLanguage.FOLLOW_APP -> stringResource(R.string.translation_target_follow_app)
@@ -190,6 +200,37 @@ fun TranslationSettingsScreen(
             } else {
                 stringResource(R.string.translation_engine_llm_unconfigured)
             }
+        }
+    }
+
+    @Composable
+    fun profileRow(profile: TranslationProfile) {
+        Item(
+            onClick = touchAction {
+                profileError = !settings.selectProfile(profile.id)
+                if (!profileError && managing) onBack()
+            },
+            summary = { Text(text = profile.model, kind = CouiTextKind.ItemSummary, color = colors.summary, maxLines = 1) },
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (profile.id == active?.id) {
+                        Icon(imageVector = LucideThin.Check, contentDescription = stringResource(R.string.profile_current),
+                            tint = if (dark) Color(0xFF56D58F) else Color(0xFF138448), modifier = Modifier.size(22.dp))
+                    }
+                    if (managing) {
+                        val editAnchor = rememberControlAnchor(profile.id, 12.dp)
+                        Text(text = stringResource(R.string.profile_edit), kind = CouiTextKind.ItemValue, color = colors.accent,
+                            modifier = Modifier.artworkSource(editAnchor).softClickable(role = Role.Button) {
+                                editAnchor.withMotion { onEdit(profile.id) }
+                            }.padding(10.dp))
+                        Text(text = stringResource(R.string.profile_delete), kind = CouiTextKind.ItemValue,
+                            color = CouiDialogDefaults.colors(dark).destructive,
+                            modifier = Modifier.softClickable(role = Role.Button) { deleting = profile }.padding(10.dp))
+                    }
+                }
+            },
+        ) {
+            Text(text = profile.name, kind = CouiTextKind.ItemTitle, color = colors.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -217,144 +258,224 @@ fun TranslationSettingsScreen(
                         .widthIn(max = AdaptiveTokens.ReadableMaxWidth)
                         .fillMaxWidth(),
                 ) {
-                    Group(
-                        title = stringResource(R.string.settings_translation_title),
-                        footer = stringResource(R.string.translation_privacy_footer),
-                    ) {
-                        SwitchSettingItem(
-                            title = stringResource(R.string.translation_enable_title),
-                            summary = stringResource(R.string.translation_enable_summary),
-                            checked = enabled,
-                            onCheckedChange = { checked ->
-                                val next = when {
-                                    !checked -> TranslationProvider.OFF
-                                    state.translationConfig.isCustomLlmReady -> TranslationProvider.CUSTOM_LLM
-                                    else -> TranslationProvider.GOOGLE
+                    if (managing && !editing) {
+                        Group(title = stringResource(R.string.profile_manage)) {
+                            if (profiles.isEmpty()) {
+                                NavigationItem(onClick = { onEdit("") }, trailing = { NextChevron() }) {
+                                    Text(text = stringResource(R.string.profile_add), kind = CouiTextKind.ItemTitle, color = colors.accent)
                                 }
-                                settings.setTranslationProvider(next)
-                                testResultText = null
-                                testErrorText = null
-                            },
-                        )
-                        if (enabled) {
-                            Divider()
-                            val targetMenuItems = listOf(
-                                CouiMenuItem(
-                                    value = TranslationTargetLanguage.FOLLOW_APP,
-                                    text = stringResource(R.string.translation_target_follow_app),
-                                    selected = state.translationTargetLanguage == TranslationTargetLanguage.FOLLOW_APP,
-                                ),
-                                CouiMenuItem(
-                                    value = TranslationTargetLanguage.ZH_CN,
-                                    text = stringResource(R.string.settings_language_zh),
-                                    selected = state.translationTargetLanguage == TranslationTargetLanguage.ZH_CN,
-                                ),
-                                CouiMenuItem(
-                                    value = TranslationTargetLanguage.ZH_TW,
-                                    text = stringResource(R.string.settings_language_hk),
-                                    selected = state.translationTargetLanguage == TranslationTargetLanguage.ZH_TW,
-                                ),
-                                CouiMenuItem(
-                                    value = TranslationTargetLanguage.EN,
-                                    text = stringResource(R.string.settings_language_en),
-                                    selected = state.translationTargetLanguage == TranslationTargetLanguage.EN,
-                                ),
-                                CouiMenuItem(
-                                    value = TranslationTargetLanguage.JA,
-                                    text = stringResource(R.string.settings_language_ja),
-                                    selected = state.translationTargetLanguage == TranslationTargetLanguage.JA,
-                                ),
-                                CouiMenuItem(
-                                    value = TranslationTargetLanguage.AR,
-                                    text = stringResource(R.string.settings_language_ar),
-                                    selected = state.translationTargetLanguage == TranslationTargetLanguage.AR,
-                                ),
-                            )
-                            MenuSettingItem(
-                                title = stringResource(R.string.translation_target_title),
-                                valueText = targetLabel,
-                                items = targetMenuItems,
-                                onSelect = { selected ->
-                                    settings.setTranslationTargetLanguage(selected)
-                                },
-                            )
-                            Divider()
+                            }
+                            profiles.forEachIndexed { index, profile ->
+                                if (index > 0) Divider()
+                                profileRow(profile)
+                            }
+                        }
+                    } else if (!editing) {
+                        Group(
+                            title = stringResource(R.string.settings_translation_title),
+                            footer = stringResource(R.string.translation_privacy_footer),
+                        ) {
                             SwitchSettingItem(
-                                title = stringResource(R.string.settings_auto_translate),
-                                summary = stringResource(R.string.settings_auto_translate_summary),
-                                checked = state.autoTranslate,
-                                onCheckedChange = { settings.setAutoTranslate(it) },
-                            )
-                        }
-                    }
-
-                    if (enabled) {
-                        val engineOffLabel = stringResource(R.string.translation_provider_off)
-                        val engineGoogleLabel = stringResource(R.string.translation_provider_google)
-                        val engineLlmLabel = stringResource(R.string.translation_provider_llm)
-                        fun engineMenuItems(selectedEngine: TranslationProvider): List<CouiMenuItem<TranslationProvider>> =
-                            listOf(
-                                CouiMenuItem(
-                                    value = TranslationProvider.OFF,
-                                    text = engineOffLabel,
-                                    selected = selectedEngine == TranslationProvider.OFF,
-                                ),
-                                CouiMenuItem(
-                                    value = TranslationProvider.GOOGLE,
-                                    text = engineGoogleLabel,
-                                    selected = selectedEngine == TranslationProvider.GOOGLE,
-                                ),
-                                CouiMenuItem(
-                                    value = TranslationProvider.CUSTOM_LLM,
-                                    text = engineLlmLabel,
-                                    selected = selectedEngine == TranslationProvider.CUSTOM_LLM,
-                                ),
-                            )
-
-                        @Composable
-                        fun engineSetting(title: Int, scope: TranslationScope, engine: TranslationProvider) {
-                            MenuSettingItem(
-                                title = stringResource(title),
-                                valueText = engineLabel(engine),
-                                items = engineMenuItems(engine),
-                                first = scope == TranslationScope.NOVEL_BODY,
-                                last = scope == TranslationScope.COMMENT,
-                                onSelect = { engine ->
-                                    settings.setTranslationEngine(scope, engine)
-                                    if (scope == TranslationScope.TITLE) {
-                                        settings.setTranslateNovelTitle(engine != TranslationProvider.OFF)
+                                title = stringResource(R.string.translation_enable_title),
+                                summary = stringResource(R.string.translation_enable_summary),
+                                checked = enabled,
+                                onCheckedChange = { checked ->
+                                    val next = when {
+                                        !checked -> TranslationProvider.OFF
+                                        state.translationConfig.isCustomLlmReady -> TranslationProvider.CUSTOM_LLM
+                                        else -> TranslationProvider.GOOGLE
                                     }
+                                    settings.setTranslationProvider(next)
+                                    testResultText = null
+                                    testErrorText = null
                                 },
                             )
+                            if (enabled) {
+                                Divider()
+                                val targetMenuItems = listOf(
+                                    CouiMenuItem(
+                                        value = TranslationTargetLanguage.FOLLOW_APP,
+                                        text = stringResource(R.string.translation_target_follow_app),
+                                        selected = state.translationTargetLanguage == TranslationTargetLanguage.FOLLOW_APP,
+                                    ),
+                                    CouiMenuItem(
+                                        value = TranslationTargetLanguage.ZH_CN,
+                                        text = stringResource(R.string.settings_language_zh),
+                                        selected = state.translationTargetLanguage == TranslationTargetLanguage.ZH_CN,
+                                    ),
+                                    CouiMenuItem(
+                                        value = TranslationTargetLanguage.ZH_TW,
+                                        text = stringResource(R.string.settings_language_hk),
+                                        selected = state.translationTargetLanguage == TranslationTargetLanguage.ZH_TW,
+                                    ),
+                                    CouiMenuItem(
+                                        value = TranslationTargetLanguage.EN,
+                                        text = stringResource(R.string.settings_language_en),
+                                        selected = state.translationTargetLanguage == TranslationTargetLanguage.EN,
+                                    ),
+                                    CouiMenuItem(
+                                        value = TranslationTargetLanguage.JA,
+                                        text = stringResource(R.string.settings_language_ja),
+                                        selected = state.translationTargetLanguage == TranslationTargetLanguage.JA,
+                                    ),
+                                    CouiMenuItem(
+                                        value = TranslationTargetLanguage.AR,
+                                        text = stringResource(R.string.settings_language_ar),
+                                        selected = state.translationTargetLanguage == TranslationTargetLanguage.AR,
+                                    ),
+                                )
+                                MenuSettingItem(
+                                    title = stringResource(R.string.translation_target_title),
+                                    valueText = targetLabel,
+                                    items = targetMenuItems,
+                                    onSelect = { selected ->
+                                        settings.setTranslationTargetLanguage(selected)
+                                    },
+                                )
+                                Divider()
+                                SwitchSettingItem(
+                                    title = stringResource(R.string.settings_auto_translate),
+                                    summary = stringResource(R.string.settings_auto_translate_summary),
+                                    checked = state.autoTranslate,
+                                    onCheckedChange = { settings.setAutoTranslate(it) },
+                                )
+                                Divider()
+                                val fallbackLabels = mapOf(
+                                    TranslationProvider.OFF to stringResource(R.string.translation_fallback_none),
+                                    TranslationProvider.GOOGLE to stringResource(R.string.translation_provider_google),
+                                    TranslationProvider.CUSTOM_LLM to stringResource(R.string.translation_fallback_llm),
+                                )
+                                MenuSettingItem(
+                                    title = stringResource(R.string.translation_fallback),
+                                    valueText = fallbackLabels.getValue(state.translationFallback),
+                                    summary = stringResource(R.string.translation_fallback_hint),
+                                    items = fallbackLabels.map { (provider, label) ->
+                                        CouiMenuItem(value = provider, text = label, selected = provider == state.translationFallback)
+                                    },
+                                    onSelect = settings::setTranslationFallback,
+                                )
+                            }
                         }
 
-                        Group(title = stringResource(R.string.translation_content_group)) {
-                            engineSetting(R.string.translation_scope_novel, TranslationScope.NOVEL_BODY, state.translationNovelEngine)
-                            Divider()
-                            engineSetting(
-                                R.string.translation_scope_title,
-                                TranslationScope.TITLE,
-                                if (state.translateNovelTitle) state.translationTitleEngine else TranslationProvider.OFF,
-                            )
-                            Divider()
-                            engineSetting(R.string.translation_scope_caption, TranslationScope.CAPTION, state.translationCaptionEngine)
-                            Divider()
-                            engineSetting(R.string.translation_scope_author, TranslationScope.AUTHOR, state.translationAuthorEngine)
-                            Divider()
-                            engineSetting(R.string.translation_scope_tag, TranslationScope.TAG, state.translationTagEngine)
-                            Divider()
-                            engineSetting(R.string.translation_scope_pixpedia, TranslationScope.PIXPEDIA, state.translationPixpediaEngine)
-                            Divider()
-                            engineSetting(R.string.translation_scope_comment, TranslationScope.COMMENT, state.translationCommentEngine)
-                        }
+                        if (enabled) {
+                            val engineOffLabel = stringResource(R.string.translation_provider_off)
+                            val engineGoogleLabel = stringResource(R.string.translation_provider_google)
+                            val engineLlmLabel = stringResource(R.string.translation_provider_llm)
+                            fun engineMenuItems(selectedEngine: TranslationProvider): List<CouiMenuItem<TranslationProvider>> =
+                                listOf(
+                                    CouiMenuItem(
+                                        value = TranslationProvider.OFF,
+                                        text = engineOffLabel,
+                                        selected = selectedEngine == TranslationProvider.OFF,
+                                    ),
+                                    CouiMenuItem(
+                                        value = TranslationProvider.GOOGLE,
+                                        text = engineGoogleLabel,
+                                        selected = selectedEngine == TranslationProvider.GOOGLE,
+                                    ),
+                                    CouiMenuItem(
+                                        value = TranslationProvider.CUSTOM_LLM,
+                                        text = engineLlmLabel,
+                                        selected = selectedEngine == TranslationProvider.CUSTOM_LLM,
+                                    ),
+                                )
 
+                            @Composable
+                            fun engineSetting(title: Int, scope: TranslationScope, engine: TranslationProvider) {
+                                MenuSettingItem(
+                                    title = stringResource(title),
+                                    valueText = engineLabel(engine),
+                                    items = engineMenuItems(engine),
+                                    first = scope == TranslationScope.NOVEL_BODY,
+                                    last = scope == TranslationScope.COMMENT,
+                                    onSelect = { engine ->
+                                        settings.setTranslationEngine(scope, engine)
+                                        if (scope == TranslationScope.TITLE) {
+                                            settings.setTranslateNovelTitle(engine != TranslationProvider.OFF)
+                                        }
+                                    },
+                                )
+                            }
+
+                            Group(title = stringResource(R.string.translation_content_group)) {
+                                engineSetting(R.string.translation_scope_novel, TranslationScope.NOVEL_BODY, state.translationNovelEngine)
+                                Divider()
+                                engineSetting(
+                                    R.string.translation_scope_title,
+                                    TranslationScope.TITLE,
+                                    if (state.translateNovelTitle) state.translationTitleEngine else TranslationProvider.OFF,
+                                )
+                                Divider()
+                                engineSetting(R.string.translation_scope_caption, TranslationScope.CAPTION, state.translationCaptionEngine)
+                                Divider()
+                                engineSetting(R.string.translation_scope_author, TranslationScope.AUTHOR, state.translationAuthorEngine)
+                                Divider()
+                                engineSetting(R.string.translation_scope_tag, TranslationScope.TAG, state.translationTagEngine)
+                                Divider()
+                                engineSetting(R.string.translation_scope_pixpedia, TranslationScope.PIXPEDIA, state.translationPixpediaEngine)
+                                Divider()
+                                engineSetting(R.string.translation_scope_comment, TranslationScope.COMMENT, state.translationCommentEngine)
+                            }
+
+                            Group(title = stringResource(R.string.profile_select), footer = stringResource(R.string.profile_hint)) {
+                                val quick = profiles.take(3).let { first ->
+                                    if (active == null || active in first) first else first.take(2) + active
+                                }
+                                quick.forEach { profile ->
+                                    profileRow(profile)
+                                    Divider()
+                                }
+                                NavigationItem(onClick = onManage, trailing = { NextChevron() }) {
+                                    Text(text = stringResource(R.string.profile_manage), kind = CouiTextKind.ItemTitle, color = colors.title)
+                                }
+                                Divider()
+                                NavigationItem(onClick = { onEdit("") }, trailing = { NextChevron() }) {
+                                    Text(text = stringResource(R.string.profile_add), kind = CouiTextKind.ItemTitle, color = colors.accent)
+                                }
+                            }
+                            Group {
+                                NavigationItem(onClick = { onEdit(active?.id.orEmpty()) }, trailing = { NextChevron() },
+                                    summary = { Text(text = active?.name ?: stringResource(R.string.profile_empty),
+                                        kind = CouiTextKind.ItemSummary, color = colors.summary) }) {
+                                    Text(text = stringResource(R.string.translation_llm_group), kind = CouiTextKind.ItemTitle, color = colors.title)
+                                }
+                            }
+                            Group(title = stringResource(R.string.profile_global_prompt)) {
+                                TextField(
+                                    value = globalPrompt,
+                                    onValueChange = { globalPrompt = it },
+                                    title = stringResource(R.string.translation_llm_prompt),
+                                    placeholder = stringResource(R.string.translation_llm_prompt_hint),
+                                    minLines = 2, maxLines = 6,
+                                )
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            Button(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                enabled = globalPrompt.trim() != state.translationLlmPrompt,
+                                style = CouiButtonStyle.Secondary,
+                                onClick = touchAction { settings.setTranslationLlmPrompt(globalPrompt) }) {
+                                Text(text = stringResource(R.string.tag_save_name), kind = CouiTextKind.Button)
+                            }
+                        }
+                    } else {
                         Group(
                             title = stringResource(R.string.translation_llm_group),
                             footer = stringResource(R.string.translation_llm_footer),
                         ) {
                             Column(Modifier.padding(vertical = 2.dp)) {
-                                val matchedPreset = remember(state.translationLlmBaseUrl) {
-                                    LlmProviderPreset.matchByBaseUrl(state.translationLlmBaseUrl)
+                                TextField(
+                                    value = draft.name,
+                                    onValueChange = { draft = draft.copy(name = it); profileError = false },
+                                    title = stringResource(R.string.profile_name),
+                                    minLines = 1, maxLines = 1,
+                                )
+                                if (duplicateName) {
+                                    Text(text = stringResource(R.string.profile_duplicate), kind = CouiTextKind.GroupFooter,
+                                        color = CouiDialogDefaults.colors(dark).destructive, modifier = Modifier.padding(horizontal = 16.dp))
+                                }
+                                Divider()
+                                val matchedPreset = remember(draft.baseUrl) {
+                                    LlmProviderPreset.matchByBaseUrl(draft.baseUrl)
                                 }
                                 Item(
                                     onClick = touchAction { presetDialogVisible = true },
@@ -376,7 +497,8 @@ fun TranslationSettingsScreen(
                                 }
                                 Divider()
                                 TextField(
-                                    state = baseUrlState,
+                                    value = draft.baseUrl,
+                                    onValueChange = { draft = draft.copy(baseUrl = it, apiKey = if (it == draft.baseUrl) draft.apiKey else "") },
                                     title = stringResource(R.string.translation_llm_base_url),
                                     placeholder = "https://api.openai.com/v1",
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -385,7 +507,8 @@ fun TranslationSettingsScreen(
                                 )
                                 Divider()
                                 TextField(
-                                    state = modelState,
+                                    value = draft.model,
+                                    onValueChange = { draft = draft.copy(model = it) },
                                     title = stringResource(R.string.translation_llm_model),
                                     placeholder = "gpt-4o-mini",
                                     minLines = 1,
@@ -398,10 +521,11 @@ fun TranslationSettingsScreen(
                                         if (fetchingModels) return@touchAction
                                         fetchingModels = true
                                         modelsErrorText = null
-                                        val cfg = settings.current.translationConfig
-                                        scope.launch {
+                                        val cfg = draftConfig
+                                        modelJob = scope.launch {
                                             try {
                                                 val list = translation.fetchModels(cfg)
+                                                    .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                                                 if (list.isEmpty()) {
                                                     modelsErrorText = ""
                                                 } else {
@@ -411,7 +535,10 @@ fun TranslationSettingsScreen(
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (e: Throwable) {
-                                                modelsErrorText = e.message?.takeIf { it.isNotBlank() } ?: "Error"
+                                                modelsErrorText = TranslationService.redactSecret(
+                                                    sanitizeUserFacingError(e.message, "Error"),
+                                                    draft.apiKey.trim(),
+                                                )
                                             } finally {
                                                 fetchingModels = false
                                             }
@@ -446,11 +573,8 @@ fun TranslationSettingsScreen(
                                 }
                                 Divider()
                                 TextField(
-                                    value = apiKeyText,
-                                    onValueChange = { next ->
-                                        apiKeyText = next
-                                        settings.setTranslationLlmApiKey(next)
-                                    },
+                                    value = draft.apiKey,
+                                    onValueChange = { draft = draft.copy(apiKey = it) },
                                     title = stringResource(R.string.translation_llm_api_key),
                                     placeholder = "sk-...",
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -482,14 +606,6 @@ fun TranslationSettingsScreen(
                                         }
                                     },
                                 )
-                                Divider()
-                                TextField(
-                                    state = promptState,
-                                    title = stringResource(R.string.translation_llm_prompt),
-                                    placeholder = stringResource(R.string.translation_llm_prompt_hint),
-                                    minLines = 2,
-                                    maxLines = 4,
-                                )
                             }
                         }
 
@@ -502,40 +618,49 @@ fun TranslationSettingsScreen(
                         ) {
                             Button(
                                 modifier = Modifier.fillMaxWidth(),
-                                enabled = !testing,
+                                enabled = canSave && draft != active,
                                 style = CouiButtonStyle.Primary,
                                 onClick = touchAction(HapticFeedbackType.Confirm) {
-                                    testing = true
-                                    testResultText = null
-                                    testErrorText = null
-                                    val baseCfg = settings.current.translationConfig
-                                    val testCfg = baseCfg.copy(
-                                        provider = if (baseCfg.isCustomLlmReady) {
-                                            TranslationProvider.CUSTOM_LLM
-                                        } else {
-                                            TranslationProvider.GOOGLE
-                                        },
-                                    )
-                                    scope.launch {
-                                        try {
-                                            val result = translation.testConnection(testCfg, localeTag)
-                                            testResultText = result.translatedText
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Throwable) {
-                                            testErrorText = e.message?.takeIf { it.isNotBlank() } ?: "Error"
-                                        } finally {
-                                            testing = false
-                                        }
-                                    }
+                                    profileError = !settings.saveProfile(draft)
+                                    if (!profileError) onBack()
                                 },
                             ) {
-                                Text(
-                                    text = stringResource(
-                                        if (testing) R.string.translation_testing else R.string.translation_test_connection,
-                                    ),
-                                    kind = CouiTextKind.Button,
-                                )
+                                Text(text = stringResource(R.string.profile_save), kind = CouiTextKind.Button)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Button(
+                                    modifier = Modifier.weight(1f),
+                                    enabled = !testing && draftConfig.isCustomLlmReady,
+                                    style = CouiButtonStyle.Secondary,
+                                    onClick = touchAction(HapticFeedbackType.Confirm) {
+                                        testing = true
+                                        testResultText = null
+                                        testErrorText = null
+                                        val testCfg = draftConfig.copy(provider = TranslationProvider.CUSTOM_LLM)
+                                        testJob = scope.launch {
+                                            try {
+                                                val result = translation.testConnection(testCfg, localeTag)
+                                                testResultText = result.translatedText
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Throwable) {
+                                                testErrorText = TranslationService.redactSecret(
+                                                    sanitizeUserFacingError(e.message, "Error"),
+                                                    draft.apiKey.trim(),
+                                                )
+                                            } finally {
+                                                testing = false
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            if (testing) R.string.translation_testing else R.string.translation_test_connection,
+                                        ),
+                                        kind = CouiTextKind.Button,
+                                    )
+                                }
                             }
                             testResultText?.let { preview ->
                                 Text(
@@ -556,38 +681,44 @@ fun TranslationSettingsScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
-                    Group(title = stringResource(R.string.translation_cache_group)) {
-                        val cacheSummary = if (cacheStats.entryCount <= 0) {
-                            stringResource(R.string.translation_cache_empty)
-                        } else {
-                            stringResource(
-                                R.string.translation_cache_stats,
-                                cacheStats.entryCount,
-                                formatCacheSize(cacheStats.sizeBytes),
-                            )
-                        }
-                        Item(
-                            onClick = touchAction {
-                                cacheStats = translation.cacheStats()
-                                if (cacheStats.entryCount > 0 || cacheStats.sizeBytes > 0L) {
-                                    clearCacheDialogVisible = true
-                                }
-                            },
-                            trailing = { NextChevron() },
-                            summary = {
-                                Text(
-                                    text = cacheSummary,
-                                    kind = CouiTextKind.ItemSummary,
-                                    color = colors.summary,
+                    if (profileError) {
+                        Text(text = stringResource(R.string.profile_error), kind = CouiTextKind.GroupFooter,
+                            color = CouiDialogDefaults.colors(dark).destructive, modifier = Modifier.padding(16.dp))
+                    }
+                    if (!editing && !managing) {
+                        Spacer(Modifier.height(12.dp))
+                        Group(title = stringResource(R.string.translation_cache_group)) {
+                            val cacheSummary = if (cacheStats.entryCount <= 0) {
+                                stringResource(R.string.translation_cache_empty)
+                            } else {
+                                stringResource(
+                                    R.string.translation_cache_stats,
+                                    cacheStats.entryCount,
+                                    formatCacheSize(cacheStats.sizeBytes),
                                 )
-                            },
-                        ) {
-                            Text(
-                                text = stringResource(R.string.translation_cache_clear_title),
-                                kind = CouiTextKind.ItemTitle,
-                                color = colors.title,
-                            )
+                            }
+                            Item(
+                                onClick = touchAction {
+                                    cacheStats = translation.cacheStats()
+                                    if (cacheStats.entryCount > 0 || cacheStats.sizeBytes > 0L) {
+                                        clearCacheDialogVisible = true
+                                    }
+                                },
+                                trailing = { NextChevron() },
+                                summary = {
+                                    Text(
+                                        text = cacheSummary,
+                                        kind = CouiTextKind.ItemSummary,
+                                        color = colors.summary,
+                                    )
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.translation_cache_clear_title),
+                                    kind = CouiTextKind.ItemTitle,
+                                    color = colors.title,
+                                )
+                            }
                         }
                     }
                 }
@@ -595,7 +726,11 @@ fun TranslationSettingsScreen(
         }
 
         SecondaryTopBar(
-            title = stringResource(R.string.settings_translation_title),
+            title = stringResource(when {
+                editing -> R.string.translation_llm_group
+                managing -> R.string.profile_manage
+                else -> R.string.settings_translation_title
+            }),
             backdrop = backdrop,
             onBack = onBack,
         )
@@ -632,13 +767,28 @@ fun TranslationSettingsScreen(
             ),
         )
 
+        Dialog(
+            visible = deleting != null,
+            onDismissRequest = { deleting = null },
+            title = stringResource(R.string.profile_delete),
+            message = stringResource(R.string.profile_remove, deleting?.name.orEmpty()),
+            material = dialogMaterial, backdrop = windowBackdrop,
+            confirmAction = CouiDialogAction(text = stringResource(R.string.action_confirm), colors = destructiveColors,
+                onClick = touchAction {
+                    deleting?.let { profileError = !settings.deleteProfile(it.id) }
+                    deleting = null
+                    if (settings.current.translationProfiles.isEmpty()) onBack()
+                }),
+            dismissAction = CouiDialogAction(text = stringResource(R.string.action_cancel), onClick = touchAction { deleting = null }),
+        )
+
         val presetChoices = remember {
             LlmProviderPreset.entries.map { preset ->
                 CouiSingleChoiceItem(preset, preset.label)
             }
         }
-        val selectedPreset = remember(state.translationLlmBaseUrl) {
-            LlmProviderPreset.matchByBaseUrl(state.translationLlmBaseUrl)
+        val selectedPreset = remember(draft.baseUrl) {
+            LlmProviderPreset.matchByBaseUrl(draft.baseUrl)
         }
         SingleChoiceDialog(
             visible = presetDialogVisible,
@@ -647,10 +797,8 @@ fun TranslationSettingsScreen(
             selectedValue = selectedPreset ?: LlmProviderPreset.OPENAI,
             placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
             onItemSelected = touchSelection { chosen ->
-                baseUrlState.setTextAndPlaceCursorAtEnd(chosen.baseUrl)
-                modelState.setTextAndPlaceCursorAtEnd(chosen.defaultModel)
-                settings.setTranslationLlmBaseUrl(chosen.baseUrl)
-                settings.setTranslationLlmModel(chosen.defaultModel)
+                draft = draft.copy(baseUrl = chosen.baseUrl, model = chosen.defaultModel,
+                    apiKey = if (draft.baseUrl == chosen.baseUrl) draft.apiKey else "")
                 modelsErrorText = null
                 testResultText = null
                 testErrorText = null
@@ -675,11 +823,10 @@ fun TranslationSettingsScreen(
             visible = modelsDialogVisible && modelChoices.isNotEmpty(),
             title = stringResource(R.string.translation_llm_select_model),
             items = modelChoices,
-            selectedValue = state.translationLlmModel.ifBlank { modelChoices.firstOrNull()?.value.orEmpty() },
+            selectedValue = draft.model.takeIf { it in fetchedModels },
             placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
             onItemSelected = touchSelection { chosenModel ->
-                modelState.setTextAndPlaceCursorAtEnd(chosenModel)
-                settings.setTranslationLlmModel(chosenModel)
+                draft = draft.copy(model = chosenModel)
                 modelsDialogVisible = false
             },
             onDismissRequest = { modelsDialogVisible = false },
