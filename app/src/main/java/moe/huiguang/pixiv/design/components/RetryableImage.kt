@@ -28,7 +28,9 @@ import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import coil3.memory.MemoryCache
@@ -69,6 +71,7 @@ fun RetryableImage(
     spinnerStrokeWidth: Dp = 2.dp,
     onReadyChanged: ((Boolean) -> Unit)? = null,
     onIntrinsicAspectRatio: ((Float) -> Unit)? = null,
+    onIntrinsicSize: ((IntSize) -> Unit)? = null,
     loadingPreview: Painter? = null,
     filterQuality: FilterQuality = FilterQuality.Low,
     onCacheKey: ((MemoryCache.Key?) -> Unit)? = null,
@@ -145,6 +148,7 @@ fun RetryableImage(
                 intrinsic.width.isFinite() && intrinsic.height.isFinite()
             ) {
                 onIntrinsicAspectRatio?.invoke(intrinsic.width / intrinsic.height)
+                onIntrinsicSize?.invoke(IntSize(intrinsic.width.roundToInt(), intrinsic.height.roundToInt()))
             }
         },
         onError = { errState ->

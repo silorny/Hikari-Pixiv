@@ -55,6 +55,22 @@ class DetailPreviewTest {
     }
 
     @Test
+    fun `novel embedded illustration preview matches exact novelId and page`() {
+        preview.offer("42", novel = true, key = "img2", masked = false, now = 100, page = 2)
+        assertNull(preview.take(Route.NovelImageViewer("42", 0), 120))
+
+        preview.offer("42", novel = true, key = "img2", masked = false, now = 200, page = 2)
+        assertNull(preview.take(Route.Viewer("42", 2), 220))
+
+        preview.offer("42", novel = true, key = "img2", masked = false, now = 300, page = 2)
+        assertNull(preview.take(Route.Detail("novel", "42"), 320))
+
+        preview.offer("42", novel = true, key = "img2", masked = false, now = 400, page = 2)
+        assertEquals("img2", preview.take(Route.NovelImageViewer("42", 2), 450))
+        assertNull(preview.take(Route.NovelImageViewer("42", 2), 460))
+    }
+
+    @Test
     fun `clearing account caches cancels an in flight preview`() {
         preview.offer("42", false, "old account", masked = false, now = 100)
         preview.clear()

@@ -60,6 +60,7 @@ import moe.huiguang.pixiv.ui.settings.TranslationSettingsScreen
 import moe.huiguang.pixiv.ui.settings.WebDavSyncScreen
 import moe.huiguang.pixiv.ui.tags.TagManagerScreen
 import moe.huiguang.pixiv.ui.viewer.ImageViewerContent
+import moe.huiguang.pixiv.ui.viewer.NovelImageViewerScreen
 import moe.huiguang.pixiv.ui.viewer.ViewerScreen
 
 /**
@@ -263,6 +264,17 @@ fun PageContent(
                 )
             }
 
+            is Route.NovelImageViewer -> NovelImageViewerScreen(
+                novelId = route.novelId,
+                initialPage = route.page,
+                api = container.api,
+                cache = container.novelCache,
+                downloads = container.downloads,
+                downloadManager = container.downloadManager,
+                settings = container.settings,
+                onBack = onBack,
+            )
+
             is Route.Reader -> ReaderScreen(
                 novelId = route.novelId,
                 api = container.api,
@@ -281,6 +293,7 @@ fun PageContent(
                 },
                 onOpenWork = { kind, id -> onOpen(Route.Detail(kind, id)) },
                 onOpenAuthor = { uid -> onOpen(Route.Author(uid)) },
+                onOpenNovelImages = { novelId, page -> onOpen(Route.NovelImageViewer(novelId, page)) },
             )
 
             is Route.Series -> SeriesScreen(

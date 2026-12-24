@@ -182,7 +182,7 @@ internal class NovelTranslationController(
         val svc = service ?: return
         val cfg = titleConfig ?: return
         if (chineseToChinese || titleAutoTriggered || config?.shouldTranslateNovelTitle != true || !cfg.isEnabled) return
-        if (translatedTitle != null || title.isBlank()) return
+        if (translatedTitle != null || title.isBlank() || !isTranslatableProse(title)) return
         if (!TranslationService.needsTranslation(title, resolvedTargetCode)) return
         titleAutoTriggered = true
         titleJob?.cancel()
@@ -440,13 +440,93 @@ internal fun rememberNovelTranslation(
     return controller
 }
 
+/**
+ * Returns true only when [text] contains at least one non-modifier Unicode letter
+ * (Lu/Ll/Lt/Lo), skipping pure symbol dividers (`***`, `――――`, `ーーーー`, `◇`, `◆◇◆`,
+ * `……`, `───`, punctuation/emoji/number-only lines) from translation & bilingual pairing.
+ */
+internal fun isTranslatableProse(text: String): Boolean {
+    var i = 0
+    while (i < text.length) {
+        val cp = text.codePointAt(i)
+        val type = Character.getType(cp)
+        if (type == Character.UPPERCASE_LETTER.toInt() ||
+            type == Character.LOWERCASE_LETTER.toInt() ||
+            type == Character.TITLECASE_LETTER.toInt() ||
+            type == Character.OTHER_LETTER.toInt()
+        ) {
+            return true
+        }
+        i += Character.charCount(cp)
+    }
+    return false
+}
+
+/**
+ * Compares source and translated strings ignoring surrounding/redundant whitespace and case
+ * so identical translations are never duplicated in bilingual mode.
+ */
+internal fun isEquivalentTranslation(source: String, translated: String): Boolean {
+    fun normalize(s: String): String = buildString(s.length) {
+        var prevSpace = false
+        for (ch in s.trim()) {
+            if (ch.isWhitespace() || ch == '\u3000') {
+                if (!prevSpace) {
+                    append(' ')
+                    prevSpace = true
+                }
+            } else {
+                append(ch.lowercaseChar())
+                prevSpace = false
+            }
+        }
+    }
+    val a = normalize(source)
+    val b = normalize(translated)
+    return a.isEmpty() || b.isEmpty() || a == b
+}
+
+internal data class ReaderHeadingTitle(
+    val primary: String,
+    val originalSubtitle: String? = null,
+)
+
+internal fun resolveReaderHeadingTitle(
+    originalTitle: String,
+    translatedTitle: String?,
+    mode: NovelTranslationMode,
+    translateTitleWhenOff: Boolean,
+): ReaderHeadingTitle {
+    val distinctTranslated = translatedTitle
+        ?.takeIf { it.isNotBlank() && isTranslatableProse(originalTitle) && !isEquivalentTranslation(originalTitle, it) }
+    return when (mode) {
+        NovelTranslationMode.OFF -> {
+            if (translateTitleWhenOff && distinctTranslated != null) {
+                ReaderHeadingTitle(primary = distinctTranslated)
+            } else {
+                ReaderHeadingTitle(primary = originalTitle)
+            }
+        }
+        NovelTranslationMode.TRANSLATED -> {
+            ReaderHeadingTitle(primary = distinctTranslated ?: originalTitle)
+        }
+        NovelTranslationMode.BILINGUAL -> {
+            if (distinctTranslated != null) {
+                ReaderHeadingTitle(primary = distinctTranslated, originalSubtitle = originalTitle)
+            } else {
+                ReaderHeadingTitle(primary = originalTitle)
+            }
+        }
+    }
+}
+
 internal fun blockProseText(block: NovelBlock): String? = when (block) {
-    is NovelBlock.Chapter -> block.title.takeIf { it.isNotBlank() }
+    is NovelBlock.Chapter -> block.title.takeIf { it.isNotBlank() && isTranslatableProse(it) }
     is NovelBlock.Paragraph -> {
         val hasProseSpan = block.spans.isEmpty() || block.spans.any {
             it is NovelSpan.Text || it is NovelSpan.Ruby || it is NovelSpan.EmphasisMark
         }
-        if (hasProseSpan && block.text.isNotBlank()) block.text else null
+        if (hasProseSpan && block.text.isNotBlank() && isTranslatableProse(block.text)) block.text else null
     }
     is NovelBlock.Image, NovelBlock.PageBreak -> null
 }
@@ -460,6 +540,9 @@ internal fun applyNovelTranslation(
     return blocks.mapIndexed { index, block ->
         val translated = translations[index]?.takeIf { it.isNotBlank() } ?: return@mapIndexed block
         val source = blockProseText(block) ?: return@mapIndexed block
+        if (mode == NovelTranslationMode.BILINGUAL && isEquivalentTranslation(source, translated)) {
+            return@mapIndexed block
+        }
         val text = if (mode == NovelTranslationMode.BILINGUAL) "${source}\n$translated" else translated
         translatedBlock(block, text)
     }

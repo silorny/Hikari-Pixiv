@@ -64,6 +64,7 @@ sealed interface Route {
     data class Author(val id: String) : Route
     data class Series(val kind: String, val seriesId: String, val startId: String) : Route
     data class Reader(val novelId: String) : Route
+    data class NovelImageViewer(val novelId: String, val page: Int) : Route
     data class Viewer(
         val illustId: String,
         val page: Int,
@@ -135,6 +136,7 @@ object RouteCodec {
         is Route.Series ->
             "series|${encodeComponent(route.kind)}|${encodeComponent(route.seriesId)}|${encodeComponent(route.startId)}"
         is Route.Reader -> "reader|${encodeComponent(route.novelId)}"
+        is Route.NovelImageViewer -> "novelviewer|${encodeComponent(route.novelId)}|${route.page}"
         is Route.Viewer -> if (route.immersive) {
             val safeKind = if (route.kind == "manga") "manga" else "illust"
             "viewer|${encodeComponent(route.illustId)}|${route.page}|immersive|$safeKind"
@@ -240,6 +242,13 @@ object RouteCodec {
             "reader" -> if (parts.size == 2) {
                 val id = decodeComponent(parts[1])
                 if (isNumericId(id)) Route.Reader(id) else null
+            } else {
+                null
+            }
+            "novelviewer" -> if (parts.size == 3) {
+                val id = decodeComponent(parts[1])
+                val page = parts[2].toIntOrNull()?.takeIf { it >= 0 }
+                if (isNumericId(id) && page != null) Route.NovelImageViewer(id, page) else null
             } else {
                 null
             }

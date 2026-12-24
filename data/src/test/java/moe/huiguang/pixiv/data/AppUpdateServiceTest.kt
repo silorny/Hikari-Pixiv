@@ -378,6 +378,113 @@ class AppUpdateServiceTest {
         assertEquals("• Add Arabic support", parsed["en"])
     }
 
+    @Test
+    fun `v0_4_0_1 four-language release notes parse cleanly with ar falling back to en`() {
+        val body = """
+            <details open>
+            <summary>简体中文</summary>
+
+            ### 🐛 问题修复
+            - 小说阅读器翻页模式：修复连续点击左右边缘翻页不畅的问题，提升连续滑动跟手度；点击左右边缘翻页时不再反复弹出或收起工具栏。
+            - 双语模式标题：修复小说标题重复显示的问题，顶栏仅保留原标题，正文标题区清晰对照展示译文与原标题。
+            - 双语模式分隔符：修复「***」「――――」「◇」等纯符号分隔行被误翻译并重复显示的问题。
+
+            ### ✨ 体验优化与新增
+            - 小说阅读器「翻页动画」新增 3 种效果：「仿真」「段落接续」「覆盖」（保留原有「滑动」）。
+            - 小说阅读器附图查看支持一镜到底过渡动画，并优化大图加载与多图切换返回时的画面衔接。
+            - 优化小说阅读器顶栏全文搜索栏的展开与收起动画。
+            - 系列小说正文末尾新增系列导航卡片，展示下一话封面、标题、所属系列与作者，支持直接「继续阅读」或「查看系列全部话数」；若为最新一话则提示「本话为系列最新」。
+
+            ### 🙏 致谢
+            - 「段落接续」翻页动画的交互创意受开源项目 mikufoxxx/Wenku8_Flutter（https://github.com/mikufoxxx/Wenku8_Flutter）启发，特此致谢。
+
+            </details>
+
+            <details>
+            <summary>繁體中文（香港）</summary>
+
+            ### 🐛 問題修復
+            - 小說閱讀器翻頁模式：修復連續點按左右邊緣翻頁不暢的問題，提升連續滑動跟手度；點按左右邊緣翻頁時不再反覆顯示或收起工具列。
+            - 雙語模式標題：修復小說標題重複顯示的問題，頂欄僅保留原標題，正文標題區清晰對照顯示譯文與原標題。
+            - 雙語模式分隔符：修復「***」「――――」「◇」等純符號分隔行被誤翻譯並重複顯示的問題。
+
+            ### ✨ 體驗優化與新增
+            - 小說閱讀器「翻頁動畫」新增 3 種效果：「仿真」「段落接續」「覆蓋」（保留原有「滑動」）。
+            - 小說閱讀器附圖檢視支援一鏡到底過渡動畫，並優化大圖載入與多圖切換返回時的畫面銜接。
+            - 優化小說閱讀器頂欄全文搜尋欄的展開與收起動畫。
+            - 系列小說正文末尾新增系列導航卡片，顯示下一話封面、標題、所屬系列與作者，支援直接「繼續閱讀」或「查看系列全部話數」；若為最新一話則提示「本話為系列最新」。
+
+            ### 🙏 致謝
+            - 「段落接續」翻頁動畫的互動創意受開源專案 mikufoxxx/Wenku8_Flutter（https://github.com/mikufoxxx/Wenku8_Flutter）啟發，特此致謝。
+
+            </details>
+
+            <details>
+            <summary>English</summary>
+
+            ### 🐛 Bug Fixes
+            - Novel reader paged mode: fixed consecutive left/right tap page turning and improved continuous swipe responsiveness; tapping the left or right edge no longer repeatedly toggles the toolbar.
+            - Bilingual mode title: fixed duplicate novel title display; the top bar now shows only the original title, while the body heading cleanly contrasts the translated and original titles.
+            - Bilingual mode dividers: fixed pure symbol divider lines (such as "***", "――――", and "◇") being unnecessarily translated and duplicated.
+
+            ### ✨ Improvements & New Features
+            - Added 3 new options under "Page turn animation" in novel reader settings: Curl, Wave, and Cover (alongside the existing Slide option).
+            - Added shared-element transition animations when opening embedded novel illustrations, with smoother visual continuity during loading and multi-image return.
+            - Polished the expand and collapse animation of the full-text search bar in the novel reader top bar.
+            - Added a series navigation card at the end of series novels displaying the cover, next episode title, series title, and author, with actions to "Continue reading" or "View all episodes" (or a "Latest episode in series" notice on the newest entry).
+
+            ### 🙏 Acknowledgements
+            - The Wave page-turn animation was inspired by the interaction design of mikufoxxx/Wenku8_Flutter (https://github.com/mikufoxxx/Wenku8_Flutter). Thanks to the project for the creative inspiration.
+
+            </details>
+
+            <details>
+            <summary>日本語</summary>
+
+            ### 🐛 不具合修正
+            - 小説リーダーのページ送りモード：左右端の連続タップでページがめくれにくい問題を修正し、連続スワイプの追従性を改善しました。また、左右端のタップでツールバーが繰り返し表示／非表示になる問題も解消しました。
+            - 対訳モードのタイトル：小説タイトルが重複表示される問題を修正しました。上部バーには原題のみを表示し、本文見出しで訳題と原題を分かりやすく対比表示します。
+            - 対訳モードの区切り記号：「***」「――――」「◇」などの記号のみの区切り行が不要に翻訳・重複表示される問題を修正しました。
+
+            ### ✨ 改善・新機能
+            - 小説リーダーの「ページめくりアニメ」に「リアル」「段落ウェーブ」「カバー」の 3 種類を追加しました（既存の「スライド」と併せて選択できます）。
+            - 小説リーダーの挿絵表示でシームレスな拡大・縮小トランジションに対応し、読み込み中や複数画像切替後の戻る遷移も自然にしました。
+            - 小説リーダー上部バーの全文検索バーの開閉アニメーションを滑らかに改善しました。
+            - シリーズ小説の本文末尾にシリーズ移動カードを追加しました。次話のカバー・タイトル・シリーズ名・作者を表示し、「続けて読む」または「シリーズ一覧を見る」へすぐ移動できます（最新話の場合は「シリーズ最新話です」と表示）。
+
+            ### 🙏 謝辞
+            - 「段落ウェーブ」ページめくりアニメーションの演出アイデアは、オープンソースプロジェクト mikufoxxx/Wenku8_Flutter（https://github.com/mikufoxxx/Wenku8_Flutter）から着想を得ました。感謝いたします。
+
+            </details>
+        """.trimIndent()
+        val parsed = AppUpdateService.parseLocalizedChangelogs(body)
+        assertEquals(setOf("zh-CN", "zh-HK", "en", "ja"), parsed.keys)
+        for ((lang, text) in parsed) {
+            assertFalse("$lang leaked <details>", text.contains("<details", ignoreCase = true))
+            assertFalse("$lang leaked <summary>", text.contains("<summary", ignoreCase = true))
+            assertTrue("$lang missing Wenku8_Flutter credit", text.contains("https://github.com/mikufoxxx/Wenku8_Flutter"))
+            assertTrue("$lang missing bullet points", text.contains("• "))
+        }
+        val escapedBody = body.replace("\n", "\\n").replace("\"", "\\\"")
+        val json = """
+            [
+              {
+                "tag_name": "v0.4.0.1",
+                "published_at": "2026-12-24T12:00:00Z",
+                "html_url": "https://github.com/silorny/Hikari-Pixiv/releases/tag/v0.4.0.1",
+                "body": "$escapedBody",
+                "assets": []
+              }
+            ]
+        """.trimIndent()
+        val release = AppUpdateService.parseReleases(json).single()
+        assertEquals(parsed["zh-CN"], release.releaseNotesFor("zh-CN"))
+        assertEquals(parsed["zh-HK"], release.releaseNotesFor("zh-HK"))
+        assertEquals(parsed["en"], release.releaseNotesFor("en"))
+        assertEquals(parsed["ja"], release.releaseNotesFor("ja-JP"))
+        assertEquals(parsed["en"], release.releaseNotesFor("ar-SA"))
+    }
+
     @Test(expected = java.io.IOException::class)
     fun `parseAtomReleases rejects doctype XXE payloads`() {
         val malicious = """<!DOCTYPE feed [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><feed xmlns="http://www.w3.org/2005/Atom"/>"""

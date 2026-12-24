@@ -31,17 +31,29 @@ class PageActivity : HikariActivity() {
         private set
     internal var visibleViewerPage: Int? = null
         private set
+    internal var viewerVisualReady: Boolean = true
+        private set
 
     private var settledViewerPage: Int? = null
 
+    private fun matchesViewer(workId: String): Boolean = when (val current = route) {
+        is Route.Viewer -> current.illustId == workId
+        is Route.NovelImageViewer -> "novel_${current.novelId}" == workId
+        else -> false
+    }
+
     internal fun reportViewerPage(workId: String, page: Int, settled: Boolean) {
-        val viewer = route as? Route.Viewer ?: return
-        if (viewer.illustId != workId) return
+        if (!matchesViewer(workId)) return
         visibleViewerPage = page
         if (settled && settledViewerPage != page) {
             settledViewerPage = page
             ArtworkWindowTransition.viewerPageChanged(this, page)
         }
+    }
+
+    internal fun reportViewerVisualReady(workId: String, ready: Boolean) {
+        if (!matchesViewer(workId)) return
+        viewerVisualReady = ready
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

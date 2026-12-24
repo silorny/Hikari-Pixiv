@@ -705,7 +705,7 @@
     <string name="dev_mock_tag_sky">青空</string>
     <string name="dev_mock_tag_fantasy">幻想</string>
     <string name="dev_mock_tag_light">光影练习</string>
-    <string name="update_current_release_notes">绘光 v0.4.0 更新说明\n🐛 问题修复\n• 提升下载队列稳定性与可恢复性：单个任务失败不再中断后续队列，临时网络错误自动重试，取消时保留其余排队任务；支持断点续传（含动图帧包与仅补齐缺失漫画页），并按账号持久化队列、重开后恢复已校验文件。\n• 修复直接打开小说（沉浸式、离线阅读、系列跳转）未写入浏览历史，以及返回历史页后未及时同步新记录的问题。\n• 修复部分场景下作者页与作品页悄悄关注状态按账号识别不准确的问题；已悄悄关注改为橙色徽章显示，未关注按钮文案更清晰。\n• 修复关闭「自动翻译」后小说标题仍会自动翻译的问题。\n• 修复阅读器切换译文显示模式时误触发翻译请求，以及分页未完成时菜单操作定位不准确的问题；显示模式与开始/继续翻译现已分离，进度提示居中显示。\n• 修复已缓存小说译文等待未完成批次、清理缓存与后台写入冲突的问题，并支持跨服务复用已完成译文。\n• 修复部分设备阅读器手动指定衬线/无衬线字体时未匹配对应地区中文字形的问题，并改善双语对话配对与短回复跨页排版。\n\n✨ 新增功能\n• 新增动图（Ugoira）播放与 GIF 保存：支持在作品详情封面与查看器中播放/暂停，通过下载队列保存为循环 GIF（区分下载与编码进度），并支持离线回放本地已校验 GIF。\n• 新增多套翻译方案与备用服务设置：加密管理多套命名方案与全局系统提示词，拆分储存并使用/另存为/测试连线操作，支持配置备用服务（仅备用为 Google 翻译时转发拒答片段）。\n• 增强小说阅读器实时翻译：优先翻译可见段落并原地流式显示、不反复重排；新增慢响应提示、确认后全文重译、双语原文标注，简繁互转跳过不必要翻译。\n\n🔧 体验优化\n• 阅读器支持点击标题区域直接打开小说详情页，优化搜索栏动画。\n• 优化个人页锚点过渡动画、备用翻译提示与设置控件对齐。\n\n🛡️ 安全与隐私\n• 加强翻译与 WebDAV 地址安全校验、报错敏感信息脱敏、离开 WebDAV 页面清空内存口令输入，以及更新与 APK 的大小/格式校验与异常清理。\n• 同步 5 种语言隐私说明与免责声明，并补全「关于」页面开源许可署名。</string>
+    <string name="update_current_release_notes">绘光 v0.4.0.1 更新说明\n🐛 问题修复\n• 小说阅读器翻页模式：修复连续点击左右边缘翻页不畅的问题，提升连续滑动跟手度；点击左右边缘翻页时不再反复弹出或收起工具栏。\n• 双语模式标题：修复小说标题重复显示的问题，顶栏仅保留原标题，正文标题区清晰对照展示译文与原标题。\n• 双语模式分隔符：修复「***」「――――」「◇」等纯符号分隔行被误翻译并重复显示的问题。\n\n✨ 体验优化与新增\n• 小说阅读器「翻页动画」新增 3 种效果：「仿真」「段落接续」「覆盖」（保留原有「滑动」）。\n• 小说阅读器附图查看支持一镜到底过渡动画，并优化大图加载与多图切换返回时的画面衔接。\n• 优化小说阅读器顶栏全文搜索栏的展开与收起动画。\n• 系列小说正文末尾新增系列导航卡片，展示下一话封面、标题、所属系列与作者，支持直接「继续阅读」或「查看系列全部话数」；若为最新一话则提示「本话为系列最新」。\n\n🙏 致谢\n• 「段落接续」翻页动画的交互创意受开源项目 mikufoxxx/Wenku8_Flutter（https://github.com/mikufoxxx/Wenku8_Flutter）启发，特此致谢。</string>
     <string name="process_text_open_with_huiguang">用绘光打开</string>
     <string name="external_link_resolving">正在解析链接…</string>
     <string name="external_link_unsupported">未识别到支持的 Pixiv 链接或 ID</string>
@@ -1224,4 +1224,12 @@
     <string name="ugoira_failed">加载失败</string>
     <string name="ugoira_fetching">下载帧包</string>
     <string name="ugoira_encoding">生成 GIF</string>
+    <string name="reader_page_animation_title">翻页动画</string>
+    <string name="reader_anim_slide">滑动</string>
+    <string name="reader_anim_simulation">仿真</string>
+    <string name="reader_anim_paragraph_wave">段落接续</string>
+    <string name="reader_anim_cover">覆盖</string>
+    <string name="reader_continue_reading">继续阅读</string>
+    <string name="reader_series_complete_end">本话为系列最新</string>
+    <string name="reader_series_view_all">查看系列全部话数</string>
 </resources>

@@ -129,6 +129,20 @@ enum class ReaderFontFamily(val key: String) {
     }
 }
 
+/** Page-turn transition style used in paged novel reading mode. */
+enum class ReaderPageAnimation(val key: String) {
+    SLIDE("slide"),
+    SIMULATION("simulation"),
+    PARAGRAPH_WAVE("paragraph_wave"),
+    COVER("cover"),
+    ;
+
+    companion object {
+        fun fromKey(value: String?): ReaderPageAnimation =
+            entries.firstOrNull { it.key == value } ?: SLIDE
+    }
+}
+
 /** Per-category filtering policy configured under Settings -> Content -> Content Filter. */
 enum class ContentFilterPolicy(val key: String) {
     FILTER("filter"),
@@ -232,6 +246,7 @@ data class ReaderStyle(
     val paperTheme: PaperTheme = PaperTheme.SYSTEM,
     val lineSpacing: Float = 1.9f,
     val paged: Boolean = false,
+    val pageAnimation: ReaderPageAnimation = ReaderPageAnimation.SLIDE,
     val scriptMode: ChineseScriptMode = ChineseScriptMode.ORIGINAL,
     val fontFamily: ReaderFontFamily = ReaderFontFamily.SYSTEM,
     val paragraphSpacing: Int = 14,
@@ -1260,6 +1275,7 @@ class SettingsStore(private val store: KeyValueStore) {
         store.remove(KEY_READER_HORIZONTAL_MARGIN)
         store.remove(KEY_READER_VERTICAL_MARGIN)
         store.remove(KEY_READER_VOLUME_KEY_PAGING)
+        store.remove(KEY_READER_PAGE_ANIMATION)
         _state.value = _state.value.copy(
             reader = ReaderStyle(
                 paged = _state.value.reader.paged,
@@ -1305,6 +1321,15 @@ class SettingsStore(private val store: KeyValueStore) {
     fun setReaderPaged(paged: Boolean) {
         store.putBoolean(KEY_READER_PAGED, paged)
         updatePreference("reader.paged", _state.value.copy(reader = _state.value.reader.copy(paged = paged)))
+    }
+
+    @Synchronized
+    fun setReaderPageAnimation(animation: ReaderPageAnimation) {
+        store.putString(KEY_READER_PAGE_ANIMATION, animation.key)
+        updatePreference(
+            "reader.pageAnimation",
+            _state.value.copy(reader = _state.value.reader.copy(pageAnimation = animation)),
+        )
     }
 
     @Synchronized
@@ -1600,6 +1625,7 @@ class SettingsStore(private val store: KeyValueStore) {
                 put("paperTheme", r.paperTheme.key)
                 put("lineSpacing", r.lineSpacing.toDouble())
                 put("paged", r.paged)
+                put("pageAnimation", r.pageAnimation.key)
                 put("scriptMode", r.scriptMode.key)
                 put("fontFamily", r.fontFamily.key)
                 put("paragraphSpacing", r.paragraphSpacing)
@@ -1702,6 +1728,7 @@ class SettingsStore(private val store: KeyValueStore) {
             if (r.has("paperTheme")) setReaderPaperTheme(PaperTheme.fromKey(r.optString("paperTheme")))
             if (r.has("lineSpacing")) setReaderLineSpacing(r.optDouble("lineSpacing", 1.9).toFloat())
             if (r.has("paged")) setReaderPaged(r.optBoolean("paged", false))
+            if (r.has("pageAnimation")) setReaderPageAnimation(ReaderPageAnimation.fromKey(r.optString("pageAnimation")))
             if (r.has("scriptMode")) setReaderScriptMode(ChineseScriptMode.fromKey(r.optString("scriptMode")))
             if (r.has("fontFamily")) setReaderFontFamily(ReaderFontFamily.fromKey(r.optString("fontFamily")))
             if (r.has("paragraphSpacing")) setReaderParagraphSpacing(r.optInt("paragraphSpacing", 14))
@@ -2440,6 +2467,7 @@ class SettingsStore(private val store: KeyValueStore) {
                 lineSpacing = store.getString(KEY_READER_LINE_SPACING)?.toFloatOrNull()
                     ?.coerceIn(MIN_LINE_SPACING, MAX_LINE_SPACING) ?: 1.9f,
                 paged = store.getBoolean(KEY_READER_PAGED, false),
+                pageAnimation = ReaderPageAnimation.fromKey(store.getString(KEY_READER_PAGE_ANIMATION)),
                 scriptMode = ChineseScriptMode.fromKey(store.getString(KEY_READER_SCRIPT_MODE)),
                 fontFamily = ReaderFontFamily.fromKey(store.getString(KEY_READER_FONT_FAMILY)),
                 paragraphSpacing = store.getString(KEY_READER_PARAGRAPH_SPACING)?.toIntOrNull()
@@ -2911,6 +2939,7 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_READER_PAPER = "reader_paper_theme"
         private const val KEY_READER_LINE_SPACING = "reader_line_spacing"
         private const val KEY_READER_PAGED = "reader_paged"
+        private const val KEY_READER_PAGE_ANIMATION = "reader_page_animation"
         private const val KEY_READER_SCRIPT_MODE = "reader_script_mode"
         private const val KEY_READER_FONT_FAMILY = "reader_font_family"
         private const val KEY_READER_PARAGRAPH_SPACING = "reader_paragraph_spacing"

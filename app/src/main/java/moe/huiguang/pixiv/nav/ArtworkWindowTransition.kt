@@ -214,7 +214,12 @@ internal class ArtworkWindowTransition {
             Route.Settings, Route.AppearanceSettings -> SettingsEntryState.read(host, route == Route.AppearanceSettings)
             else -> null
         }
-        val target = Target(host, source, (route as? Route.Viewer)?.page, entry)
+        val openedPage = when (route) {
+            is Route.Viewer -> route.page
+            is Route.NovelImageViewer -> route.page
+            else -> null
+        }
+        val target = Target(host, source, openedPage, entry)
         val area = target.area() ?: return reject("bounds")
         val bounds = area.bounds
         val prepared = still?.takeIf { it.anchor === source }?.let {
@@ -419,7 +424,9 @@ internal class ArtworkWindowTransition {
         }
 
         fun returnTarget(activity: Activity): ReturnTarget? {
-            val page = (activity as? PageActivity)?.visibleViewerPage
+            val pageActivity = activity as? PageActivity
+            if (openedPage != null && pageActivity?.viewerVisualReady == false) return null
+            val page = pageActivity?.visibleViewerPage
             if (openedPage != null && page != null) {
                 if (!syncPage(page)) return null
                 if (page != openedPage) {

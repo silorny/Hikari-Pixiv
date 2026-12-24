@@ -34,6 +34,8 @@ class RouteCodecTest {
             Route.Author("3215185"),
             Route.Series("illust", "900", "776"),
             Route.Reader("29404946"),
+            Route.NovelImageViewer("29404946", 0),
+            Route.NovelImageViewer("29404946", 2),
             Route.Viewer("150930584", 3),
             Route.Viewer("150930584", 0, immersive = true, kind = "illust"),
             Route.Viewer("150930584", 2, immersive = true, kind = "manga"),
@@ -70,6 +72,9 @@ class RouteCodecTest {
         assertNull(RouteCodec.decode("author|12|34"))
         assertNull(RouteCodec.decode("aboutdoc|../secret"))
         assertNull(RouteCodec.decode("viewer|150930584|-1"))
+        assertNull(RouteCodec.decode("novelviewer|12|-1"))
+        assertNull(RouteCodec.decode("novelviewer|abc|0"))
+        assertNull(RouteCodec.decode("novelviewer|12"))
         assertNull(RouteCodec.decode("viewer|150930584|0|immersive|novel"))
         assertNull(RouteCodec.decode("viewer|150930584|0|other|illust"))
         assertNull(RouteCodec.decode("viewer|150930584|0|immersive"))
@@ -100,7 +105,7 @@ class RouteTest {
             Route.History, Route.Bookmarks, Route.TagBookmarks(0), Route.About, Route.AboutDoc("ack"),
             Route.DeveloperOptions, Route.DevMockPage("author"),
             Route.Detail("illust", "1"), Route.Author("2"), Route.Series("illust", "3", "4"),
-            Route.Reader("5"), Route.Viewer("6", 0), Route.MediaPreview("https://example.com/a.jpg", "avatar"),
+            Route.Reader("5"), Route.NovelImageViewer("5", 1), Route.Viewer("6", 0), Route.MediaPreview("https://example.com/a.jpg", "avatar"),
             Route.SearchResults("q", "tag"),
             Route.UserBookmarks("7"),
         )

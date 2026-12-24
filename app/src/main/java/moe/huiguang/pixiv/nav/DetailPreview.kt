@@ -15,12 +15,12 @@ import moe.huiguang.pixiv.App
 
 /** A single-use reference to a visible thumbnail. Never persist the image or send it in an Intent. */
 internal class PendingCover<T : Any> {
-    private data class Entry<T>(val id: String, val novel: Boolean, val key: T, val time: Long)
+    private data class Entry<T>(val id: String, val novel: Boolean, val key: T, val time: Long, val page: Int = 0)
     private var pending: Entry<T>? = null
 
     @Synchronized
-    fun offer(id: String, novel: Boolean, key: T?, masked: Boolean, now: Long) {
-        pending = if (masked || key == null) null else Entry(id, novel, key, now)
+    fun offer(id: String, novel: Boolean, key: T?, masked: Boolean, now: Long, page: Int = 0) {
+        pending = if (masked || key == null) null else Entry(id, novel, key, now, page)
     }
 
     @Synchronized
@@ -28,8 +28,9 @@ internal class PendingCover<T : Any> {
         val entry = pending ?: return null
         pending = null
         val matches = when (route) {
-            is Route.Detail -> route.id == entry.id && (route.kind == "novel") == entry.novel
-            is Route.Viewer -> !entry.novel && route.illustId == entry.id && route.page == 0
+            is Route.Detail -> route.id == entry.id && (route.kind == "novel") == entry.novel && entry.page == 0
+            is Route.Viewer -> !entry.novel && route.illustId == entry.id && route.page == entry.page
+            is Route.NovelImageViewer -> entry.novel && route.novelId == entry.id && route.page == entry.page
             else -> false
         }
         if (!matches || now - entry.time !in 0L..3000L) return null

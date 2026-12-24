@@ -144,6 +144,8 @@ import moe.huiguang.pixiv.data.media.OfflineIllustRecord
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.IllustDetail
 import moe.huiguang.pixiv.data.model.IllustPage
+import moe.huiguang.pixiv.data.model.NovelBlock
+import moe.huiguang.pixiv.data.model.NovelBlocks
 import moe.huiguang.pixiv.data.model.ShareFormatter
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.isTimeoutThrowable
@@ -162,6 +164,7 @@ import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.nav.rememberDetailPreview
 import moe.huiguang.pixiv.ui.common.openExternalUrl
 import moe.huiguang.pixiv.ui.detail.ArtworkCache
+import moe.huiguang.pixiv.ui.novel.NovelCache
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -335,8 +338,108 @@ fun ViewerScreen(
 }
 
 /**
- * Reusable full-screen image viewer shared by [ViewerScreen] and novel
- * embedded-illustration previews in `ReaderScreen`.
+ * Full-screen viewer for embedded novel illustrations, launched via [Route.NovelImageViewer]
+ * with shared-element window transitions and fallback reload on cache miss.
+ */
+@Composable
+fun NovelImageViewerScreen(
+    novelId: String,
+    initialPage: Int,
+    api: PixivApi,
+    cache: NovelCache,
+    downloads: ImageDownloader,
+    downloadManager: DownloadManager? = null,
+    settings: SettingsStore? = null,
+    onBack: () -> Unit,
+) {
+    val resources = LocalResources.current
+    val coverPreview = rememberDetailPreview()
+    val cachedPages = remember(novelId) { cache.viewerPages(novelId) }
+    var pages by remember(novelId) { mutableStateOf(cachedPages ?: emptyList()) }
+    var loading by remember(novelId) { mutableStateOf(cachedPages == null) }
+    var error by remember(novelId) { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(novelId, reloadKey) {
+        if (pages.isNotEmpty() && reloadKey == 0) return@LaunchedEffect
+        if (pages.isEmpty()) {
+            loading = true
+            error = null
+        }
+        runCatching {
+            val novel = cache.get(novelId)
+                ?: downloadManager?.loadOfflineNovel(novelId)?.detail
+                ?: api.novel(novelId)?.also { cache.put(novelId, it) }
+                ?: return@runCatching emptyList()
+            val rawBlocks = NovelBlocks.build(novel.content, novel.embeddedImages)
+            val pagesCache = HashMap<String, List<IllustPage>>()
+            val resolvedBlocks = rawBlocks.map { block ->
+                if (block is NovelBlock.Image && block.image == null && block.pixivIllustId != null) {
+                    val illustId = block.pixivIllustId ?: return@map block
+                    val illustPages = pagesCache.getOrPut(illustId) {
+                        runCatching { api.illustPages(illustId) }.getOrNull().orEmpty()
+                    }
+                    val chosen = illustPages.getOrNull((block.pixivPage - 1).coerceAtLeast(0))
+                    when {
+                        chosen != null -> block.copy(
+                            image = moe.huiguang.pixiv.data.model.NovelImage(
+                                imageId = block.imageId,
+                                displayUrl = chosen.regularUrl,
+                                originalUrl = chosen.originalUrl,
+                            ),
+                        )
+                        block.pixivPage == 1 -> {
+                            val detail = runCatching { api.illust(illustId) }.getOrNull()
+                            if (detail != null && detail.thumbUrl.isNotEmpty()) {
+                                block.copy(
+                                    image = moe.huiguang.pixiv.data.model.NovelImage(
+                                        imageId = block.imageId,
+                                        displayUrl = detail.thumbUrl,
+                                        originalUrl = detail.thumbUrl,
+                                    ),
+                                )
+                            } else block
+                        }
+                        else -> block
+                    }
+                } else block
+            }
+            resolvedBlocks.mapNotNull { block ->
+                (block as? NovelBlock.Image)?.image?.let { img ->
+                    IllustPage(img.displayUrl, img.originalUrl, 0, 0)
+                }
+            }
+        }.onSuccess { resolvedPages ->
+            if (resolvedPages.isEmpty()) {
+                if (pages.isEmpty()) error = resources.getString(R.string.reader_image_missing)
+            } else {
+                pages = resolvedPages
+                cache.putViewerPages(novelId, resolvedPages)
+                error = null
+            }
+        }.onFailure { err ->
+            if (pages.isEmpty()) error = formatUiError(err, resources)
+        }
+        loading = false
+    }
+
+    ImageViewerContent(
+        pages = pages,
+        initialPage = initialPage,
+        loading = loading,
+        error = error,
+        onRetry = { reloadKey++ },
+        workId = "novel_$novelId",
+        downloads = downloads,
+        settings = settings,
+        coverPreview = coverPreview,
+        preferHorizontal = true,
+        onBack = onBack,
+    )
+}
+
+/**
+ * Reusable full-screen image viewer shared by [ViewerScreen] and [NovelImageViewerScreen].
  */
 @Composable
 fun ImageViewerContent(
@@ -355,6 +458,7 @@ fun ImageViewerContent(
     shareText: String? = null,
     coverPreview: Painter? = null,
     showDetailButton: Boolean = false,
+    preferHorizontal: Boolean = false,
     onOpenDetail: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
@@ -388,18 +492,33 @@ fun ImageViewerContent(
         pageCount = { pages.size.coerceAtLeast(1) },
     )
     val settingsState = settings?.state?.collectAsState()?.value
-    var localVertical by rememberSaveable { mutableStateOf(settings?.current?.viewerVertical ?: true) }
-    val vertical = settingsState?.viewerVertical ?: localVertical
+    var localVertical by rememberSaveable(workId, preferHorizontal) {
+        mutableStateOf(if (preferHorizontal) false else (settings?.current?.viewerVertical ?: true))
+    }
+    val vertical = if (preferHorizontal) localVertical else (settingsState?.viewerVertical ?: localVertical)
 
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeInitialPage)
     val thumbRowState = rememberLazyListState(initialFirstVisibleItemIndex = safeInitialPage)
-    var verticalIndex by rememberSaveable { mutableIntStateOf(safeInitialPage) }
+    var verticalIndex by rememberSaveable(workId, initialPage) { mutableIntStateOf(safeInitialPage) }
+    var appliedInitialPage by rememberSaveable(workId, initialPage) { mutableStateOf(pages.isNotEmpty()) }
+    LaunchedEffect(pages.size, initialPage) {
+        if (!appliedInitialPage && pages.isNotEmpty()) {
+            val target = initialPage.coerceIn(0, pages.lastIndex)
+            appliedInitialPage = true
+            verticalIndex = target
+            pagerState.scrollToPage(target)
+            listState.scrollToItem(target)
+            thumbRowState.scrollToItem(target)
+        }
+    }
     LaunchedEffect(listState, pages.size) {
         snapshotFlow {
             val info = listState.layoutInfo
             val visible = info.visibleItemsInfo
             if (visible.isEmpty()) {
                 listState.firstVisibleItemIndex
+            } else if (!listState.canScrollBackward && !listState.canScrollForward) {
+                verticalIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
             } else if (!listState.canScrollBackward) {
                 0
             } else if (!listState.canScrollForward) {
@@ -445,6 +564,9 @@ fun ImageViewerContent(
         else -> pagerState.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     }
     val pageHost = remember(context) { context.findActivity() as? moe.huiguang.pixiv.nav.PageActivity }
+    SideEffect {
+        pageHost?.reportViewerVisualReady(workId, effectivePages.isNotEmpty() || coverPreview != null)
+    }
     if (currentPage in pages.indices) {
         val settled = activeSinglePage != null ||
             (if (vertical) !listState.isScrollInProgress else !pagerState.isScrollInProgress)
@@ -531,7 +653,7 @@ fun ImageViewerContent(
         val page = currentPage
         val nextVertical = !vertical
         zoomed = false
-        if (settings != null) {
+        if (!preferHorizontal && settings != null) {
             settings.setViewerVertical(nextVertical)
         } else {
             localVertical = nextVertical
@@ -735,7 +857,7 @@ fun ImageViewerContent(
                     onZoomChanged = { zoomed = it },
                     onToggleChrome = { showChrome = !showChrome },
                     onIntrinsicSize = { size -> decodedSizes[activeSinglePage] = size },
-                    fallbackPainter = if (activeSinglePage == 0) coverPreview else null,
+                    fallbackPainter = if (activeSinglePage == safeInitialPage) coverPreview else null,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else if (effectivePages.size == 1) {
@@ -768,7 +890,7 @@ fun ImageViewerContent(
                             page = effectivePages[index],
                             dark = dark,
                             decodedSize = decodedSizes[index],
-                            fallbackPainter = if (index == 0) coverPreview else null,
+                            fallbackPainter = if (index == safeInitialPage) coverPreview else null,
                             onOpenSinglePage = {
                                 zoomed = false
                                 focusedSinglePage = index
@@ -790,7 +912,7 @@ fun ImageViewerContent(
                         onZoomChanged = { zoomed = it },
                         onToggleChrome = { showChrome = !showChrome },
                         onIntrinsicSize = { size -> decodedSizes[index] = size },
-                        fallbackPainter = if (index == 0) coverPreview else null,
+                        fallbackPainter = if (index == safeInitialPage) coverPreview else null,
                     )
                 }
             }
@@ -1120,11 +1242,16 @@ private fun SeamlessPage(
 ) {
     val feedback = LocalHapticFeedback.current
     val effectiveSize = decodedSize ?: IntSize(page.width, page.height)
-    val ratio = if (effectiveSize.width > 0 && effectiveSize.height > 0) {
-        (effectiveSize.width.toFloat() / effectiveSize.height.toFloat()).coerceIn(0.18f, 3.5f)
-    } else {
-        // Fallback before an unknown-size embedded illustration finishes decoding.
-        0.75f
+    val fallbackIntrinsic = fallbackPainter?.intrinsicSize
+    val ratio = when {
+        effectiveSize.width > 0 && effectiveSize.height > 0 ->
+            (effectiveSize.width.toFloat() / effectiveSize.height.toFloat()).coerceIn(0.18f, 3.5f)
+        fallbackIntrinsic != null && fallbackIntrinsic.isSpecified &&
+            fallbackIntrinsic.width > 0f && fallbackIntrinsic.height > 0f ->
+            (fallbackIntrinsic.width / fallbackIntrinsic.height).coerceIn(0.18f, 3.5f)
+        else ->
+            // Fallback before an unknown-size embedded illustration finishes decoding.
+            0.75f
     }
     ViewerImage(
         previewUrl = page.regularUrl,
