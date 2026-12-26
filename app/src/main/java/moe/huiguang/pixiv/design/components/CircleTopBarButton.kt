@@ -47,6 +47,7 @@ fun CircleTopBarButton(
     contourColor: Color? = null,
     iconTint: Color? = null,
     iconSize: Dp = 22.dp,
+    scaleVisibility: com.itos.coui.motion.CouiScaleVisibilityState? = null,
 ) {
     val resolvedTint = (iconTint ?: if (dark) Color.White else CouiPresets.Light.onSurface)
         .copy(alpha = if (enabled) (iconTint?.alpha ?: 1f) else 0.35f)
@@ -67,6 +68,7 @@ fun CircleTopBarButton(
         onClick = if (enabled) onClick else null,
         foregroundComposition = true,
         staticSurface = staticSurface,
+        scaleVisibility = scaleVisibility,
     ) {
         Image(
             imageVector = icon,

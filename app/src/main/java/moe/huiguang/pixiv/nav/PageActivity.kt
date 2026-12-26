@@ -8,6 +8,7 @@ package moe.huiguang.pixiv.nav
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
@@ -35,6 +36,8 @@ class PageActivity : HikariActivity() {
         private set
 
     private var settledViewerPage: Int? = null
+    private var suppressedFinishTransition = false
+    private var viewerReturnKey: Long = 0L
 
     private fun matchesViewer(workId: String): Boolean = when (val current = route) {
         is Route.Viewer -> current.illustId == workId
@@ -56,6 +59,21 @@ class PageActivity : HikariActivity() {
         viewerVisualReady = ready
     }
 
+    internal fun viewerReturnTicket(): ViewerReturnTicket? = ViewerReturnRegistry.ticket(viewerReturnKey)
+
+    internal fun peekFallbackReturnBounds(): Rect? = ArtworkWindowTransition.peekReturnBoundsInWindow(this)
+
+    /**
+     * Ends this opaque Activity without playing a window exit transition after an
+     * interactive pull-to-dismiss animation has already landed on its host slot.
+     */
+    internal fun finishAfterPullToDismiss() {
+        suppressedFinishTransition = true
+        ArtworkWindowTransition.suppressReturnForPullDismiss(this)
+        overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        super.finish()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val decoded = RouteCodec.decode(intent.getStringExtra(EXTRA_ROUTE).orEmpty())
         if (decoded == null || !Route.isPage(decoded)) {
@@ -64,6 +82,7 @@ class PageActivity : HikariActivity() {
             return
         }
         route = decoded
+        viewerReturnKey = intent.getLongExtra(EXTRA_VIEWER_RETURN_KEY, 0L)
         coverPreviewKey = (application as App).container.pendingCover.take(decoded, SystemClock.elapsedRealtime())
         super.onCreate(savedInstanceState)
     }
@@ -80,18 +99,26 @@ class PageActivity : HikariActivity() {
     }
 
     override fun finish() {
+        if (suppressedFinishTransition) {
+            super.finish()
+            return
+        }
         if (!isFinishing) ArtworkWindowTransition.beforeFinish(this)
         super.finish()
     }
 
     override fun onDestroy() {
-        if (!isChangingConfigurations) ArtworkWindowTransition.release(this)
+        if (!isChangingConfigurations) {
+            ArtworkWindowTransition.release(this)
+            ViewerReturnRegistry.release(viewerReturnKey)
+        }
         super.onDestroy()
     }
 
     companion object {
 
         private const val EXTRA_ROUTE = "moe.huiguang.pixiv.ROUTE"
+        internal const val EXTRA_VIEWER_RETURN_KEY = "moe.huiguang.pixiv.VIEWER_RETURN_KEY"
 
         /** Builds an [Intent] targeting [PageActivity] for the given page [route]. */
         fun intent(context: Context, route: Route): Intent {
@@ -102,14 +129,23 @@ class PageActivity : HikariActivity() {
 
         /** Starts [route] as a new Activity in the current task. */
         fun open(context: Context, route: Route) {
+            if (context is HikariActivity) {
+                context.clearPullDismissLanding()
+            }
             val intent = intent(context, route)
+            val returnKey = if (context is Activity && (route is Route.Viewer || route is Route.NovelImageViewer)) {
+                ViewerReturnRegistry.capture(context, route)
+            } else {
+                0L
+            }
+            if (returnKey != 0L) intent.putExtra(EXTRA_VIEWER_RETURN_KEY, returnKey)
             if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val onboarding = route is Route.DevMockPage && route.page == "onboarding"
             if (!onboarding && context is HikariActivity && context.motionEnabled && context.artworkMotion.supported) {
                 val motion = context.artworkMotion
                 val source = motion.source
                 motion.source = null
-                motion.open(context, route, source) { context.startActivity(intent) }
+                motion.open(context, route, source, viewerReturnKey = returnKey) { context.startActivity(intent) }
             } else {
                 context.startActivity(intent)
             }

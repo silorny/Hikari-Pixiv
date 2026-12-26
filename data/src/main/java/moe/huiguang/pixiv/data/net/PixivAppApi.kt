@@ -87,6 +87,9 @@ internal class PixivAppApi(
     private val isValidPathId: (String) -> Boolean,
     private val parseIllustPages: (JSONObject) -> List<IllustPage>,
     private val plainSnippet: (String) -> String,
+    private val languageProvider: () -> Pair<TranslationTargetLanguage, String> = {
+        TranslationTargetLanguage.FOLLOW_APP to Locale.getDefault().toLanguageTag()
+    },
     private val log: (String) -> Unit,
 ) {
     private val refreshMutex = Mutex()
@@ -247,9 +250,19 @@ internal class PixivAppApi(
         paging: HomePaging,
         pixivisionProvider: suspend () -> List<PixivisionSummary>,
     ): HomeFeed? = withContext(Dispatchers.IO) {
-        val (artPair, novelPair, followIllustPair, followNovelPair, tagsPair, features) = coroutineScope {
-            val art = async { runCatching { getAppJson("/v1/illust/recommended?include_ranking_illusts=true&filter=for_android") }.getOrNull() }
-            val novel = async { runCatching { getAppJson("/v1/novel/recommended?include_ranking_novels=true&filter=for_android") }.getOrNull() }
+        val (artPair, mangaPair, novelPair, followIllustPair, followNovelPair, tagsPair, features) = coroutineScope {
+            val art = async { runCatching { getAppJson("/v1/illust/recommended?include_ranking_illusts=true") }.getOrNull() }
+            val manga = async {
+                val primary = runCatching { getAppJson("/v1/manga/recommended?include_ranking_illusts=false") }.getOrNull()
+                if (primary != null && primary.first == 200 &&
+                    runCatching { JSONObject(primary.second).optJSONArray("illusts")?.length() ?: 0 }.getOrDefault(0) > 0
+                ) {
+                    primary
+                } else {
+                    runCatching { getAppJson("/v1/illust/recommended?content_type=manga") }.getOrNull() ?: primary
+                }
+            }
+            val novel = async { runCatching { getAppJson("/v1/novel/recommended?include_ranking_novels=true") }.getOrNull() }
             val followArt = async { runCatching { getAppJson("/v2/illust/follow?restrict=all") }.getOrNull() }
             val followNovel = async { runCatching { getAppJson("/v1/novel/follow?restrict=all") }.getOrNull() }
             val trend = async { runCatching { getAppJson("/v1/trending-tags/illust?filter=for_android") }.getOrNull() }
@@ -260,6 +273,7 @@ internal class PixivAppApi(
             }
             HomeCallBundle(
                 art = art.await(),
+                manga = manga.await(),
                 novel = novel.await(),
                 followArt = followArt.await(),
                 followNovel = followNovel.await(),
@@ -274,7 +288,15 @@ internal class PixivAppApi(
 
         val artJson = JSONObject(artBody)
         paging.rememberNextUrl("home_rec_illust", artJson)
-        val recommended = parseIllustList(artJson.optJSONArray("illusts"))
+        val illustRec = parseIllustList(artJson.optJSONArray("illusts"))
+        val mangaRec = mangaPair?.takeIf { it.first == 200 }?.let { (_, raw) ->
+            runCatching {
+                val j = JSONObject(raw)
+                paging.rememberNextUrl("home_rec_manga", j)
+                parseIllustList(j.optJSONArray("illusts"), forcedCategory = SearchCategory.MANGA)
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+        val recommended = interleaveRecommendedStreams(illustRec, mangaRec)
         val ranking = parseIllustList(artJson.optJSONArray("ranking_illusts"))
 
         val novelRec = novelPair?.takeIf { it.first == 200 }?.let { (_, raw) ->
@@ -284,6 +306,12 @@ internal class PixivAppApi(
                 parseNovelList(j.optJSONArray("novels"))
             }.getOrDefault(emptyList())
         }.orEmpty()
+
+        log(
+            "homeFeed rec: illust=${illustRec.size}(r18=${illustRec.count { it.xRestrict > 0 }}) " +
+                "manga=${mangaRec.size}(r18=${mangaRec.count { it.xRestrict > 0 }}) " +
+                "novel=${novelRec.size}(r18=${novelRec.count { it.xRestrict > 0 }})",
+        )
 
         val following = followIllustPair?.takeIf { it.first == 200 }?.let { (_, raw) ->
             runCatching {
@@ -354,20 +382,54 @@ internal class PixivAppApi(
             }
 
             else -> {
-                val isNovel = category == 3
-                val key = when (category) {
-                    3 -> "home_rec_novel"
-                    2 -> "home_rec_manga"
-                    1 -> "home_rec_illust_only"
-                    else -> "home_rec_illust"
+                val activePaging = paging ?: defaultPaging
+                if (category == 0) {
+                    coroutineScope {
+                        val illustJob = async {
+                            runCatching {
+                                fetchPagedByCursor(
+                                    cursorKey = "home_rec_illust",
+                                    page = page,
+                                    fallbackPath = "/v1/illust/recommended",
+                                    isNovel = false,
+                                    paging = activePaging,
+                                )
+                            }.getOrNull()
+                        }
+                        val mangaJob = async {
+                            runCatching {
+                                fetchPagedByCursor(
+                                    cursorKey = "home_rec_manga",
+                                    page = page,
+                                    fallbackPath = "/v1/illust/recommended?content_type=manga",
+                                    isNovel = false,
+                                    paging = activePaging,
+                                )
+                            }.getOrNull()
+                        }
+                        val illusts = illustJob.await()
+                        val mangas = mangaJob.await()
+                        if (illusts == null && mangas == null) {
+                            throw PixivException("network")
+                        }
+                        interleaveRecommendedStreams(illusts.orEmpty(), mangas.orEmpty())
+                    }
+                } else {
+                    val isNovel = category == 3
+                    val key = when (category) {
+                        3 -> "home_rec_novel"
+                        2 -> "home_rec_manga"
+                        1 -> "home_rec_illust_only"
+                        else -> "home_rec_illust"
+                    }
+                    val defaultPath = when (category) {
+                        3 -> "/v1/novel/recommended"
+                        2 -> "/v1/illust/recommended?content_type=manga"
+                        1 -> "/v1/illust/recommended?content_type=illust"
+                        else -> "/v1/illust/recommended"
+                    }
+                    fetchPagedByCursor(key, page, defaultPath, isNovel, activePaging)
                 }
-                val defaultPath = when (category) {
-                    3 -> "/v1/novel/recommended?filter=for_android"
-                    2 -> "/v1/illust/recommended?content_type=manga&filter=for_android"
-                    1 -> "/v1/illust/recommended?content_type=illust&filter=for_android"
-                    else -> "/v1/illust/recommended?filter=for_android"
-                }
-                fetchPagedByCursor(key, page, defaultPath, isNovel, paging ?: defaultPaging)
             }
         }
     }
@@ -424,14 +486,14 @@ internal class PixivAppApi(
     }
 
     suspend fun illustDiscovery(limit: Int): List<SearchItem> = withContext(Dispatchers.IO) {
-        val (code, body) = getAppJson("/v1/illust/recommended?filter=for_android")
+        val (code, body) = getAppJson("/v1/illust/recommended")
         if (code != 200) return@withContext emptyList()
         val json = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext emptyList()
         parseIllustList(json.optJSONArray("illusts")).take(limit)
     }
 
     suspend fun novelDiscovery(limit: Int): List<SearchItem> = withContext(Dispatchers.IO) {
-        val (code, body) = getAppJson("/v1/novel/recommended?filter=for_android")
+        val (code, body) = getAppJson("/v1/novel/recommended")
         if (code != 200) return@withContext emptyList()
         val json = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext emptyList()
         parseNovelList(json.optJSONArray("novels")).take(limit)
@@ -576,6 +638,12 @@ internal class PixivAppApi(
             return CommentPage(comments = emptyList(), nextCursor = null, total = 0, commentsDisabled = true)
         }
         if (code != 200) throw PixivException("HTTP $code", code)
+        runCatching {
+            val first = JSONObject(body).optJSONArray("comments")?.optJSONObject(0)
+            if (first != null) {
+                log("comment translation keys (novel=$novel): ${summarizeTranslationKeys(first)}")
+            }
+        }
         return feed.parse(body, nextCursor, userIdProvider())
     }
 
@@ -1928,6 +1996,7 @@ internal class PixivAppApi(
             )
         }
         val id = o.optString("id")
+        log("illust translation keys: ${summarizeTranslationKeys(o)}")
         return IllustDetail(
             id = id,
             title = o.optString("title"),
@@ -1956,6 +2025,7 @@ internal class PixivAppApi(
             tagTranslations = parseAppTagTranslations(o.optJSONArray("tags")),
             commentsDisabled = o.isCommentAccessDisabled(),
             commentCount = o.optInt("total_comments", -1).takeIf { it >= 0 },
+            officialTranslation = parseWorkOfficialTranslation(o),
         )
     }
 
@@ -2026,6 +2096,7 @@ internal class PixivAppApi(
             }
         val text = webviewNovel?.optString("text")?.takeIf { it.isNotEmpty() } ?: fallbackText
         val length = detail.optInt("text_length", text.length)
+        log("novel translation keys: detail=[${summarizeTranslationKeys(detail)}] webview=[${summarizeTranslationKeys(webviewNovel)}]")
         return NovelDetail(
             id = id,
             title = detail.optString("title"),
@@ -2051,6 +2122,8 @@ internal class PixivAppApi(
             tagTranslations = parseAppTagTranslations(detail.optJSONArray("tags")),
             commentsDisabled = detail.isCommentAccessDisabled() || webviewNovel.isWebCommentOff(),
             commentCount = detail.optInt("total_comments", -1).takeIf { it >= 0 },
+            officialTranslation = parseWorkOfficialTranslation(detail)
+                ?: webviewNovel?.let(::parseWorkOfficialTranslation),
         )
     }
 
@@ -2504,19 +2577,13 @@ internal class PixivAppApi(
     }
 
     private fun appApiAcceptLanguage(): String {
-        val locale = Locale.getDefault()
-        return when {
-            locale.language.equals("ja", ignoreCase = true) -> "ja"
-            locale.language.equals("en", ignoreCase = true) ||
-                locale.language.equals("ar", ignoreCase = true) -> "en-US"
-            locale.language.equals("zh", ignoreCase = true) &&
-                (locale.country in listOf("HK", "TW", "MO") || locale.script == "Hant") -> "zh-TW"
-            else -> "zh-CN"
-        }
+        val (target, localeTag) = languageProvider()
+        return resolvePixivAppAcceptLanguage(target, localeTag)
     }
 
     private data class HomeCallBundle(
         val art: Pair<Int, String>?,
+        val manga: Pair<Int, String>?,
         val novel: Pair<Int, String>?,
         val followArt: Pair<Int, String>?,
         val followNovel: Pair<Int, String>?,

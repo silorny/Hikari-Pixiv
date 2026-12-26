@@ -41,7 +41,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpOffset
@@ -73,6 +76,7 @@ import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.ui.tags.rememberTagCovers
 import moe.huiguang.pixiv.design.CenteredReadableBox
 import moe.huiguang.pixiv.design.components.CircleTopBarButton
+import moe.huiguang.pixiv.design.components.LazyListFastScrollerOverlay
 import moe.huiguang.pixiv.design.components.SwipeRevealRow
 import moe.huiguang.pixiv.design.components.SwipeRevealState
 import moe.huiguang.pixiv.design.components.WorkRowBody
@@ -148,11 +152,15 @@ fun HistoryScreen(
     val search = rememberTextFieldState()
     val query = search.text.toString()
     val filter = state.historyFilter
+    val sortAscending = state.historySortAscending
     val swipeController = remember { SwipeRevealState() }
     val activeListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val density = LocalDensity.current
+    val resources = LocalResources.current
+    val locale = LocalLocale.current.platformLocale
+    val zoneId = remember { java.time.ZoneId.systemDefault() }
     val ime = rememberCouiImeInsets()
     BackHandler(enabled = panel != null && !menuExpanded && !confirmClear) { panel = null }
     fun resetScroll() {
@@ -226,6 +234,23 @@ fun HistoryScreen(
                 .couiBackdrop(staticBackdrop)
                 .background(colors.background),
         )
+        val entries = remember(session.entries, filter, query, state.contentFilter, sortAscending) {
+                val filtered = session.entries.filter {
+                    matchesHistoryFilter(it, filter, query) &&
+                        !state.contentFilter.shouldHide(it.xRestrict, it.aiType)
+                }
+                sortHistoryEntries(filtered, ascending = sortAscending)
+            }
+        val timeline = remember(entries, zoneId) {
+            buildHistoryTimeline(
+                entries = entries,
+                nowMillis = System.currentTimeMillis(),
+                zoneId = zoneId,
+            )
+        }
+        val todayLabel = stringResource(R.string.history_date_today)
+        val yesterdayLabel = stringResource(R.string.history_date_yesterday)
+        val earlierLabel = stringResource(R.string.history_date_earlier)
         Box(
             Modifier
                 .fillMaxSize()
@@ -233,12 +258,6 @@ fun HistoryScreen(
                 .background(colors.background),
         ) {
             val overscroll = rememberCouiOverscrollEffect()
-            val entries = remember(session.entries, filter, query, state.contentFilter) {
-                session.entries.filter {
-                    matchesHistoryFilter(it, filter, query) &&
-                        !state.contentFilter.shouldHide(it.xRestrict, it.aiType)
-                }
-            }
             LazyColumn(
                 state = activeListState,
                 modifier = Modifier
@@ -249,7 +268,7 @@ fun HistoryScreen(
                     bottom = navBottom + 96.dp,
                 ),
             ) {
-                if (entries.isEmpty()) {
+                if (timeline.isEmpty()) {
                     item(key = "empty") {
                         Box(
                             Modifier
@@ -266,41 +285,70 @@ fun HistoryScreen(
                     }
                 } else {
                     items(
-                        items = entries,
-                        key = { "${it.kind}-${it.pid}" },
-                        contentType = { "historyRow" },
-                    ) { entry ->
-                        if (entry.kind == HistoryEntry.KIND_TAG && entry.thumbUrl.isBlank()) {
-                            LaunchedEffect(covers, entry) {
-                                covers.load(entry.title)?.let { settings.updateTagHistoryCover(entry.pid, entry.at, it) }
+                        items = timeline,
+                        key = { it.key },
+                        contentType = { item ->
+                            when (item) {
+                                is HistoryListItem.Header -> "historyDateHeader"
+                                is HistoryListItem.Row -> "historyRow"
                             }
-                        }
-                        val rowKey = "${entry.kind}-${entry.pid}"
-                        CenteredReadableBox {
-                            SwipeRevealRow(
-                                rowKey = rowKey,
-                                controller = swipeController,
-                                backdrop = staticBackdrop,
-                                onClick = { onOpen(entry) },
-                                onDelete = { session.remove(entry) },
-                            ) {
-                                WorkRowBody(
-                                    thumbUrl = if (entry.kind == HistoryEntry.KIND_TAG && entry.thumbUrl.isBlank()) {
-                                        covers[entry.title].orEmpty()
-                                    } else entry.thumbUrl,
-                                    title = entry.title,
-                                    author = if (entry.kind == HistoryEntry.KIND_AUTHOR) "" else entry.userName,
-                                    meta = if (entry.kind == HistoryEntry.KIND_TAG) stringResource(R.string.search_mode_tag)
-                                    else workMeta(entry.kind, entry.illustType, entry.pid),
-                                    placeholderIcon = if (entry.kind == HistoryEntry.KIND_TAG) LucideThin.Hash else null,
-                                    listQuality = state.listQuality,
-                                    xRestrict = entry.xRestrict,
-                                    aiType = entry.aiType,
-                                    tags = entry.tags,
-                                    maskBlockedTags = true,
-                                    contentFilter = state.contentFilter,
-                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                )
+                        },
+                    ) { item ->
+                        when (item) {
+                            is HistoryListItem.Header -> {
+                                CenteredReadableBox {
+                                    Text(
+                                        text = formatHistoryBucketLabel(
+                                            bucket = item.bucket,
+                                            todayLabel = todayLabel,
+                                            yesterdayLabel = yesterdayLabel,
+                                            earlierLabel = earlierLabel,
+                                            locale = locale,
+                                            zoneId = zoneId,
+                                        ),
+                                        kind = CouiTextKind.GroupTitle,
+                                        color = colors.summary,
+                                        textAlign = TextAlign.Start,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 4.dp),
+                                    )
+                                }
+                            }
+                            is HistoryListItem.Row -> {
+                                val entry = item.entry
+                                if (entry.kind == HistoryEntry.KIND_TAG && entry.thumbUrl.isBlank()) {
+                                    LaunchedEffect(covers, entry) {
+                                        covers.load(entry.title)?.let { settings.updateTagHistoryCover(entry.pid, entry.at, it) }
+                                    }
+                                }
+                                CenteredReadableBox {
+                                    SwipeRevealRow(
+                                        rowKey = item.key,
+                                        controller = swipeController,
+                                        backdrop = staticBackdrop,
+                                        onClick = { onOpen(entry) },
+                                        onDelete = { session.remove(entry) },
+                                    ) {
+                                        WorkRowBody(
+                                            thumbUrl = if (entry.kind == HistoryEntry.KIND_TAG && entry.thumbUrl.isBlank()) {
+                                                covers[entry.title].orEmpty()
+                                            } else entry.thumbUrl,
+                                            title = entry.title,
+                                            author = if (entry.kind == HistoryEntry.KIND_AUTHOR) "" else entry.userName,
+                                            meta = if (entry.kind == HistoryEntry.KIND_TAG) stringResource(R.string.search_mode_tag)
+                                            else workMeta(entry.kind, entry.illustType, entry.pid),
+                                            placeholderIcon = if (entry.kind == HistoryEntry.KIND_TAG) LucideThin.Hash else null,
+                                            listQuality = state.listQuality,
+                                            xRestrict = entry.xRestrict,
+                                            aiType = entry.aiType,
+                                            tags = entry.tags,
+                                            maskBlockedTags = true,
+                                            contentFilter = state.contentFilter,
+                                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -310,6 +358,34 @@ fun HistoryScreen(
                 }
             }
         }
+
+        LazyListFastScrollerOverlay(
+            state = activeListState,
+            enabled = timeline.isNotEmpty(),
+            minItemCount = 15,
+            hapticFeedbackEnabled = state.touchHaptics,
+            dark = effectDark,
+            trackPadding = PaddingValues(
+                top = statusTop + 64.dp,
+                bottom = navBottom + 96.dp + 68.dp * filterLift.value.coerceIn(0f, 1f),
+            ),
+            onDragStart = { swipeController.close() },
+            bubbleLabelForIndex = { idx ->
+                val item = timeline.getOrNull(idx.coerceIn(0, (timeline.size - 1).coerceAtLeast(0)))
+                if (item == null || (!item.bucket.let { it != HistoryDateBucket.Earlier } && timeline.none { it is HistoryListItem.Header })) {
+                    ""
+                } else {
+                    formatHistoryBucketLabel(
+                        bucket = item.bucket,
+                        todayLabel = resources.getString(R.string.history_date_today),
+                        yesterdayLabel = resources.getString(R.string.history_date_yesterday),
+                        earlierLabel = resources.getString(R.string.history_date_earlier),
+                        locale = locale,
+                        zoneId = zoneId,
+                    )
+                }
+            },
+        )
 
         HistoryControls(
             backdrop = backdrop,
@@ -340,49 +416,21 @@ fun HistoryScreen(
                         dark = dark,
                         blurRadius = 20f,
                     )
+                    val sortArrowTint = if (dark) Color.White else Color.Black
                     Menu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
-                        showSelectionCheckmark = true,
-                        headerText = stringResource(R.string.search_menu_category_header),
+                        showSelectionCheckmark = false,
+                        headerText = stringResource(R.string.search_menu_sort_header),
                         headerTextAlign = TextAlign.Start,
                         modifier = Modifier.widthIn(min = 168.dp),
                         offset = DpOffset(0.dp, 8.dp),
                         items = listOf(
                             CouiMenuItem(
                                 value = 0,
-                                text = stringResource(R.string.filter_all),
-                                selected = filter == 0,
-                            ),
-                            CouiMenuItem(
-                                value = HistoryCategory.ILLUST.bit,
-                                text = stringResource(R.string.filter_illust),
-                                selected = filter and HistoryCategory.ILLUST.bit != 0,
-                            ),
-                            CouiMenuItem(
-                                value = HistoryCategory.MANGA.bit,
-                                text = stringResource(R.string.filter_manga),
-                                selected = filter and HistoryCategory.MANGA.bit != 0,
-                            ),
-                            CouiMenuItem(
-                                value = HistoryCategory.NOVEL.bit,
-                                text = stringResource(R.string.filter_novel),
-                                selected = filter and HistoryCategory.NOVEL.bit != 0,
-                            ),
-                            CouiMenuItem(
-                                value = HistoryCategory.AUTHOR.bit,
-                                text = stringResource(R.string.work_type_author),
-                                selected = filter and HistoryCategory.AUTHOR.bit != 0,
-                            ),
-                            CouiMenuItem(
-                                value = HistoryCategory.FEATURE.bit,
-                                text = stringResource(R.string.pixivision_title),
-                                selected = filter and HistoryCategory.FEATURE.bit != 0,
-                            ),
-                            CouiMenuItem(
-                                value = HistoryCategory.TAG.bit,
-                                text = stringResource(R.string.search_mode_tag),
-                                selected = filter and HistoryCategory.TAG.bit != 0,
+                                text = stringResource(R.string.history_sort_by_time),
+                                icon = if (sortAscending) LucideThin.ArrowUp else LucideThin.ArrowDown,
+                                iconTint = sortArrowTint,
                             ),
                             CouiMenuItem(
                                 value = 100,
@@ -399,17 +447,7 @@ fun HistoryScreen(
                             menuExpanded = false
                             when (item.value) {
                                 0 -> {
-                                    settings.setHistoryFilter(0)
-                                    resetScroll()
-                                }
-                                HistoryCategory.ILLUST.bit,
-                                HistoryCategory.MANGA.bit,
-                                HistoryCategory.NOVEL.bit,
-                                HistoryCategory.AUTHOR.bit,
-                                HistoryCategory.FEATURE.bit,
-                                HistoryCategory.TAG.bit,
-                                -> {
-                                    settings.setHistoryFilter(filter xor item.value)
+                                    settings.setHistorySortAscending(!sortAscending)
                                     resetScroll()
                                 }
                                 100 -> refreshHistory()

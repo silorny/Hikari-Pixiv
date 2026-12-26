@@ -254,6 +254,60 @@ class StoreTest {
         assertEquals("https://i.pximg.net/2.jpg", merged2.thumbUrl)
     }
 
+    @Test
+    fun supplementalWebCookiePersistsAcrossReloadAndOAuthRefresh() {
+        val kv = InMemoryKeyValueStore()
+        val store = SettingsStore(kv)
+        store.saveOAuthAccount(
+            OAuthTokenResponse(
+                accessToken = "acc_1",
+                refreshToken = "ref_1",
+                expiresInSeconds = 3600,
+                expiresAtMillis = 9_999_999_999_999L,
+                userId = "12345",
+                userName = "Alice",
+            ),
+        )
+        assertFalse(store.current.session!!.hasCookie)
+        assertFalse(store.current.showR18InRecommend)
+
+        assertTrue(store.saveSupplementalWebCookie("12345", "PHPSESSID=12345_secret"))
+        assertTrue(store.current.session!!.isOAuth)
+        assertTrue(store.current.session!!.hasCookie)
+        assertEquals("PHPSESSID=12345_secret", store.current.session!!.cookie)
+        store.setShowR18InRecommend(true)
+
+        // Reload from storage preserves both OAuth tokens, supplemental cookie, and toggle.
+        val reloaded = SettingsStore(kv)
+        assertTrue(reloaded.current.session!!.isOAuth)
+        assertEquals("PHPSESSID=12345_secret", reloaded.current.session!!.cookie)
+        assertTrue(reloaded.current.showR18InRecommend)
+
+        // OAuth token refresh MUST preserve the bound supplemental cookie.
+        reloaded.saveOAuthAccount(
+            OAuthTokenResponse(
+                accessToken = "acc_2",
+                refreshToken = "ref_2",
+                expiresInSeconds = 3600,
+                expiresAtMillis = 9_999_999_999_999L,
+                userId = "12345",
+            ),
+        )
+        assertEquals("acc_2", reloaded.current.session!!.accessToken)
+        assertEquals("PHPSESSID=12345_secret", reloaded.current.session!!.cookie)
+
+        // Clearing supplemental cookie keeps OAuth session active and turns off R-18 mix toggle.
+        assertTrue(reloaded.clearSupplementalWebCookie("12345"))
+        assertTrue(reloaded.current.session!!.isOAuth)
+        assertFalse(reloaded.current.session!!.hasCookie)
+        assertFalse(reloaded.current.showR18InRecommend)
+
+        // Cookie-only account must refuse clearSupplementalWebCookie so it is never logged out.
+        reloaded.saveSession("PHPSESSID=67890_only", "67890")
+        assertFalse(reloaded.clearSupplementalWebCookie("67890"))
+        assertEquals("PHPSESSID=67890_only", reloaded.current.session!!.cookie)
+    }
+
     private fun history(pid: String, kind: String = HistoryEntry.KIND_ILLUST, at: Long = 0) =
         HistoryEntry(pid = pid, kind = kind, title = "作品 $pid", thumbUrl = "", at = at)
 
@@ -933,6 +987,14 @@ class StoreTest {
         assertEquals(moe.huiguang.pixiv.data.model.SearchRatingFilter.SAFE, reloaded.searchRatingFilter)
         assertEquals(2, reloaded.searchHistoryFilter)
         assertEquals(3, reloaded.historyFilter)
+        assertFalse(reloaded.historySortAscending)
+        store.setHistorySortAscending(true)
+        assertTrue(SettingsStore(kv).current.historySortAscending)
+        assertEquals(0f, reloaded.mangaDimOverlay, 0.001f)
+        store.setMangaDimOverlay(0.42f)
+        assertEquals(0.42f, SettingsStore(kv).current.mangaDimOverlay, 0.001f)
+        store.setMangaDimOverlay(1.5f)
+        assertEquals(0.65f, SettingsStore(kv).current.mangaDimOverlay, 0.001f)
         assertEquals(1, reloaded.downloadHistoryFilter)
 
         store.collectUnseenIdsAndUpdate(SettingsStore.KEY_NOTIF_SEEN_SERIES_EPISODES, listOf("novel_700_889"))
@@ -1105,7 +1167,11 @@ class StoreTest {
         assertEquals(TranslationProvider.OFF, config.resolveProvider(TranslationScope.AUTHOR))
         assertEquals(TranslationProvider.GOOGLE, config.resolveProvider(TranslationScope.CAPTION))
         assertEquals(TranslationProvider.CUSTOM_LLM, config.pixpediaEngine)
-        assertEquals(TranslationProvider.GOOGLE, config.resolveProvider(TranslationScope.PIXPEDIA))
+        assertEquals(TranslationProvider.OFF, config.resolveProvider(TranslationScope.PIXPEDIA))
+        assertEquals(
+            TranslationProvider.GOOGLE,
+            config.copy(fallbackProvider = TranslationProvider.GOOGLE).resolveProvider(TranslationScope.PIXPEDIA),
+        )
         assertTrue(TranslationScope.entries.all { !config.copy(provider = TranslationProvider.OFF).forScope(it).isEnabled })
     }
 
@@ -1240,6 +1306,31 @@ class StoreTest {
 
         store.setTranslationLlmBaseUrl("https://api.example.com/v1")
         assertEquals("https://api.example.com/v1", store.exportSyncSettingsJson().optString("translationLlmBaseUrl"))
+    }
+
+    @Test
+    fun `homeRecommendSource persists across reloads and resets when web cookie cleared`() {
+        val kv = InMemoryKeyValueStore()
+        val store = SettingsStore(kv)
+        store.saveOAuthSession(
+            userId = "42",
+            accessToken = "acc",
+            refreshToken = "ref",
+            expiresAtMillis = Long.MAX_VALUE,
+        )
+        assertEquals(moe.huiguang.pixiv.data.store.HomeRecommendSource.APP, store.current.homeRecommendSource)
+        store.saveSupplementalWebCookie("42", "PHPSESSID=42_secret")
+        store.setHomeRecommendSource(moe.huiguang.pixiv.data.store.HomeRecommendSource.WEB)
+        store.setShowR18InRecommend(true)
+
+        val reloaded = SettingsStore(kv)
+        assertEquals(moe.huiguang.pixiv.data.store.HomeRecommendSource.WEB, reloaded.current.homeRecommendSource)
+        assertTrue(reloaded.current.showR18InRecommend)
+
+        assertTrue(reloaded.clearSupplementalWebCookie("42"))
+        assertEquals(moe.huiguang.pixiv.data.store.HomeRecommendSource.APP, reloaded.current.homeRecommendSource)
+        assertFalse(reloaded.current.showR18InRecommend)
+        assertEquals(moe.huiguang.pixiv.data.store.HomeRecommendSource.APP, SettingsStore(kv).current.homeRecommendSource)
     }
 }
 

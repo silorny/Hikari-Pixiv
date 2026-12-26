@@ -117,6 +117,7 @@ data class TranslationConfig(
     val llmModel: String = "",
     val llmSystemPrompt: String = "",
     val autoTranslate: Boolean = false,
+    val preferPixivOfficial: Boolean = true,
     val fallbackProvider: TranslationProvider = TranslationProvider.GOOGLE,
     val novelEngine: TranslationProvider = TranslationProvider.CUSTOM_LLM,
     val titleEngine: TranslationProvider = TranslationProvider.GOOGLE,
@@ -523,7 +524,7 @@ class TranslationService internal constructor(
         abstract: String,
     ): TagNameSuggestion = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(TagWebSearch.entityUrl(tag, targetCode))
-            .header("User-Agent", "Hikari/0.3 (Android Pixiv client)").build()
+            .header("User-Agent", "Hikari/0.4 (Android Pixiv client)").build()
         val (code, body) = executeRequest(request)
         if (code != 200) throw TranslationException("HTTP $code", code)
         val items = TagWebSearch.entities(body, tag, targetCode)

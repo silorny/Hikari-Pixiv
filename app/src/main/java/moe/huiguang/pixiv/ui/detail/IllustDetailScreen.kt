@@ -13,6 +13,7 @@ import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementRepository
+import moe.huiguang.pixiv.data.store.MangaProgressStore
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.ui.manga.MangaDetailContent
@@ -33,6 +34,7 @@ fun IllustDetailScreen(
     downloadManager: DownloadManager? = null,
     engagement: EngagementRepository,
     settings: SettingsStore,
+    mangaProgress: MangaProgressStore? = null,
     onBack: () -> Unit,
     onOpenViewer: (Int) -> Unit,
     onOpenComments: (replyId: String?, focus: Boolean, authorId: String?, commentsDisabled: Boolean) -> Unit,
@@ -57,6 +59,7 @@ fun IllustDetailScreen(
         MangaDetailContent(
             controller = controller,
             api = api,
+            mangaProgress = mangaProgress,
             onBack = onBack,
             onOpenViewer = onOpenViewer,
             onOpenComments = onOpenComments,

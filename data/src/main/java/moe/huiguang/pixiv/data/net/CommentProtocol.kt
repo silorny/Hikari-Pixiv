@@ -199,9 +199,10 @@ private fun JSONObject.toComment(userId: String?, threadId: String?): PixivComme
     val user = optJSONObject("user")?.toUser() ?: CommentUser("", "")
     val parent = optJSONObject("parent_comment")
     val stamp = optJSONObject("stamp")
+    val bodyText = text("comment").ifEmpty { text("caption") }
     return PixivComment(
         id = id("id") ?: return null,
-        text = text("comment").ifEmpty { text("caption") },
+        text = bodyText,
         date = text("date").ifEmpty { text("created_at") },
         user = user,
         parentCommentId = id("parent_comment_id") ?: parent?.id("id") ?: threadId,
@@ -210,5 +211,6 @@ private fun JSONObject.toComment(userId: String?, threadId: String?): PixivComme
         hasReplies = optBoolean("has_replies"),
         stampUrl = stamp?.text("stamp_url").orEmpty().mediaUrl(),
         stampId = stamp?.id("stamp_id")?.toIntOrNull(),
+        officialTranslation = parseCommentOfficialTranslation(this, bodyText),
     )
 }

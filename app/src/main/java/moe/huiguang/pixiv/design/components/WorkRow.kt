@@ -24,9 +24,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +44,7 @@ import moe.huiguang.pixiv.data.store.ContentBadgeKind
 import moe.huiguang.pixiv.data.store.ContentFilter
 import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
+import moe.huiguang.pixiv.nav.ViewerReturnSource
 
 private val WorkRowThumbRadius = 12.dp
 private val WorkRowThumbShape = CachedCouiShape(WorkRowThumbRadius, 3f)
@@ -136,6 +141,7 @@ internal fun WorkRowBody(
 ) {
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
+    val density = LocalDensity.current
     val thumbShape = WorkRowThumbShape
     val maskBlur = contentFilter.shouldBlur(xRestrict, aiType, tags, maskBlockedTags)
     val badges = contentFilter.activeBadges(xRestrict, aiType, tags, maskBlockedTags)
@@ -144,7 +150,15 @@ internal fun WorkRowBody(
         resolvedThumb, WorkRowThumbRadius,
         enabled = artwork != null && enabled && resolvedThumb.isNotBlank(),
     )
+    val thumbReturnSource = remember(resolvedThumb, density, colors.background) {
+        ViewerReturnSource(
+            cornerRadiusPx = with(density) { WorkRowThumbRadius.toPx() },
+            isCrop = true,
+            slotColor = colors.background.toArgb(),
+        )
+    }
     artwork?.Bind(anchor)
+    artwork?.BindReturn(if (enabled && resolvedThumb.isNotBlank()) thumbReturnSource else null)
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -152,6 +166,7 @@ internal fun WorkRowBody(
         Box(
             Modifier
                 .size(64.dp)
+                .onGloballyPositioned { thumbReturnSource.layout = it }
                 .clip(thumbShape)
                 .background(colors.background),
         ) {
@@ -169,6 +184,7 @@ internal fun WorkRowBody(
                     onReadyChanged = anchor?.let { a -> { a.ready = it } },
                     modifier = Modifier
                         .matchParentSize()
+                        .graphicsLayer { alpha = if (thumbReturnSource.hiddenForLanding) 0f else 1f }
                         .artworkSource(anchor)
                         .then(if (maskBlur) Modifier.blur(6.dp) else Modifier),
                 )

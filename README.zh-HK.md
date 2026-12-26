@@ -115,7 +115,7 @@
 
 - **系統需求**：Android 14 及以上（`minSdk = 34`，`targetSdk = 37`）
 - **應用包名**：`moe.huiguang.pixiv`
-- **當前版本**：`0.4.0.2`
+- **當前版本**：`0.4.1`
 
 1. 前往 [GitHub Releases](https://github.com/silorny/Hikari-Pixiv/releases) 下載最新已簽名 `app-release.apk` 並安裝。
 2. 首次啟動須閱讀並同意「用戶協議與隱私聲明」後方會放行網絡與背景通知輪詢。
@@ -129,7 +129,7 @@
 <summary><strong>🔒 隱私、安全與網絡域邊界設計</strong></summary>
 
 - **啟動隱私門禁**：首次啟動須確認用戶協議與隱私聲明後才放行網絡載入與背景通知輪詢；拒絕則退出應用。
-- **會話憑證加密與零備份**：應用不讀取或儲存帳號密碼；OAuth2 存取令牌、刷新令牌、帳號識別及兼容會話憑證皆透過 `AndroidKeyStore`（AES-256-GCM）加密儲存於私有目錄。登出時同步清除本機加密憑證、通知基線、本機收藏與關注緩存、帳號緩存及圖片/更新緩存；並已關閉 `allowBackup` 與跨裝置雲端資料遷移（`dataExtractionRules`）。
+- **會話憑證加密與零備份**：主登入透過系統瀏覽器 / Chrome Custom Tabs 完成 Pixiv 官方 OAuth2 授權；僅於用戶主動綁定補充網頁工作階段（用於首頁 R-18 混排或 Web 推薦源）時，臨時啟用帶防截屏（`FLAG_SECURE`）與 HTTPS 網域白名單的內建 WebView 存取 `accounts.pixiv.net`（亦支援手動貼上 `PHPSESSID`），不讀取表單密碼，結束後立即清空 Cookie/快取/儲存。OAuth2 存取令牌、刷新令牌、可選 `PHPSESSID` 與帳號識別等皆透過 `AndroidKeyStore`（AES-256-GCM）加密儲存於私有目錄。登出時同步清除該帳號的加密憑證、按帳號隔離的瀏覽歷史、通知基線、本機收藏與關注緩存、帳號緩存及圖片/更新緩存（訪客瀏覽歷史與下載佇列保留於本機）；並已關閉 `allowBackup` 與跨裝置雲端資料遷移（`dataExtractionRules`）。
 - **網絡域邊界隔離與白名單校驗**：Pixiv Web `Cookie` 嚴格限定僅傳送至 `pixiv.net`、`www.pixiv.net` 與 `touch.pixiv.net`，OAuth 與 App 令牌僅發往對應 Pixiv 官方 HTTPS 端點（OAuth 禁用重新導向並鎖定官方域）；跨站重新導向或非目標主機時自動剝離 `Cookie`、`Authorization`、`Referer`、`Accept-Language`、`Origin` 與 `X-Csrf-Token`。
 - **無狀態公開更新檢查**：「關於」頁顯示開發者公開資料、手動點擊「檢查更新」及背景開啟版本更新通知時，均使用無狀態獨立 HTTP 客戶端匿名唯讀存取 GitHub（`api.github.com` / `github.com` / `*.githubusercontent.com`），不攜帶 Pixiv `Referer`、Cookie 或語言/裝置識別標頭。
 - **開源協議內建展示**：應用內「設定 → 關於 → 開放原始碼許可」提供本專案及所有執行期第三方組件的許可資訊及協議原文，完整說明亦見 [`NOTICE`](NOTICE)。

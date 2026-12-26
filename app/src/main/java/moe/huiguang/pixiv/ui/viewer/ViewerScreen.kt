@@ -11,16 +11,19 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
@@ -29,9 +32,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,7 +57,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.overscroll
 import androidx.compose.foundation.pager.HorizontalPager
@@ -64,6 +68,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -87,6 +92,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -119,6 +125,8 @@ import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.effect.SpotlightPreset
+import com.itos.coui.floatingtoolbar.CouiFloatingToolbarItem
+import com.itos.coui.floatingtoolbar.FloatingToolbar
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.menu.CouiMenuDefaults
 import com.itos.coui.menu.CouiMenuItem
@@ -127,9 +135,9 @@ import com.itos.coui.scroll.rememberCouiOverscrollEffect
 import com.itos.coui.shape.CouiCapsuleShape
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
+import com.itos.coui.theme.CouiColor
 import com.itos.coui.theme.CouiPresets
 import com.itos.coui.theme.CouiTheme
-import com.itos.coui.topappbar.TopAppBarSurface
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.R
@@ -149,6 +157,8 @@ import moe.huiguang.pixiv.data.model.NovelBlocks
 import moe.huiguang.pixiv.data.model.ShareFormatter
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.isTimeoutThrowable
+import moe.huiguang.pixiv.data.repo.EngagementRepository
+import moe.huiguang.pixiv.data.store.FavoriteEntry
 import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.components.resolveDetailImageUrl
@@ -164,6 +174,9 @@ import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.nav.rememberDetailPreview
 import moe.huiguang.pixiv.ui.common.openExternalUrl
 import moe.huiguang.pixiv.ui.detail.ArtworkCache
+import moe.huiguang.pixiv.ui.manga.MangaViewerContent
+import moe.huiguang.pixiv.ui.manga.computeContinuousStripProgress
+import moe.huiguang.pixiv.ui.manga.computeMangaStripScrubPosition
 import moe.huiguang.pixiv.ui.novel.NovelCache
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -175,19 +188,21 @@ private const val DOUBLE_TAP_STAGE2_THRESHOLD = 2.9f
 private const val ZOOM_ACTIVE_EPSILON = 1.01f
 private const val MICRO_ZOOM_RESET_THRESHOLD = 1.05f
 
-// Concentric corner geometry matching DetailScreen's IntroCard (20dp, weight 3f)
-// with an 8dp uniform glass inset around the clipped thumbnail track (20 - 8 = 12dp).
-private val ThumbnailStripInset = 8.dp
-private val ThumbnailShape = CachedCouiShape(12.dp, 3f)
-private val ThumbnailStripShape = CachedCouiShape(20.dp, 3f)
+private enum class ImmersiveToolbarAction {
+    FAVORITE,
+    DOWNLOAD,
+    COMMENTS,
+    SHARE,
+    DETAIL,
+}
 
 /**
  * Full-screen original-image viewer.
  *
  * Supports vertical seamless scrolling and horizontal paging (persisted via
  * [SettingsStore]), focal-point double-tap & pinch zoom constrained to real
- * rendered image bounds, progressive preview -> original loading, quick
- * multi-page thumbnail scrubbing, batch download, and pull-to-dismiss.
+ * rendered image bounds, progressive preview -> original loading, shared
+ * pill progress bar scrubbing, batch download, and pull-to-dismiss.
  */
 @Composable
 fun ViewerScreen(
@@ -198,138 +213,63 @@ fun ViewerScreen(
     downloads: ImageDownloader,
     downloadManager: DownloadManager? = null,
     settings: SettingsStore? = null,
+    mangaProgress: moe.huiguang.pixiv.data.store.MangaProgressStore? = null,
+    engagement: EngagementRepository? = null,
     immersive: Boolean = false,
     workKind: String = "illust",
+    onOpenComments: ((resolvedKind: String, authorId: String?, commentsDisabled: Boolean) -> Unit)? = null,
+    onOpenEpisode: ((String) -> Unit)? = null,
     onOpenDetail: ((resolvedKind: String) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
-    val resources = LocalResources.current
-    val coverPreview = rememberDetailPreview()
-    val cached = remember(workId) { cache.get(workId) }
-    var detail by remember(workId) { mutableStateOf(cached?.detail) }
-    var pages by remember(workId) { mutableStateOf(cached?.pages ?: emptyList()) }
-    var loading by remember(workId) { mutableStateOf(cached == null) }
-    var error by remember(workId) { mutableStateOf<String?>(null) }
-    var reloadKey by remember { mutableIntStateOf(0) }
-    val offlineRevision = downloadManager?.offlineRevision?.collectAsState()?.value ?: 0
-    var offlineRecord by remember(workId) { mutableStateOf<OfflineIllustRecord?>(null) }
-    var offlineChecked by remember(workId) { mutableStateOf(downloadManager == null) }
-
-    LaunchedEffect(workId, offlineRevision) {
-        val offline = downloadManager?.loadOfflineIllust(workId)
-        offlineRecord = offline
-        if (offline != null) {
-            val restoredPages = offline.resolvedPages()
-            if (detail == null) detail = offline.detail
-            if (pages.isEmpty()) {
-                pages = restoredPages
-                cache.put(workId, ArtworkCache.Entry(detail ?: offline.detail, restoredPages))
-            }
-            error = null
-            loading = false
-        }
-        offlineChecked = true
-    }
-
-    LaunchedEffect(workId, reloadKey) {
-        if (pages.isNotEmpty() && reloadKey == 0) return@LaunchedEffect
-        val offline = downloadManager?.loadOfflineIllust(workId)
-        if (offline != null) {
-            offlineRecord = offline
-            val restoredPages = offline.resolvedPages()
-            if (detail == null) detail = offline.detail
-            if (pages.isEmpty()) pages = restoredPages
-            cache.put(workId, ArtworkCache.Entry(detail ?: offline.detail, pages))
-            error = null
-            loading = false
-            offlineChecked = true
-            if (reloadKey == 0) return@LaunchedEffect
-        }
-        offlineChecked = true
-        if (pages.isEmpty()) {
-            loading = true
-            error = null
-        }
-        runCatching {
-            val loaded = api.illustPages(workId)
-            if (detail == null) detail = runCatching { api.illust(workId) }.getOrNull()
-            val work = detail
-            if (work?.illustType == 2) {
-                loaded.take(1).ifEmpty { listOf(IllustPage(work.previewUrl, work.originalUrl, work.width, work.height)) }
-            } else loaded
-        }
-            .onSuccess { loaded ->
-                if (loaded.isEmpty()) {
-                    if (pages.isEmpty()) error = resources.getString(R.string.error_illust_not_found)
-                } else {
-                    pages = loaded
-                    val loadedDetail = detail
-                    if (loadedDetail != null) {
-                        detail = loadedDetail
-                        cache.put(workId, ArtworkCache.Entry(loadedDetail, loaded))
-                    }
-                    error = null
-                }
-            }
-            .onFailure { err ->
-                val fallbackOffline = offline ?: downloadManager?.loadOfflineIllust(workId)
-                if (fallbackOffline != null) {
-                    val offlineDetail = detail ?: fallbackOffline.detail
-                    val offlinePages = fallbackOffline.resolvedPages()
-                    offlineRecord = fallbackOffline
-                    detail = offlineDetail
-                    pages = offlinePages
-                    cache.put(workId, ArtworkCache.Entry(offlineDetail, offlinePages))
-                    error = null
-                } else if (pages.isEmpty()) {
-                    error = formatUiError(err, resources)
-                }
-            }
-        loading = false
-    }
-
-    val settingsState = settings?.state?.collectAsState()?.value
-    val context = LocalContext.current
-    val shareTemplate = settingsState?.workShareFormat.orEmpty()
-    val defaultWorkTemplate = stringResource(R.string.share_format_default_work)
-    val shareText = remember(detail, workId, shareTemplate, defaultWorkTemplate) {
-        val workUrl = PixivApi.PAGE_URL + workId
-        val currentDetail = detail
-        if (currentDetail != null) {
-            ShareFormatter.formatWork(
-                template = shareTemplate,
-                title = currentDetail.title,
-                userName = currentDetail.userName,
-                userId = currentDetail.userId,
-                illustId = currentDetail.id,
-                url = workUrl,
-                tags = currentDetail.tags,
-                fallbackTemplate = defaultWorkTemplate,
-            )
-        } else {
-            workUrl
-        }
+    val controller = rememberArtworkViewerController(
+        workId = workId,
+        api = api,
+        cache = cache,
+        downloadManager = downloadManager,
+        settings = settings,
+    )
+    if (controller.detail?.illustType == 1) {
+        MangaViewerContent(
+            controller = controller,
+            initialPage = initialPage,
+            api = api,
+            downloads = downloads,
+            downloadManager = downloadManager,
+            settings = settings,
+            mangaProgress = mangaProgress,
+            engagement = engagement,
+            immersive = immersive,
+            onOpenComments = onOpenComments,
+            onOpenEpisode = onOpenEpisode,
+            onOpenDetail = onOpenDetail,
+            onBack = onBack,
+        )
+        return
     }
 
     ImageViewerContent(
-        pages = pages,
+        pages = controller.pages,
         initialPage = initialPage,
-        loading = loading,
-        error = error,
-        onRetry = { reloadKey++ },
-        workId = workId,
+        loading = controller.loading,
+        error = controller.error,
+        onRetry = controller::retry,
+        workId = controller.workId,
         downloads = downloads,
         downloadManager = downloadManager,
-        offlineRecord = offlineRecord,
-        offlineChecked = offlineChecked,
-        detail = detail,
+        offlineRecord = controller.offlineRecord,
+        offlineChecked = controller.offlineChecked,
+        detail = controller.detail,
         settings = settings,
-        shareText = shareText,
-        coverPreview = coverPreview,
+        engagement = engagement,
+        shareText = controller.shareText,
+        coverPreview = controller.coverPreview,
+        immersive = immersive,
         showDetailButton = immersive,
+        onOpenComments = onOpenComments,
         onOpenDetail = onOpenDetail?.let { openDetail ->
             {
-                val resolvedKind = detail?.let { if (it.illustType == 1) "manga" else "illust" } ?: workKind
+                val resolvedKind = controller.detail?.let { if (it.illustType == 1) "manga" else "illust" } ?: workKind
                 openDetail(resolvedKind)
             }
         },
@@ -453,12 +393,17 @@ fun ImageViewerContent(
     offlineChecked: Boolean = true,
     detail: IllustDetail? = null,
     settings: SettingsStore? = null,
+    engagement: EngagementRepository? = null,
     error: String? = null,
     onRetry: (() -> Unit)? = null,
     shareText: String? = null,
     coverPreview: Painter? = null,
-    showDetailButton: Boolean = false,
+    immersive: Boolean = false,
+    showDetailButton: Boolean = immersive,
     preferHorizontal: Boolean = false,
+    verticalOverride: Boolean? = null,
+    onVerticalChange: ((Boolean) -> Unit)? = null,
+    onOpenComments: ((resolvedKind: String, authorId: String?, commentsDisabled: Boolean) -> Unit)? = null,
     onOpenDetail: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
@@ -469,13 +414,23 @@ fun ImageViewerContent(
     val density = LocalDensity.current
     val dark = CouiTheme.isDark
     val accent = CouiTheme.colorScheme.controlAccent
-    val canvasBg = if (dark) Color.Black else Color.White
+    var canvasMode by rememberSaveable(workId) { mutableStateOf(ViewerCanvasMode.THEME) }
+    val effectiveDarkChrome = when (canvasMode) {
+        ViewerCanvasMode.BLACK -> true
+        ViewerCanvasMode.CHECKERBOARD -> dark
+        ViewerCanvasMode.THEME -> dark
+    }
+    val canvasBg = when (canvasMode) {
+        ViewerCanvasMode.BLACK -> Color.Black
+        ViewerCanvasMode.CHECKERBOARD -> if (dark) Color(0xFF1A1A1A) else Color(0xFFEEEEEE)
+        ViewerCanvasMode.THEME -> if (dark) Color.Black else Color.White
+    }
 
     // Match status-bar icon contrast to the current light/dark viewer canvas;
     // restore the previous appearance when leaving.
     SideEffect {
         val window = context.findActivity()?.window ?: return@SideEffect
-        WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !dark
+        WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !effectiveDarkChrome
     }
     DisposableEffect(Unit) {
         val window = context.findActivity()?.window
@@ -493,14 +448,21 @@ fun ImageViewerContent(
     )
     val settingsState = settings?.state?.collectAsState()?.value
     var localVertical by rememberSaveable(workId, preferHorizontal) {
-        mutableStateOf(if (preferHorizontal) false else (settings?.current?.viewerVertical ?: true))
+        mutableStateOf(if (preferHorizontal) false else (verticalOverride ?: settings?.current?.viewerVertical ?: true))
     }
-    val vertical = if (preferHorizontal) localVertical else (settingsState?.viewerVertical ?: localVertical)
+    val vertical = when {
+        preferHorizontal -> localVertical
+        verticalOverride != null -> verticalOverride
+        else -> settingsState?.viewerVertical ?: localVertical
+    }
 
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeInitialPage)
-    val thumbRowState = rememberLazyListState(initialFirstVisibleItemIndex = safeInitialPage)
     var verticalIndex by rememberSaveable(workId, initialPage) { mutableIntStateOf(safeInitialPage) }
     var appliedInitialPage by rememberSaveable(workId, initialPage) { mutableStateOf(pages.isNotEmpty()) }
+    var isScrubbingBar by remember(workId) { mutableStateOf(false) }
+    val measuredStripHeights = remember(workId) { mutableStateMapOf<Int, Int>() }
+    var scrubJob by remember(workId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
     LaunchedEffect(pages.size, initialPage) {
         if (!appliedInitialPage && pages.isNotEmpty()) {
             val target = initialPage.coerceIn(0, pages.lastIndex)
@@ -508,7 +470,17 @@ fun ImageViewerContent(
             verticalIndex = target
             pagerState.scrollToPage(target)
             listState.scrollToItem(target)
-            thumbRowState.scrollToItem(target)
+        }
+    }
+    LaunchedEffect(listState, pages.size) {
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.map { it.index to it.size }
+        }.collect { entries ->
+            entries.forEach { (idx, size) ->
+                if (idx in pages.indices && size > 0) {
+                    measuredStripHeights[idx] = size
+                }
+            }
         }
     }
     LaunchedEffect(listState, pages.size) {
@@ -533,7 +505,11 @@ fun ImageViewerContent(
             }
         }
             .distinctUntilChanged()
-            .collect { verticalIndex = it.coerceIn(0, (pages.size - 1).coerceAtLeast(0)) }
+            .collect {
+                if (!isScrubbingBar) {
+                    verticalIndex = it.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                }
+            }
     }
 
     var focusedSinglePage by rememberSaveable(workId) { mutableStateOf<Int?>(null) }
@@ -571,20 +547,6 @@ fun ImageViewerContent(
         val settled = activeSinglePage != null ||
             (if (vertical) !listState.isScrollInProgress else !pagerState.isScrollInProgress)
         SideEffect { pageHost?.reportViewerPage(workId, currentPage, settled) }
-    }
-
-    LaunchedEffect(currentPage, pages.size, activeSinglePage) {
-        if (activeSinglePage == null && pages.size > 1 && currentPage in pages.indices) {
-            val thumbInfo = thumbRowState.layoutInfo
-            val fullyVisible = thumbInfo.visibleItemsInfo.any { item ->
-                item.index == currentPage &&
-                    item.offset >= thumbInfo.viewportStartOffset &&
-                    item.offset + item.size <= thumbInfo.viewportEndOffset
-            }
-            if (!fullyVisible) {
-                thumbRowState.animateScrollToItem((currentPage - 2).coerceAtLeast(0))
-            }
-        }
     }
 
     var zoomed by remember { mutableStateOf(false) }
@@ -653,7 +615,9 @@ fun ImageViewerContent(
         val page = currentPage
         val nextVertical = !vertical
         zoomed = false
-        if (!preferHorizontal && settings != null) {
+        if (!preferHorizontal && onVerticalChange != null) {
+            onVerticalChange(nextVertical)
+        } else if (!preferHorizontal && settings != null) {
             settings.setViewerVertical(nextVertical)
         } else {
             localVertical = nextVertical
@@ -768,12 +732,172 @@ fun ImageViewerContent(
     val isNumericArtworkId = workId.isNotEmpty() && workId.all { it in '0'..'9' }
     val artworkUrl = if (isNumericArtworkId) PixivApi.PAGE_URL + workId else null
 
+    val bookmarkedMap = engagement?.bookmarkedIllusts?.collectAsState()?.value
+    val bookmarkedPrivateMap = engagement?.bookmarkedIllustPrivate?.collectAsState()?.value
+    val isFavorite = bookmarkedMap?.get(workId) ?: !detail?.bookmarkId.isNullOrEmpty()
+    val isFavoritePrivate = bookmarkedPrivateMap?.get(workId) ?: detail?.isBookmarkPrivate
+    val favoriteColor = if (effectiveDarkChrome) CouiColor.Night.RED else CouiColor.Day.RED
+
+    fun toggleFavorite() {
+        val repo = engagement ?: return
+        val currentDetail = detail ?: return
+        if (settingsState?.session == null) {
+            Toast.makeText(
+                context,
+                resources.getString(R.string.bookmarks_need_login),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        repo.toggleBookmark(
+            entry = FavoriteEntry(
+                id = currentDetail.id,
+                title = currentDetail.title,
+                thumbUrl = currentDetail.thumbUrl,
+                userName = currentDetail.userName,
+                userId = currentDetail.userId,
+                kind = HistoryEntry.KIND_ILLUST,
+                illustType = currentDetail.illustType,
+                savedAt = System.currentTimeMillis(),
+            ),
+            fallbackBookmarked = !currentDetail.bookmarkId.isNullOrEmpty(),
+        )
+    }
+
     val backdrop = rememberCouiBackdrop()
     val staticBackdrop = rememberCouiBackdrop()
     val overscroll = rememberCouiOverscrollEffect()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val inkColor = if (dark) Color.White else CouiPresets.Light.onSurface
+    val chromeSlideExtraPx = with(density) { 24.dp.roundToPx() }
+    val inkColor = if (effectiveDarkChrome) Color.White else CouiPresets.Light.onSurface
+
+    fun estimateStripPageHeightPx(index: Int): Int {
+        measuredStripHeights[index]?.takeIf { it > 0 }?.let { return it }
+        val viewportW = listState.layoutInfo.viewportSize.width
+        val decoded = decodedSizes[index]
+        val page = effectivePages.getOrNull(index)
+        val w = decoded?.width?.takeIf { it > 0 } ?: page?.width ?: 0
+        val h = decoded?.height?.takeIf { it > 0 } ?: page?.height ?: 0
+        if (w > 0 && h > 0 && viewportW > 0) {
+            val ratio = (w.toFloat() / h.toFloat()).coerceIn(0.18f, 3.5f)
+            return (viewportW / ratio).roundToInt().coerceAtLeast(1)
+        }
+        return listState.layoutInfo.viewportSize.height.takeIf { it > 0 } ?: 1200
+    }
+
+    fun stepDiscretePage(delta: Int) {
+        if (effectivePages.size <= 1 || delta == 0) return
+        zoomed = false
+        if (vertical && activeSinglePage == null) {
+            val target = (currentPage + delta).coerceIn(0, effectivePages.lastIndex)
+            if (target != currentPage) {
+                if (!listState.canScrollBackward && !listState.canScrollForward) {
+                    verticalIndex = target
+                } else {
+                    scope.launch {
+                        listState.animateScrollToItem(target, 0)
+                        if (!listState.canScrollBackward && !listState.canScrollForward) {
+                            verticalIndex = target
+                        }
+                    }
+                }
+            }
+        } else {
+            val nextPage = (pagerState.currentPage + delta).coerceIn(0, effectivePages.lastIndex)
+            if (nextPage != pagerState.currentPage) {
+                scope.launch { pagerState.animateScrollToPage(nextPage) }
+            }
+        }
+    }
+
+    fun scrubToPositionLive(rawPage: Float) {
+        if (effectivePages.size <= 1) return
+        isScrubbingBar = true
+        zoomed = false
+        verticalIndex = rawPage.roundToInt().coerceIn(0, effectivePages.lastIndex)
+        scrubJob?.cancel()
+        scrubJob = null
+        if (vertical) {
+            val (itemIdx, offsetPx) = computeMangaStripScrubPosition(
+                rawPage = rawPage,
+                pageCount = effectivePages.size,
+                pageHeightPx = ::estimateStripPageHeightPx,
+            )
+            listState.requestScrollToItem(itemIdx, offsetPx)
+        } else {
+            val nearest = rawPage.roundToInt().coerceIn(0, effectivePages.lastIndex)
+            val offsetFrac = (rawPage - nearest).coerceIn(-0.49f, 0.49f)
+            pagerState.requestScrollToPage(nearest, offsetFrac)
+        }
+    }
+
+    val liveReadingProgress by remember(vertical, effectivePages.size) {
+        derivedStateOf {
+            when {
+                effectivePages.size <= 1 -> 0f
+                vertical -> {
+                    val firstIdx = listState.firstVisibleItemIndex.coerceIn(0, effectivePages.lastIndex)
+                    val firstVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstIdx }
+                    val itemH = firstVisible?.size?.takeIf { it > 0 } ?: estimateStripPageHeightPx(firstIdx)
+                    computeContinuousStripProgress(
+                        firstIndex = firstIdx,
+                        firstOffsetPx = listState.firstVisibleItemScrollOffset,
+                        itemHeightPx = itemH,
+                        pageCount = effectivePages.size,
+                        canScrollBackward = listState.canScrollBackward,
+                        canScrollForward = listState.canScrollForward,
+                        fallbackPage = verticalIndex,
+                    )
+                }
+                else -> (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                    .coerceIn(0f, (effectivePages.size - 1).toFloat())
+            }
+        }
+    }
+
+    fun tapJumpToStep(targetPage: Int) {
+        if (effectivePages.isEmpty()) return
+        val clamped = targetPage.coerceIn(0, effectivePages.lastIndex)
+        zoomed = false
+        scrubJob?.cancel()
+        scrubJob = null
+        isScrubbingBar = false
+        if (vertical) {
+            verticalIndex = clamped
+            listState.requestScrollToItem(clamped, 0)
+        } else {
+            pagerState.requestScrollToPage(clamped, 0f)
+        }
+    }
+
+    fun finishScrub(rawPage: Float) {
+        if (effectivePages.size <= 1) {
+            isScrubbingBar = false
+            return
+        }
+        scrubJob?.cancel()
+        scrubJob = null
+        if (vertical) {
+            verticalIndex = rawPage.roundToInt().coerceIn(0, effectivePages.lastIndex)
+            val (itemIdx, offsetPx) = computeMangaStripScrubPosition(
+                rawPage = rawPage,
+                pageCount = effectivePages.size,
+                pageHeightPx = ::estimateStripPageHeightPx,
+            )
+            listState.requestScrollToItem(itemIdx, offsetPx)
+            isScrubbingBar = false
+        } else {
+            val target = rawPage.roundToInt().coerceIn(0, effectivePages.lastIndex)
+            scrubJob = scope.launch {
+                try {
+                    pagerState.animateScrollToPage(target)
+                } finally {
+                    isScrubbingBar = false
+                }
+            }
+        }
+    }
 
     val activePageInfo = pages.getOrNull(currentPage)
     val activeDimSize = decodedSizes[currentPage] ?: activePageInfo?.let {
@@ -798,222 +922,339 @@ fun ImageViewerContent(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val pull = rememberPullToDismissController(workId = workId, pageHost = pageHost)
+    val pullCaptureLayer = rememberGraphicsLayer()
+    val returnTicket = remember(pageHost) { pageHost?.viewerReturnTicket() }
+    val hostBackdropBitmap = returnTicket?.backdrop?.collectAsState()?.value
+    val hasHostBackdrop = hostBackdropBitmap != null
+    var chromeBeforePull by remember { mutableStateOf(true) }
+
+    val pullImageTransform = Modifier.pullToDismissArtwork(pull, pullCaptureLayer)
+
+    LaunchedEffect(currentPage) {
+        if (pull.rebounding) {
+            pull.snapCancelRebound { showChrome = chromeBeforePull }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onSizeChanged { pull.containerSize = it },
+    ) {
+        // Record the full visual stage (host backdrop + fading canvas + artwork) into `backdrop`
+        // so floating chrome outside this subtree blurs the actual artwork with zero self-sampling.
         Box(
             Modifier
                 .fillMaxSize()
                 .couiBackdrop(backdrop)
-                .background(canvasBg),
+                .background(if (dark) Color.Black else Color.White),
         ) {
             // Flat sibling source for retry UI and empty-state chrome.
             Box(
                 Modifier
                     .matchParentSize()
                     .couiBackdrop(staticBackdrop)
-                    .background(canvasBg),
+                    .background(if (canvasMode == ViewerCanvasMode.CHECKERBOARD) Color.Transparent else canvasBg),
             )
+            PullToDismissBackdropLayer(
+                pull = pull,
+                hostBitmap = hostBackdropBitmap,
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = pull.backdropAlpha }
+                    .background(canvasBg),
+            ) {
+                if (canvasMode == ViewerCanvasMode.CHECKERBOARD) {
+                    CheckerboardBackground(dark = dark, modifier = Modifier.fillMaxSize())
+                }
+            }
 
-            if (!offlineChecked || (effectivePages.isEmpty() && loading)) {
-                if (coverPreview != null) {
-                    Image(
-                        painter = coverPreview,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    ViewerLoadingSpinner(
-                        backdrop = staticBackdrop,
-                        dark = dark,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                }
-            } else if (effectivePages.isEmpty() && error != null && onRetry != null) {
-                RetryErrorState(
-                    error = error,
-                    onRetry = onRetry,
-                    backdrop = staticBackdrop,
-                )
-            } else if (effectivePages.isEmpty()) {
-                if (coverPreview != null) {
-                    Image(
-                        painter = coverPreview,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    ViewerLoadingSpinner(
-                        backdrop = staticBackdrop,
-                        dark = dark,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                }
-            } else if (activeSinglePage != null) {
-                ZoomableImage(
-                    page = effectivePages[activeSinglePage],
-                    isCurrentPage = true,
-                    dark = dark,
-                    onZoomChanged = { zoomed = it },
-                    onToggleChrome = { showChrome = !showChrome },
-                    onIntrinsicSize = { size -> decodedSizes[activeSinglePage] = size },
-                    fallbackPainter = if (activeSinglePage == safeInitialPage) coverPreview else null,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else if (effectivePages.size == 1) {
-                ZoomableImage(
-                    page = effectivePages[0],
-                    player = player,
-                    isCurrentPage = true,
-                    dark = dark,
-                    onZoomChanged = { zoomed = it },
-                    onToggleChrome = { showChrome = !showChrome },
-                    onIntrinsicSize = { size -> decodedSizes[0] = size },
-                    fallbackPainter = coverPreview,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else if (vertical) {
-                // Multi-page vertical reading: clear the floating top bar initially, then glide beneath it.
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .overscroll(overscroll),
-                    contentPadding = PaddingValues(
-                        top = statusTop + 52.dp + 12.dp,
-                        bottom = navBottom + 96.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(count = effectivePages.size, key = { "${it}:${effectivePages[it].originalUrl}" }) { index ->
-                        SeamlessPage(
-                            page = effectivePages[index],
+            Box(Modifier.fillMaxSize()) {
+                if (!offlineChecked || (effectivePages.isEmpty() && loading)) {
+                    if (coverPreview != null) {
+                        Image(
+                            painter = coverPreview,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        ViewerLoadingSpinner(
+                            backdrop = staticBackdrop,
                             dark = dark,
-                            decodedSize = decodedSizes[index],
-                            fallbackPainter = if (index == safeInitialPage) coverPreview else null,
-                            onOpenSinglePage = {
-                                zoomed = false
-                                focusedSinglePage = index
-                            },
-                            onIntrinsicSize = { size -> decodedSizes[index] = size },
+                            modifier = Modifier.align(Alignment.Center),
                         )
                     }
-                }
-            } else {
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize(),
-                    userScrollEnabled = !zoomed,
-                ) { index ->
-                    ZoomableImage(
-                        page = effectivePages[index],
-                        isCurrentPage = index == pagerState.currentPage,
-                        dark = dark,
-                        onZoomChanged = { zoomed = it },
-                        onToggleChrome = { showChrome = !showChrome },
-                        onIntrinsicSize = { size -> decodedSizes[index] = size },
-                        fallbackPainter = if (index == safeInitialPage) coverPreview else null,
+                } else if (effectivePages.isEmpty() && error != null && onRetry != null) {
+                    RetryErrorState(
+                        error = error,
+                        onRetry = onRetry,
+                        backdrop = staticBackdrop,
                     )
+                } else if (effectivePages.isEmpty()) {
+                    if (coverPreview != null) {
+                        Image(
+                            painter = coverPreview,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        ViewerLoadingSpinner(
+                            backdrop = staticBackdrop,
+                            dark = dark,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                } else if (activeSinglePage != null) {
+                    ZoomableImage(
+                        page = effectivePages[activeSinglePage],
+                        isCurrentPage = true,
+                        dark = dark,
+                        isChromeVisible = showChrome,
+                        onZoomChanged = { zoomed = it },
+                        onToggleChrome = {
+                            showChrome = !showChrome
+                            if (pull.rebounding) chromeBeforePull = showChrome
+                        },
+                        onIntrinsicSize = { size -> decodedSizes[activeSinglePage] = size },
+                        isPullRebounding = { pull.rebounding },
+                        onPullStart = {
+                            pull.onStart(
+                                isLocalSinglePage = true,
+                                imageSize = activeImageSizeOrZero(decodedSizes, pages, activeSinglePage),
+                                onHideChrome = {
+                                    chromeBeforePull = showChrome
+                                    showChrome = false
+                                },
+                            )
+                        },
+                        onPullDelta = { pull.onDelta(it, hasHostBackdrop = false) },
+                        onPullEnd = { vel ->
+                            pull.onEnd(
+                                velocity = vel,
+                                currentPage = activeSinglePage,
+                                hasHostBackdrop = false,
+                                backdropColor = canvasBg,
+                                onCommitLocal = {
+                                    showChrome = chromeBeforePull
+                                    zoomed = false
+                                    focusedSinglePage = null
+                                },
+                                onCancelRestoreChrome = { showChrome = chromeBeforePull },
+                            )
+                        },
+                        fallbackPainter = if (activeSinglePage == safeInitialPage) coverPreview else null,
+                        modifier = Modifier.fillMaxSize().then(pullImageTransform),
+                    )
+                } else if (effectivePages.size == 1) {
+                    ZoomableImage(
+                        page = effectivePages[0],
+                        player = player,
+                        isCurrentPage = true,
+                        dark = dark,
+                        isChromeVisible = showChrome,
+                        onZoomChanged = { zoomed = it },
+                        onToggleChrome = {
+                            showChrome = !showChrome
+                            if (pull.rebounding) chromeBeforePull = showChrome
+                        },
+                        onIntrinsicSize = { size -> decodedSizes[0] = size },
+                        isPullRebounding = { pull.rebounding },
+                        onPullStart = {
+                            pull.onStart(
+                                isLocalSinglePage = false,
+                                imageSize = activeImageSizeOrZero(decodedSizes, pages, 0),
+                                onHideChrome = {
+                                    chromeBeforePull = showChrome
+                                    showChrome = false
+                                },
+                            )
+                        },
+                        onPullDelta = { pull.onDelta(it, hasHostBackdrop = hasHostBackdrop) },
+                        onPullEnd = { vel ->
+                            pull.onEnd(
+                                velocity = vel,
+                                currentPage = 0,
+                                hasHostBackdrop = hasHostBackdrop,
+                                captureLayer = pullCaptureLayer,
+                                backdropColor = canvasBg,
+                                onCommitLocal = {},
+                                onCancelRestoreChrome = { showChrome = chromeBeforePull },
+                            )
+                        },
+                        fallbackPainter = coverPreview,
+                        modifier = Modifier.fillMaxSize().then(pullImageTransform),
+                    )
+                } else if (vertical) {
+                    // Multi-page vertical reading: clear the floating top bar initially, then glide beneath it.
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .overscroll(overscroll),
+                        contentPadding = PaddingValues(
+                            top = statusTop + 52.dp + 12.dp,
+                            bottom = navBottom + if (immersive) 168.dp else 96.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(count = effectivePages.size, key = { "${it}:${effectivePages[it].originalUrl}" }) { index ->
+                            SeamlessPage(
+                                page = effectivePages[index],
+                                dark = dark,
+                                decodedSize = decodedSizes[index],
+                                fallbackPainter = if (index == safeInitialPage) coverPreview else null,
+                                onOpenSinglePage = {
+                                    zoomed = false
+                                    focusedSinglePage = index
+                                },
+                                onIntrinsicSize = { size -> decodedSizes[index] = size },
+                            )
+                        }
+                    }
+                } else {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                        userScrollEnabled = !zoomed && !pull.dragging && !pull.committing,
+                    ) { index ->
+                        ZoomableImage(
+                            page = effectivePages[index],
+                            isCurrentPage = index == pagerState.currentPage,
+                            dark = dark,
+                            isChromeVisible = showChrome,
+                            onZoomChanged = { zoomed = it },
+                            onToggleChrome = {
+                                showChrome = !showChrome
+                                if (pull.rebounding) chromeBeforePull = showChrome
+                            },
+                            onIntrinsicSize = { size -> decodedSizes[index] = size },
+                            isPullRebounding = { pull.rebounding },
+                            onPullStart = {
+                                pull.onStart(
+                                    isLocalSinglePage = false,
+                                    imageSize = activeImageSizeOrZero(decodedSizes, pages, index),
+                                    onHideChrome = {
+                                        chromeBeforePull = showChrome
+                                        showChrome = false
+                                    },
+                                )
+                            },
+                            onPullDelta = { pull.onDelta(it, hasHostBackdrop = hasHostBackdrop) },
+                            onPullEnd = { vel ->
+                                pull.onEnd(
+                                    velocity = vel,
+                                    currentPage = index,
+                                    hasHostBackdrop = hasHostBackdrop,
+                                    captureLayer = pullCaptureLayer,
+                                    backdropColor = canvasBg,
+                                    onCommitLocal = {},
+                                    onCancelRestoreChrome = { showChrome = chromeBeforePull },
+                                )
+                            },
+                            fallbackPainter = if (index == safeInitialPage) coverPreview else null,
+                            modifier = if (index == pagerState.currentPage) pullImageTransform else Modifier,
+                        )
+                    }
                 }
             }
         }
 
         AnimatedVisibility(
             visible = showChrome,
-            enter = fadeIn() + slideInVertically { -it },
-            exit = fadeOut() + slideOutVertically { -it },
+            enter = slideInVertically(tween(180, easing = FastOutSlowInEasing)) { -it - chromeSlideExtraPx },
+            exit = slideOutVertically(tween(150, easing = FastOutSlowInEasing)) { -it - chromeSlideExtraPx },
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            TopAppBarSurface(
-                modifier = Modifier.fillMaxWidth(),
-                backdrop = backdrop,
-                backgroundAlpha = 1f,
-                gradientColor = canvasBg,
-                dark = dark,
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .height(52.dp)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .height(52.dp)
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircleTopBarButton(
-                        icon = CouiIcons.Filled.Back,
-                        contentDescription = stringResource(R.string.action_back),
-                        onClick = {
-                            if (activeSinglePage != null) {
-                                zoomed = false
-                                focusedSinglePage = null
-                            } else {
-                                onBack()
-                            }
-                        },
-                        backdrop = backdrop,
-                        dark = dark,
-                        blurRadius = 20f,
-                        whiteMaterial = !dark,
-                        toolbarMaterial = dark,
-                    )
-                    if (pillLabel.isNotEmpty()) {
-                        Spacer(Modifier.width(8.dp))
-                        GlowSurface(
-                            backdrop = backdrop,
-                            dark = dark,
-                            modifier = Modifier.height(30.dp),
-                            shape = CouiCapsuleShape,
-                            cornerWeight = 1f,
-                            preset = SpotlightPreset.OpaqueSmall2,
-                            blurRadius = 20f,
-                            whiteMaterial = !dark,
-                            toolbarMaterial = dark,
-                            interactive = false,
-                            foregroundComposition = true,
-                        ) {
-                            BasicText(
-                                text = pillLabel,
-                                style = TextStyle(color = inkColor, fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                            )
+                CircleTopBarButton(
+                    icon = CouiIcons.Filled.Back,
+                    contentDescription = stringResource(R.string.action_back),
+                    onClick = {
+                        if (activeSinglePage != null) {
+                            zoomed = false
+                            focusedSinglePage = null
+                        } else {
+                            onBack()
                         }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (player != null) {
-                        CircleTopBarButton(
-                            icon = when {
-                                player.failed -> LucideThin.RotateCcw
-                                player.playing -> LucideThin.Pause
-                                else -> LucideThin.Play
-                            },
-                            contentDescription = stringResource(when {
-                                player.failed -> R.string.action_retry
-                                player.playing -> R.string.ugoira_pause
-                                else -> R.string.ugoira_play
-                            }),
-                            onClick = player::toggle,
-                            backdrop = backdrop,
-                            dark = dark,
-                            whiteMaterial = !dark,
-                            toolbarMaterial = dark,
-                            iconTint = inkColor,
+                    },
+                    backdrop = backdrop,
+                    dark = effectiveDarkChrome,
+                    blurRadius = 0f,
+                    whiteMaterial = false,
+                    toolbarMaterial = true,
+                )
+                if (pillLabel.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    GlowSurface(
+                        backdrop = backdrop,
+                        dark = effectiveDarkChrome,
+                        modifier = Modifier.height(30.dp),
+                        shape = CouiCapsuleShape,
+                        cornerWeight = 1f,
+                        preset = SpotlightPreset.OpaqueSmall2,
+                        blurRadius = 0f,
+                        whiteMaterial = false,
+                        toolbarMaterial = true,
+                        interactive = false,
+                        foregroundComposition = true,
+                    ) {
+                        BasicText(
+                            text = pillLabel,
+                            style = TextStyle(color = inkColor, fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            modifier = Modifier.padding(horizontal = 12.dp),
                         )
-                        Spacer(Modifier.width(8.dp))
                     }
-                    if (showDetailButton && isNumericArtworkId && onOpenDetail != null) {
-                        CircleTopBarButton(
-                            icon = CouiIcons.Outlined.Info,
-                            contentDescription = stringResource(R.string.viewer_open_detail),
-                            onClick = onOpenDetail,
-                            backdrop = backdrop,
-                            dark = dark,
-                            blurRadius = 20f,
-                            whiteMaterial = !dark,
-                            toolbarMaterial = dark,
-                            iconTint = inkColor,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (player != null) {
+                    CircleTopBarButton(
+                        icon = when {
+                            player.failed -> LucideThin.RotateCcw
+                            player.playing -> LucideThin.Pause
+                            else -> LucideThin.Play
+                        },
+                        contentDescription = stringResource(when {
+                            player.failed -> R.string.action_retry
+                            player.playing -> R.string.ugoira_pause
+                            else -> R.string.ugoira_play
+                        }),
+                        onClick = player::toggle,
+                        backdrop = backdrop,
+                        dark = effectiveDarkChrome,
+                        blurRadius = 0f,
+                        whiteMaterial = false,
+                        toolbarMaterial = true,
+                        iconTint = inkColor,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                if (!immersive && showDetailButton && isNumericArtworkId && onOpenDetail != null) {
+                    CircleTopBarButton(
+                        icon = CouiIcons.Outlined.Info,
+                        contentDescription = stringResource(R.string.viewer_open_detail),
+                        onClick = onOpenDetail,
+                        backdrop = backdrop,
+                        dark = effectiveDarkChrome,
+                        blurRadius = 0f,
+                        whiteMaterial = false,
+                        toolbarMaterial = true,
+                        iconTint = inkColor,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                if (!immersive) {
                     CircleTopBarButton(
                         icon = if (currentPageDownloaded) LucideThin.Check else LucideThin.Download,
                         contentDescription = stringResource(
@@ -1022,210 +1263,291 @@ fun ImageViewerContent(
                         ),
                         onClick = { saveCurrent() },
                         backdrop = backdrop,
-                        dark = dark,
-                        blurRadius = 20f,
-                        whiteMaterial = !dark,
-                        toolbarMaterial = dark,
+                        dark = effectiveDarkChrome,
+                        blurRadius = 0f,
+                        whiteMaterial = false,
+                        toolbarMaterial = true,
                         iconTint = if (currentPageDownloaded) accent else inkColor,
                     )
-                    if (effectivePages.size > 1 && activeSinglePage == null) {
-                        Spacer(Modifier.width(8.dp))
+                }
+                if (effectivePages.size > 1 && activeSinglePage == null) {
+                    Spacer(Modifier.width(8.dp))
+                    CircleTopBarButton(
+                        icon = if (vertical) CouiIcons.Outlined.LayoutSpliced else CouiIcons.Filled.FlipPhone,
+                        contentDescription = stringResource(
+                            if (vertical) R.string.viewer_mode_horizontal
+                            else R.string.viewer_mode_vertical,
+                        ),
+                        onClick = { switchMode() },
+                        backdrop = backdrop,
+                        dark = effectiveDarkChrome,
+                        blurRadius = 0f,
+                        whiteMaterial = false,
+                        toolbarMaterial = true,
+                    )
+                }
+                if (effectivePages.size > 1 || artworkUrl != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Box {
                         CircleTopBarButton(
-                            icon = if (vertical) CouiIcons.Outlined.LayoutSpliced else CouiIcons.Filled.FlipPhone,
-                            contentDescription = stringResource(
-                                if (vertical) R.string.viewer_mode_horizontal
-                                else R.string.viewer_mode_vertical,
-                            ),
-                            onClick = { switchMode() },
+                            icon = CouiIcons.Filled.More,
+                            contentDescription = stringResource(R.string.action_more),
+                            onClick = { menuExpanded = true },
                             backdrop = backdrop,
-                            dark = dark,
-                            blurRadius = 20f,
-                            whiteMaterial = !dark,
-                            toolbarMaterial = dark,
+                            dark = effectiveDarkChrome,
+                            blurRadius = 0f,
+                            whiteMaterial = false,
+                            toolbarMaterial = true,
                         )
-                    }
-                    if (effectivePages.size > 1 || artworkUrl != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Box {
-                            CircleTopBarButton(
-                                icon = CouiIcons.Filled.More,
-                                contentDescription = stringResource(R.string.action_more),
-                                onClick = { menuExpanded = true },
-                                backdrop = backdrop,
-                                dark = dark,
-                                blurRadius = 20f,
-                                whiteMaterial = !dark,
-                                toolbarMaterial = dark,
+                        val menuItems = buildList {
+                            val currentSaveLabel = when {
+                                player != null -> stringResource(R.string.ugoira_save)
+                                currentPageDownloaded && (effectivePages.size <= 1 || activeSinglePage != null) ->
+                                    stringResource(R.string.detail_action_downloaded)
+                                currentPageDownloaded ->
+                                    stringResource(R.string.viewer_page_downloaded)
+                                else ->
+                                    stringResource(R.string.viewer_save_current)
+                            }
+                            add(
+                                CouiMenuItem(
+                                    value = 0,
+                                    text = currentSaveLabel,
+                                    selected = currentPageDownloaded,
+                                ),
                             )
-                            val menuItems = buildList {
-                                val currentSaveLabel = when {
-                                    player != null -> stringResource(R.string.ugoira_save)
-                                    currentPageDownloaded && (effectivePages.size <= 1 || activeSinglePage != null) ->
-                                        stringResource(R.string.detail_action_downloaded)
-                                    currentPageDownloaded ->
-                                        stringResource(R.string.viewer_page_downloaded)
-                                    else ->
-                                        stringResource(R.string.viewer_save_current)
-                                }
+                            if (effectivePages.size > 1 && activeSinglePage == null) {
                                 add(
                                     CouiMenuItem(
-                                        value = 0,
-                                        text = currentSaveLabel,
-                                        selected = currentPageDownloaded,
+                                        value = 1,
+                                        text = stringResource(
+                                            if (allPagesDownloaded) R.string.detail_downloaded_all
+                                            else R.string.detail_download_all,
+                                            effectivePages.size,
+                                        ),
+                                        selected = allPagesDownloaded,
                                     ),
                                 )
-                                if (effectivePages.size > 1 && activeSinglePage == null) {
-                                    add(
-                                        CouiMenuItem(
-                                            value = 1,
-                                            text = stringResource(
-                                                if (allPagesDownloaded) R.string.detail_downloaded_all
-                                                else R.string.detail_download_all,
-                                                effectivePages.size,
-                                            ),
-                                            selected = allPagesDownloaded,
+                                add(
+                                    CouiMenuItem(
+                                        value = 2,
+                                        text = stringResource(
+                                            if (vertical) R.string.viewer_mode_horizontal
+                                            else R.string.viewer_mode_vertical,
                                         ),
-                                    )
-                                    add(
-                                        CouiMenuItem(
-                                            value = 2,
-                                            text = stringResource(
-                                                if (vertical) R.string.viewer_mode_horizontal
-                                                else R.string.viewer_mode_vertical,
-                                            ),
-                                            dividerBefore = true,
-                                        ),
-                                    )
-                                }
-                                if (artworkUrl != null) {
-                                    add(
-                                        CouiMenuItem(
-                                            value = 3,
-                                            text = stringResource(R.string.detail_open_browser),
-                                            dividerBefore = (effectivePages.size > 1 && activeSinglePage == null) || isNotEmpty(),
-                                        ),
-                                    )
-                                    add(
-                                        CouiMenuItem(
-                                            value = 4,
-                                            text = stringResource(R.string.detail_copy_link),
-                                        ),
-                                    )
-                                    add(
-                                        CouiMenuItem(
-                                            value = 5,
-                                            text = stringResource(R.string.detail_action_share),
-                                        ),
-                                    )
-                                }
+                                        dividerBefore = true,
+                                    ),
+                                )
                             }
-                            Menu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false },
-                                showSelectionCheckmark = true,
-                                modifier = Modifier.widthIn(min = 176.dp),
-                                offset = DpOffset(0.dp, 8.dp),
-                                style = CouiMenuDefaults.style(dark = dark),
-                                items = menuItems,
-                                onItemClick = touchSelection { item ->
-                                    menuExpanded = false
-                                    when (item.value) {
-                                        0 -> saveCurrent()
-                                        1 -> saveAll()
-                                        2 -> switchMode()
-                                        3 -> artworkUrl?.let { openExternalUrl(context, it) }
-                                        4 -> artworkUrl?.let { url ->
-                                            val cm = context.getSystemService(ClipboardManager::class.java)
-                                            cm?.setPrimaryClip(ClipData.newPlainText("pixiv", url))
-                                            Toast.makeText(
-                                                context,
-                                                resources.getString(R.string.detail_link_copied),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                        5 -> artworkUrl?.let { url ->
-                                            val text = shareText ?: url
-                                            val send = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, text)
-                                            }
-                                            context.startActivity(Intent.createChooser(send, null))
-                                        }
-                                    }
-                                },
+                            if (artworkUrl != null) {
+                                add(
+                                    CouiMenuItem(
+                                        value = 3,
+                                        text = stringResource(R.string.detail_open_browser),
+                                        dividerBefore = (effectivePages.size > 1 && activeSinglePage == null) || isNotEmpty(),
+                                    ),
+                                )
+                                add(
+                                    CouiMenuItem(
+                                        value = 4,
+                                        text = stringResource(R.string.detail_copy_link),
+                                    ),
+                                )
+                                add(
+                                    CouiMenuItem(
+                                        value = 5,
+                                        text = stringResource(R.string.detail_action_share),
+                                    ),
+                                )
+                            }
+                            add(
+                                CouiMenuItem(
+                                    value = 10,
+                                    text = stringResource(R.string.viewer_bg_theme),
+                                    selected = canvasMode == ViewerCanvasMode.THEME,
+                                    dividerBefore = true,
+                                ),
+                            )
+                            add(
+                                CouiMenuItem(
+                                    value = 11,
+                                    text = stringResource(R.string.viewer_bg_black),
+                                    selected = canvasMode == ViewerCanvasMode.BLACK,
+                                ),
+                            )
+                            add(
+                                CouiMenuItem(
+                                    value = 12,
+                                    text = stringResource(R.string.viewer_bg_checkerboard),
+                                    selected = canvasMode == ViewerCanvasMode.CHECKERBOARD,
+                                ),
                             )
                         }
+                        Menu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            showSelectionCheckmark = true,
+                            modifier = Modifier.widthIn(min = 176.dp),
+                            offset = DpOffset(0.dp, 8.dp),
+                            style = CouiMenuDefaults.style(dark = effectiveDarkChrome),
+                            items = menuItems,
+                            onItemClick = touchSelection { item ->
+                                menuExpanded = false
+                                when (item.value) {
+                                    0 -> saveCurrent()
+                                    1 -> saveAll()
+                                    2 -> switchMode()
+                                    3 -> artworkUrl?.let { openExternalUrl(context, it) }
+                                    4 -> artworkUrl?.let { url ->
+                                        val cm = context.getSystemService(ClipboardManager::class.java)
+                                        cm?.setPrimaryClip(ClipData.newPlainText("pixiv", url))
+                                        Toast.makeText(
+                                            context,
+                                            resources.getString(R.string.detail_link_copied),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                    5 -> artworkUrl?.let { url ->
+                                        val text = shareText ?: url
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, text)
+                                        }
+                                        context.startActivity(Intent.createChooser(send, null))
+                                    }
+                                    10 -> canvasMode = ViewerCanvasMode.THEME
+                                    11 -> canvasMode = ViewerCanvasMode.BLACK
+                                    12 -> canvasMode = ViewerCanvasMode.CHECKERBOARD
+                                }
+                            },
+                        )
                     }
                 }
             }
         }
 
-        // Multi-page thumbnail quick-jump strip above the bottom navigation bar.
-        AnimatedVisibility(
-            visible = showChrome && pages.size > 1 && activeSinglePage == null,
-            enter = fadeIn() + slideInVertically { it },
-            exit = fadeOut() + slideOutVertically { it },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = navBottom + 14.dp, start = 16.dp, end = 16.dp),
-        ) {
-            GlowSurface(
+        // Shared stepped pill progress bar (permanently composed for FloatingToolbar-parity motion).
+        if (effectivePages.size > 1) {
+            ViewerBottomProgressBar(
+                visible = showChrome && !pull.active && activeSinglePage == null,
                 backdrop = backdrop,
-                dark = dark,
+                dark = effectiveDarkChrome,
+                accent = accent,
+                currentPage = currentPage,
+                currentProgress = liveReadingProgress,
+                pageCount = effectivePages.size,
+                isRtl = false,
+                leftDelta = -1,
+                rightDelta = 1,
+                pageLabelForPage = { page -> "\u2066${page + 1} / ${effectivePages.size}\u2069" },
+                onScrubPositionLive = { scrubToPositionLive(it) },
+                onScrubFinished = { finishScrub(it) },
+                onTapStep = { tapJumpToStep(it) },
+                onStepDirection = { stepDiscretePage(it) },
+                touchHaptics = settingsState?.touchHaptics ?: true,
                 modifier = Modifier
-                    .widthIn(max = 420.dp)
-                    .height(64.dp),
-                shape = ThumbnailStripShape,
-                cornerWeight = 3f,
-                preset = SpotlightPreset.OpaqueMedium1,
-                blurRadius = 25f,
-                whiteMaterial = !dark,
-                toolbarMaterial = dark,
-                interactive = false,
-                foregroundComposition = true,
-            ) {
-                // Keep a uniform 8dp glass rim around the concentrically clipped (12dp)
-                // scrolling viewport so items never touch or protrude outside the 20dp pill.
-                LazyRow(
-                    state = thumbRowState,
-                    modifier = Modifier
-                        .padding(ThumbnailStripInset)
-                        .clip(ThumbnailShape),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    items(effectivePages.size, key = { "${it}:${effectivePages[it].originalUrl}" }) { index ->
-                        val selected = index == currentPage
-                        val page = effectivePages[index]
-                        Box(
-                            Modifier
-                                .width(34.dp)
-                                .height(48.dp)
-                                .graphicsLayer {
-                                    alpha = if (selected) 1f else 0.72f
-                                }
-                                .clip(ThumbnailShape)
-                                .then(
-                                    if (selected) Modifier.border(2.dp, accent, ThumbnailShape)
-                                    else Modifier,
-                                )
-                                .softClickable(haptic = HapticFeedbackType.SegmentTick) {
-                                    jumpToPage(index)
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = 12.dp,
+                        end = 12.dp,
+                        bottom = navBottom + if (immersive && Build.VERSION.SDK_INT >= 34) 84.dp else 14.dp,
+                    )
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth(),
+            )
+        }
+
+        if (immersive && Build.VERSION.SDK_INT >= 34) {
+            val toolbarItems = buildList {
+                if (engagement != null && isNumericArtworkId) {
+                    add(
+                        CouiFloatingToolbarItem(
+                            value = ImmersiveToolbarAction.FAVORITE,
+                            label = stringResource(
+                                when {
+                                    !isFavorite -> R.string.detail_favorite
+                                    isFavoritePrivate == true -> R.string.detail_favorited_private_short
+                                    else -> R.string.detail_favorited_short
                                 },
-                        ) {
-                            RetryableImage(
-                                url = page.regularUrl.ifBlank { page.originalUrl },
-                                contentDescription = stringResource(R.string.viewer_page_thumb_desc, index + 1),
-                                contentScale = ContentScale.Crop,
-                                darkPlaceholder = dark,
-                                placeholderColor = if (dark) Color(0x2EFFFFFF) else Color(0x18000000),
-                                allowRgb565 = true,
-                                maxDecodeSizePx = 160,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
+                            ),
+                            icon = if (isFavorite) CouiIcons.Filled.Favorite else CouiIcons.Outlined.Favorite,
+                            enabled = detail != null,
+                            iconTint = when {
+                                !isFavorite -> null
+                                isFavoritePrivate == true ->
+                                    if (effectiveDarkChrome) Color(0xFF9E66FF) else Color(0xFF8E44EC)
+                                else -> favoriteColor
+                            },
+                        ),
+                    )
                 }
+                add(
+                    CouiFloatingToolbarItem(
+                        value = ImmersiveToolbarAction.DOWNLOAD,
+                        label = stringResource(
+                            if (currentPageDownloaded) R.string.detail_action_downloaded
+                            else if (player != null) R.string.ugoira_save else R.string.viewer_save,
+                        ),
+                        icon = if (currentPageDownloaded) LucideThin.Check else LucideThin.Download,
+                        iconTint = if (currentPageDownloaded) accent else null,
+                    ),
+                )
+                if (isNumericArtworkId && onOpenComments != null) {
+                    add(
+                        CouiFloatingToolbarItem(
+                            value = ImmersiveToolbarAction.COMMENTS,
+                            label = stringResource(R.string.viewer_comments),
+                            icon = LucideThin.MessageCircle,
+                        ),
+                    )
+                }
+                if (artworkUrl != null) {
+                    add(
+                        CouiFloatingToolbarItem(
+                            value = ImmersiveToolbarAction.SHARE,
+                            label = stringResource(R.string.detail_action_share),
+                            icon = CouiIcons.Outlined.Share,
+                        ),
+                    )
+                }
+                if (isNumericArtworkId && onOpenDetail != null) {
+                    add(
+                        CouiFloatingToolbarItem(
+                            value = ImmersiveToolbarAction.DETAIL,
+                            label = stringResource(R.string.viewer_open_detail),
+                            icon = CouiIcons.Outlined.Info,
+                        ),
+                    )
+                }
+            }
+            if (toolbarItems.isNotEmpty()) {
+                FloatingToolbar(
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    items = toolbarItems,
+                    visible = showChrome && !pull.active,
+                    backdrop = backdrop,
+                    dark = effectiveDarkChrome,
+                    onItemClick = { action ->
+                        when (action) {
+                            ImmersiveToolbarAction.FAVORITE -> toggleFavorite()
+                            ImmersiveToolbarAction.DOWNLOAD -> saveCurrent()
+                            ImmersiveToolbarAction.COMMENTS -> onOpenComments?.invoke(
+                                if (detail?.illustType == 1) "manga" else "illust",
+                                detail?.userId?.takeIf { it.isNotBlank() },
+                                detail?.commentsDisabled == true,
+                            )
+                            ImmersiveToolbarAction.SHARE -> artworkUrl?.let { url ->
+                                val text = shareText ?: url
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                context.startActivity(Intent.createChooser(send, null))
+                            }
+                            ImmersiveToolbarAction.DETAIL -> onOpenDetail?.invoke()
+                        }
+                    },
+                )
             }
         }
     }
@@ -1272,7 +1594,7 @@ private fun SeamlessPage(
 }
 
 @Composable
-private fun ZoomableImage(
+internal fun ZoomableImage(
     page: IllustPage,
     isCurrentPage: Boolean,
     dark: Boolean,
@@ -1282,8 +1604,17 @@ private fun ZoomableImage(
     modifier: Modifier = Modifier,
     player: UgoiraPlayback? = null,
     fallbackPainter: Painter? = null,
+    isChromeVisible: Boolean = false,
+    onTapPosition: ((Offset, IntSize) -> Unit)? = null,
+    shouldFireTapImmediately: ((Offset, IntSize) -> Boolean)? = null,
+    allowDoubleTapAt: ((Offset, IntSize) -> Boolean)? = null,
+    onPullStart: (() -> Unit)? = null,
+    onPullDelta: ((Offset) -> Unit)? = null,
+    onPullEnd: ((velocity: Offset) -> Unit)? = null,
+    isPullRebounding: () -> Boolean = { false },
 ) {
     val feedback = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var targetScale by remember(page.originalUrl) { mutableFloatStateOf(1f) }
     var targetOffset by remember(page.originalUrl) { mutableStateOf(Offset.Zero) }
     var gestureActive by remember(page.originalUrl) { mutableStateOf(false) }
@@ -1293,6 +1624,7 @@ private fun ZoomableImage(
             if (page.width > 0 && page.height > 0) IntSize(page.width, page.height) else IntSize.Zero,
         )
     }
+    var flingJob by remember(page.originalUrl) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     val scale by animateFloatAsState(
         targetValue = targetScale,
@@ -1307,6 +1639,14 @@ private fun ZoomableImage(
 
     val latestZoomChanged by rememberUpdatedState(onZoomChanged)
     val latestToggleChrome by rememberUpdatedState(onToggleChrome)
+    val latestIsChromeVisible by rememberUpdatedState(isChromeVisible)
+    val latestOnTapPosition by rememberUpdatedState(onTapPosition)
+    val latestShouldFireTapImmediately by rememberUpdatedState(shouldFireTapImmediately)
+    val latestAllowDoubleTapAt by rememberUpdatedState(allowDoubleTapAt)
+    val latestOnPullStart by rememberUpdatedState(onPullStart)
+    val latestOnPullDelta by rememberUpdatedState(onPullDelta)
+    val latestOnPullEnd by rememberUpdatedState(onPullEnd)
+    val latestIsPullRebounding by rememberUpdatedState(isPullRebounding)
 
     LaunchedEffect(targetScale) {
         latestZoomChanged(targetScale > ZOOM_ACTIVE_EPSILON)
@@ -1315,6 +1655,7 @@ private fun ZoomableImage(
     // Reset zoom cleanly when swiping away from a zoomed page.
     LaunchedEffect(isCurrentPage) {
         if (!isCurrentPage && targetScale > ZOOM_ACTIVE_EPSILON) {
+            flingJob?.cancel()
             gestureActive = false
             targetScale = 1f
             targetOffset = Offset.Zero
@@ -1327,36 +1668,55 @@ private fun ZoomableImage(
             .onSizeChanged { bounds = it }
             .pointerInput(page.originalUrl) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    flingJob?.cancel()
                     var zooming = false
                     var panning = false
+                    var pulling = false
                     var totalPan = Offset.Zero
                     val touchSlop = viewConfiguration.touchSlop
+                    val panTracker = VelocityTracker()
+                    val pullTracker = VelocityTracker()
+                    panTracker.addPosition(down.uptimeMillis, down.position)
+                    pullTracker.addPosition(down.uptimeMillis, down.position)
                     try {
                         do {
                             val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } >= 2) {
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2 && !pulling) {
                                 zooming = true
                             }
                             if (zooming) {
                                 gestureActive = true
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
                                 val nextScale = (targetScale * zoomChange).coerceIn(1f, MAX_ZOOM_SCALE)
+                                targetOffset = focalPinchOffset(
+                                    centroid = if (centroid.isSpecified) centroid else Offset(bounds.width / 2f, bounds.height / 2f),
+                                    pan = panChange,
+                                    currentScale = targetScale,
+                                    nextScale = nextScale,
+                                    currentOffset = targetOffset,
+                                    container = bounds,
+                                    image = intrinsicImageSize,
+                                )
                                 targetScale = nextScale
-                                targetOffset = if (nextScale > ZOOM_ACTIVE_EPSILON) {
-                                    clampZoomOffset(
-                                        offset = targetOffset + panChange,
-                                        scale = nextScale,
-                                        container = bounds,
-                                        image = intrinsicImageSize,
-                                    )
-                                } else {
-                                    Offset.Zero
-                                }
                                 event.changes.forEach { it.consume() }
+                            } else if (pulling) {
+                                val change = event.changes.firstOrNull { it.pressed }
+                                if (change != null) {
+                                    pullTracker.addPosition(change.uptimeMillis, change.position)
+                                    val delta = change.position - change.previousPosition
+                                    latestOnPullDelta?.invoke(delta)
+                                    change.consume()
+                                }
                             } else if (targetScale > ZOOM_ACTIVE_EPSILON) {
                                 // Leave sub-slop single-finger taps unconsumed so detectTapGestures receives 2nd/3rd double-taps & chrome taps.
+                                val change = event.changes.firstOrNull { it.pressed }
+                                if (change != null) {
+                                    panTracker.addPosition(change.uptimeMillis, change.position)
+                                }
                                 val panChange = event.calculatePan()
                                 totalPan += panChange
                                 if (!panning && totalPan.getDistance() > touchSlop) {
@@ -1372,11 +1732,58 @@ private fun ZoomableImage(
                                     )
                                     event.changes.forEach { it.consume() }
                                 }
+                            } else if (latestOnPullStart != null && pressedCount == 1) {
+                                val change = event.changes.firstOrNull { it.pressed }
+                                if (change != null) {
+                                    pullTracker.addPosition(change.uptimeMillis, change.position)
+                                    val delta = change.position - change.previousPosition
+                                    totalPan += delta
+                                    val canGrab = if (latestIsPullRebounding()) {
+                                        shouldGrabReboundingPull(totalPan, touchSlop)
+                                    } else {
+                                        totalPan.y > touchSlop && totalPan.y > abs(totalPan.x) * 1.25f
+                                    }
+                                    if (canGrab) {
+                                        pulling = true
+                                        latestOnPullStart?.invoke()
+                                        latestOnPullDelta?.invoke(totalPan)
+                                        change.consume()
+                                    }
+                                }
                             }
                         } while (event.changes.any { it.pressed })
                     } finally {
                         gestureActive = false
-                        if (targetScale < MICRO_ZOOM_RESET_THRESHOLD) {
+                        if (pulling) {
+                            val vel = pullTracker.calculateVelocity()
+                            latestOnPullEnd?.invoke(Offset(vel.x, vel.y))
+                        } else if (panning && targetScale > ZOOM_ACTIVE_EPSILON) {
+                            val velocity = panTracker.calculateVelocity()
+                            val speed = Offset(velocity.x, velocity.y).getDistance()
+                            if (speed > 120f) {
+                                val start = targetOffset
+                                val decay = exponentialDecay<Offset>(frictionMultiplier = 1.6f)
+                                val scaleSnapshot = targetScale
+                                flingJob = scope.launch {
+                                    gestureActive = true
+                                    try {
+                                        val anim = Animatable(start, Offset.VectorConverter)
+                                        anim.animateDecay(Offset(velocity.x, velocity.y), decay) {
+                                            val clamped = clampZoomOffset(value, scaleSnapshot, bounds, intrinsicImageSize)
+                                            targetOffset = clamped
+                                            if (clamped != value) {
+                                                // Stop cleanly when both axes hit their clamp bounds.
+                                                val hitX = clamped.x != value.x
+                                                val hitY = clamped.y != value.y
+                                                if (hitX && hitY) throw kotlinx.coroutines.CancellationException()
+                                            }
+                                        }
+                                    } finally {
+                                        gestureActive = false
+                                    }
+                                }
+                            }
+                        } else if (targetScale < MICRO_ZOOM_RESET_THRESHOLD) {
                             targetScale = 1f
                             targetOffset = Offset.Zero
                         }
@@ -1384,12 +1791,25 @@ private fun ZoomableImage(
                 }
             }
             .pointerInput(page.originalUrl) {
-                detectTapGestures(
-                    onTap = {
+                detectFastViewerTapGestures(
+                    shouldFireTapImmediately = { pos ->
+                        latestIsChromeVisible ||
+                            (latestShouldFireTapImmediately?.invoke(pos, bounds) == true && targetScale <= ZOOM_ACTIVE_EPSILON)
+                    },
+                    allowDoubleTapAt = { pos ->
+                        targetScale > ZOOM_ACTIVE_EPSILON || (latestAllowDoubleTapAt?.invoke(pos, bounds) ?: true)
+                    },
+                    onTap = { tapPos ->
                         feedback.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                        latestToggleChrome()
+                        val handler = latestOnTapPosition
+                        if (handler != null && targetScale <= ZOOM_ACTIVE_EPSILON) {
+                            handler(tapPos, bounds)
+                        } else {
+                            latestToggleChrome()
+                        }
                     },
                     onDoubleTap = { tapPos ->
+                        flingJob?.cancel()
                         feedback.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                         gestureActive = false
                         val nextScale = nextDoubleTapZoomScale(targetScale)
@@ -1422,6 +1842,7 @@ private fun ZoomableImage(
             previewUrl = page.regularUrl,
             originalUrl = if (player == null) page.originalUrl else page.regularUrl.ifBlank { page.originalUrl },
             darkPlaceholder = dark,
+            transparentCanvas = true,
             fallbackPainter = fallbackPainter,
             onIntrinsicSize = { size ->
                 if (intrinsicImageSize.width <= 0 || intrinsicImageSize.height <= 0) {
@@ -1445,18 +1866,19 @@ private fun ZoomableImage(
 }
 
 @Composable
-private fun ViewerImage(
+internal fun ViewerImage(
     previewUrl: String,
     originalUrl: String,
     darkPlaceholder: Boolean,
     onIntrinsicSize: (IntSize) -> Unit,
     fallbackPainter: Painter? = null,
+    transparentCanvas: Boolean = false,
     modifier: Modifier = Modifier,
     imageModifier: Modifier = Modifier.fillMaxSize(),
 ) {
     val context = LocalContext.current
     var attempt by remember(originalUrl) { mutableIntStateOf(0) }
-    val canvasColor = if (darkPlaceholder) Color.Black else Color.White
+    val canvasColor = if (transparentCanvas) Color.Transparent else if (darkPlaceholder) Color.Black else Color.White
     val placeholderColor = if (darkPlaceholder) Color(0xFF121212) else Color(0xFFF0F1F2)
     val imageBackdrop = rememberCouiBackdrop()
 
@@ -1582,26 +2004,6 @@ private fun ViewerImage(
     }
 }
 
-@Composable
-private fun ViewerLoadingSpinner(
-    backdrop: CouiBackdrop,
-    dark: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    FloatingArcLoadingSpinner(
-        backdrop = backdrop,
-        dark = dark,
-        contentDescription = stringResource(R.string.viewer_loading_original),
-        modifier = modifier,
-    )
-}
-
-/**
- * Computes (startAngle, sweepAngle) over a normalized [0f, 1f] cycle so that both
- * angle (modulo 360) and arc length wrap smoothly with zero end-of-cycle jump.
- */
-internal fun viewerSpinnerArc(phase: Float): Pair<Float, Float> = computeArcSpinnerAngles(phase)
-
 internal data class VerticalJumpTarget(val index: Int, val scrollOffsetPx: Int)
 
 internal fun computeVerticalJumpTarget(
@@ -1633,20 +2035,6 @@ internal fun computeVerticalJumpTarget(
         }
     }
     return VerticalJumpTarget(index = 0, scrollOffsetPx = 0)
-}
-
-internal fun fittedImageSize(container: IntSize, image: IntSize): Size {
-    if (container.width <= 0 || container.height <= 0) return Size.Zero
-    if (image.width <= 0 || image.height <= 0) {
-        return Size(container.width.toFloat(), container.height.toFloat())
-    }
-    val boxRatio = container.width.toFloat() / container.height.toFloat()
-    val imgRatio = image.width.toFloat() / image.height.toFloat()
-    return if (imgRatio > boxRatio) {
-        Size(container.width.toFloat(), container.width.toFloat() / imgRatio)
-    } else {
-        Size(container.height.toFloat() * imgRatio, container.height.toFloat())
-    }
 }
 
 internal fun clampZoomOffset(
@@ -1701,6 +2089,24 @@ internal fun pickCenteredVerticalPage(
         val (offset, size) = bounds
         abs((offset + size / 2) - viewportCenter)
     }?.first ?: fallback
+}
+
+internal fun focalPinchOffset(
+    centroid: Offset,
+    pan: Offset,
+    currentScale: Float,
+    nextScale: Float,
+    currentOffset: Offset,
+    container: IntSize,
+    image: IntSize,
+): Offset {
+    if (nextScale <= ZOOM_ACTIVE_EPSILON) return Offset.Zero
+    if (container.width <= 0 || container.height <= 0) return currentOffset + pan
+    val safeCur = currentScale.coerceAtLeast(1f)
+    val center = Offset(container.width * 0.5f, container.height * 0.5f)
+    val unscaledFocus = (centroid - center - currentOffset) / safeCur
+    val raw = (centroid + pan - center) - unscaledFocus * nextScale
+    return clampZoomOffset(raw, nextScale, container, image)
 }
 
 private fun Context.findActivity(): Activity? {

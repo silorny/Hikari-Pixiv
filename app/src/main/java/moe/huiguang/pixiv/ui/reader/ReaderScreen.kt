@@ -553,6 +553,7 @@ fun ReaderScreen(
         service = translation,
         config = state.translationConfig,
         anchorBlockIndex = translationAnchorBlock,
+        officialTitle = work.officialTranslation?.title,
     )
     val untitledTitle = stringResource(R.string.untitled_work)
     val translationsSnapshot = novelTranslator.translatedBlocks.toMap()
@@ -3528,7 +3529,7 @@ private fun ReaderBottomProgressBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         CircleTopBarButton(
-            icon = CouiIcons.Filled.Back,
+            icon = LucideThin.ChevronLeft,
             contentDescription = stringResource(R.string.reader_progress_prev_step),
             onClick = {
                 bubbleAnchorToThumb = false
@@ -3651,7 +3652,7 @@ private fun ReaderBottomProgressBar(
             }
         }
         CircleTopBarButton(
-            icon = CouiIcons.Filled.Next,
+            icon = LucideThin.ChevronRight,
             contentDescription = stringResource(R.string.reader_progress_next_step),
             onClick = {
                 bubbleAnchorToThumb = false

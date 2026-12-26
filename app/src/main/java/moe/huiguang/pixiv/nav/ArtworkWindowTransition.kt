@@ -200,7 +200,11 @@ internal class ArtworkWindowTransition {
     }
 
     fun open(
-        host: HikariActivity, route: Route, source: ArtworkAnchor?, fallback: () -> Unit,
+        host: HikariActivity,
+        route: Route,
+        source: ArtworkAnchor?,
+        viewerReturnKey: Long = 0L,
+        fallback: () -> Unit,
     ) {
         if (pending) return
         if (!host.hasWindowFocus()) return fallback()
@@ -270,7 +274,13 @@ internal class ArtworkWindowTransition {
             frame.reservation.submitted(SystemClock.uptimeMillis())
             target.rememberLanding(area)
             active[key] = target
-            val intent = PageActivity.intent(host, route).putExtra(KEY, key)
+            val intent = PageActivity.intent(host, route)
+                .putExtra(KEY, key)
+                .apply {
+                    if (viewerReturnKey != 0L) {
+                        putExtra(PageActivity.EXTRA_VIEWER_RETURN_KEY, viewerReturnKey)
+                    }
+                }
             try {
                 // Launch immediately. Start the bar's clock when the ROM starts moving the image.
                 // An unobstructed follow-up tap also supersedes the previous return.
@@ -415,6 +425,9 @@ internal class ArtworkWindowTransition {
             syncedPage = page
             return true
         }
+
+        fun resolveReturnAnchor(page: Int?): ArtworkAnchor? =
+            if (openedPage != null && page != null) cover.get() ?: source.get() else source.get()
 
         private fun landingBounds(current: Area): Rect? {
             val saved = landing ?: return current.bounds
@@ -637,6 +650,43 @@ internal class ArtworkWindowTransition {
             val target = active.remove(key) ?: return
             target.host.get()?.avoidance?.finish(key)
             target.clearFrame()
+        }
+
+        /**
+         * Detaches any active SharedView transition and forces system close behavior
+         * so an opaque pull-to-dismiss exit never replays a conflicting ROM return animation.
+         */
+        fun suppressReturnForPullDismiss(activity: Activity) {
+            val key = activity.intent?.getLongExtra(KEY, 0L) ?: 0L
+            if (key != 0L) {
+                val target = active.remove(key)
+                target?.host?.get()?.avoidance?.snapReset()
+                target?.clearFrame()
+            }
+            guarded {
+                if (ViewAnimationManager.isViewAnimationSupported() <= 0) return@guarded
+                val modes = ViewAnimationManager.getViewAnimationExtras()?.get(ViewAnimationExtras.EXTRA_BACK_ANIM_TYPE)
+                    ?: return@guarded
+                if (!supports(modes, "VIEW_ANIM_FOLLOW_SYSTEM")) return@guarded
+                val config = ViewAnimationConfig().setBackAnimType(ViewAnimationType.VIEW_ANIM_FOLLOW_SYSTEM)
+                ViewAnimationManager.overrideViewAnimationTransition(activity, config.toBundle())
+            }
+        }
+
+        /**
+         * Returns the underlying host anchor rect in window pixel coordinates without
+         * detaching the transition record, allowing interactive pull-to-dismiss to fly
+         * toward the exact target while preserving normal Back fallback on cancel.
+         */
+        fun peekReturnBoundsInWindow(activity: Activity): Rect? {
+            val key = activity.intent?.getLongExtra(KEY, 0L) ?: return null
+            if (key == 0L) return null
+            val target = active[key] ?: return null
+            val page = (activity as? PageActivity)?.visibleViewerPage
+            if (page != null) target.syncPage(page)
+            val anchor = target.resolveReturnAnchor(page) ?: return null
+            val bounds = target.area(anchor, returning = true)?.bounds ?: return null
+            return if (bounds.isEmpty) null else Rect(bounds)
         }
 
         fun beforeFinish(activity: Activity) {

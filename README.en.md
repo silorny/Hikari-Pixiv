@@ -115,7 +115,7 @@ Built natively with Jetpack Compose & [COUI-Kit](https://github.com/ItosEO/COUI-
 
 - **Requirements**: Android 14+ (`minSdk = 34`, `targetSdk = 37`)
 - **Application ID**: `moe.huiguang.pixiv`
-- **Current Version**: `0.4.0.2`
+- **Current Version**: `0.4.1`
 
 1. Download the signed `app-release.apk` from [GitHub Releases](https://github.com/silorny/Hikari-Pixiv/releases) and install it on your device.
 2. On first launch, review and accept the User Agreement & Privacy Notice to enable network access and optional background notification polling.
@@ -129,7 +129,7 @@ Built natively with Jetpack Compose & [COUI-Kit](https://github.com/ItosEO/COUI-
 <summary><strong>🔒 Privacy, Security & Domain Isolation</strong></summary>
 
 - **Startup Consent Gate**: Network loading and background polling stay blocked until the user explicitly accepts the User Agreement & Privacy Notice on first launch.
-- **Encrypted Credentials & Zero Cloud Backup**: Credentials are obtained via system browser / Chrome Custom Tabs without touching passwords; OAuth2 tokens, account identifiers, and compatible session tokens are encrypted via `AndroidKeyStore` (AES-256-GCM) in private storage. Signing out clears encrypted credentials, notification baselines, local favorites/following caches, account caches, and image/update caches. `allowBackup` and cross-device cloud extraction (`dataExtractionRules`) are disabled.
+- **Encrypted Credentials & Zero Cloud Backup**: Primary sign-in uses system browser / Chrome Custom Tabs for official Pixiv OAuth2 PKCE. Only when you explicitly opt in to bind a supplemental Web session (for Home R-18 mixing or the Web recommendation source) does a temporary embedded WebView visit `accounts.pixiv.net` under `FLAG_SECURE` and an HTTPS domain allowlist (manual `PHPSESSID` paste is also supported) without reading form passwords, wiping cookies/cache/storage immediately on finish. OAuth2 tokens, optional `PHPSESSID`, and account identifiers are encrypted via `AndroidKeyStore` (AES-256-GCM) in private storage. Signing out clears the account's encrypted credentials, per-account browsing history, notification baselines, local favorites/following caches, account caches, and image/update caches (guest browsing history and download queue remain on-device). `allowBackup` and cross-device cloud extraction (`dataExtractionRules`) are disabled.
 - **Strict Host Whitelisting & Header Stripping**: Pixiv Web `Cookie` headers are restricted to `pixiv.net`, `www.pixiv.net`, and `touch.pixiv.net`; OAuth/API tokens are bound to official Pixiv HTTPS endpoints with OAuth redirects disabled. Cross-site redirects or non-target hosts automatically strip `Cookie`, `Authorization`, `Referer`, `Accept-Language`, `Origin`, and `X-Csrf-Token`.
 - **Stateless Public Update Checks**: Developer profile display, manual update checks, and background release checks use an isolated stateless HTTP client to read GitHub (`api.github.com` / `github.com` / `*.githubusercontent.com`) with zero Pixiv `Referer`, cookies, or device/language tracking headers.
 - **In-App License Disclosures**: Full license texts (`MPL-2.0`, `Apache-2.0`, `BSD-3-Clause`, `ISC`, `MIT`, and `COUI-Kit NOTICE`) are bundled in `app/src/main/assets/licenses/` and viewable under **Settings → About → Open Source Licenses**, as well as in [`NOTICE`](NOTICE).

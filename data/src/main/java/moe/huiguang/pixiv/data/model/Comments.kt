@@ -32,6 +32,7 @@ data class PixivComment(
     val hasReplies: Boolean = false,
     val stampUrl: String = "",
     val stampId: Int? = null,
+    val officialTranslation: OfficialTextTranslation? = null,
 )
 
 /** Cursor page returned by the App API comment endpoints. */

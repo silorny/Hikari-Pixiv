@@ -555,6 +555,18 @@ fun HomeScreen(
     LaunchedEffect(settingsState.contentFilter) {
         vm.updateContentFilter(settingsState.contentFilter)
     }
+    val recommendR18State = Triple(
+        settingsState.showR18InRecommend,
+        settingsState.homeRecommendSource,
+        settingsState.session?.hasCookie == true,
+    )
+    var lastRecommendR18State by remember { mutableStateOf(recommendR18State) }
+    LaunchedEffect(recommendR18State, sessionId) {
+        if (recommendR18State != lastRecommendR18State) {
+            lastRecommendR18State = recommendR18State
+            vm.refresh(sessionId, activeSection = HOME_SECTION_RECOMMEND)
+        }
+    }
     val state by vm.state.collectAsState()
     val rankingBuckets by vm.rankingBuckets.collectAsState()
     val rankingErrors by vm.rankingErrors.collectAsState()

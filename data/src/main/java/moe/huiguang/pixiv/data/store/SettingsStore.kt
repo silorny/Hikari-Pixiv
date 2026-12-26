@@ -31,6 +31,7 @@ import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationTargetLanguage
+import moe.huiguang.pixiv.data.net.normalizeCookieHeader
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -71,6 +72,35 @@ enum class ThemeMode(val key: String) {
     companion object {
         fun fromKey(value: String?): ThemeMode =
             entries.firstOrNull { it.key == value } ?: SYSTEM
+    }
+}
+
+/** Data source for the signed-in Home "Recommended" waterfall stream. */
+enum class HomeRecommendSource(val key: String) {
+    APP("app"),
+    WEB("web"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): HomeRecommendSource =
+            entries.firstOrNull { it.key == key } ?: APP
+    }
+}
+
+/** Reading layout direction for the dedicated manga viewer. */
+enum class MangaReadingMode(val key: String) {
+    VERTICAL_STRIP("vertical"),
+    RTL_PAGER("rtl"),
+    LTR_PAGER("ltr"),
+    ;
+
+    val isVertical: Boolean
+        get() = this == VERTICAL_STRIP
+
+    companion object {
+        fun fromKey(key: String?, fallbackVertical: Boolean): MangaReadingMode =
+            entries.firstOrNull { it.key == key }
+                ?: if (fallbackVertical) VERTICAL_STRIP else RTL_PAGER
     }
 }
 
@@ -266,6 +296,8 @@ data class SettingsState(
     val aiFilter: ContentFilterPolicy = ContentFilterPolicy.SHOW,
     val recommendQuality: RecommendQualityLevel = RecommendQualityLevel.STANDARD,
     val hideBookmarkedInRecommend: Boolean = false,
+    val showR18InRecommend: Boolean = false,
+    val homeRecommendSource: HomeRecommendSource = HomeRecommendSource.APP,
     val waterfallQuality: ImageQuality = ImageQuality.LOW,
     val listQuality: ImageQuality = ImageQuality.MEDIUM,
     val detailQuality: ImageQuality = ImageQuality.MEDIUM,
@@ -296,6 +328,16 @@ data class SettingsState(
     val tagShareFormat: String = "",
     val skippedUpdateTag: String = "",
     val viewerVertical: Boolean = true,
+    val mangaViewerVertical: Boolean = true,
+    val mangaReadingMode: MangaReadingMode = MangaReadingMode.VERTICAL_STRIP,
+    val mangaPageGap: Boolean = false,
+    val mangaDoublePage: Boolean = false,
+    val mangaCoverSolo: Boolean = true,
+    val mangaTapToTurn: Boolean = true,
+    val mangaVolumeKeyPaging: Boolean = false,
+    val mangaKeepScreenOn: Boolean = false,
+    val mangaShowPageIndicator: Boolean = true,
+    val mangaDimOverlay: Float = 0f,
     val developerModeEnabled: Boolean = false,
     val showFollowingAuthorWorks: Boolean = true,
     val notifFollowedYou: Boolean = true,
@@ -327,6 +369,7 @@ data class SettingsState(
     val searchMinBookmarks: Int = 0,
     val searchHistoryFilter: Int = 0,
     val historyFilter: Int = 0,
+    val historySortAscending: Boolean = false,
     val downloadHistoryFilter: Int = 0,
     val translationProvider: TranslationProvider = TranslationProvider.OFF,
     val translationTargetLanguage: TranslationTargetLanguage = TranslationTargetLanguage.FOLLOW_APP,
@@ -345,7 +388,8 @@ data class SettingsState(
     val translationCommentEngine: TranslationProvider = TranslationProvider.GOOGLE,
     val translateNovelTitle: Boolean = false,
     val autoTranslate: Boolean = false,
-    val translationFallback: TranslationProvider = TranslationProvider.GOOGLE,
+    val preferPixivOfficialTranslation: Boolean = true,
+    val translationFallback: TranslationProvider = TranslationProvider.OFF,
     val immersiveViewingMask: Int = ImmersiveViewingMask.NONE,
     val webdavServerUrl: String = "",
     val webdavUsername: String = "",
@@ -377,6 +421,7 @@ data class SettingsState(
             llmModel = translationLlmModel,
             llmSystemPrompt = translationLlmPrompt,
             autoTranslate = autoTranslate,
+            preferPixivOfficial = preferPixivOfficialTranslation,
             fallbackProvider = translationFallback,
             novelEngine = translationNovelEngine,
             titleEngine = translationTitleEngine,
@@ -548,7 +593,7 @@ class SettingsStore(private val store: KeyValueStore) {
         val metadataSynced = tokens.hasUserMetadata || existing?.metadataSynced == true
         val updatedAccount = StoredAccount(
             userId = tokens.userId,
-            cookie = "",
+            cookie = existing?.cookie.orEmpty(),
             accessToken = tokens.accessToken,
             refreshToken = tokens.refreshToken,
             expiresAtMillis = tokens.expiresAtMillis,
@@ -758,6 +803,72 @@ class SettingsStore(private val store: KeyValueStore) {
         )
     }
 
+    /**
+     * Attaches or replaces a supplemental web `PHPSESSID` cookie on an existing account
+     * without disturbing its OAuth2 tokens (used for dual-API R-18 Home recommendations).
+     */
+    @Synchronized
+    fun saveSupplementalWebCookie(userId: String, rawCookie: String): Boolean {
+        val normalized = normalizeCookieHeader(rawCookie).takeIf { it.isNotBlank() } ?: return false
+        val existing = _state.value.accounts.firstOrNull { it.userId == userId } ?: return false
+        val updated = existing.copy(cookie = normalized)
+        val nextAccounts = upsertAccount(_state.value.accounts, updated)
+        persistAccounts(nextAccounts)
+        if (_state.value.session?.userId == userId) {
+            persistActiveSessionKeys(updated)
+            val nextSession = updated.toSession()
+            publishSession(nextSession)
+            _state.value = _state.value.copy(
+                session = nextSession,
+                accounts = nextAccounts,
+            )
+        } else {
+            _state.value = _state.value.copy(accounts = nextAccounts)
+        }
+        return true
+    }
+
+    /**
+     * Clears only the supplemental web cookie on an OAuth2 account, keeping the OAuth2
+     * session active. Refuses to clear cookie-only accounts so they are never signed out.
+     */
+    @Synchronized
+    fun clearSupplementalWebCookie(userId: String): Boolean {
+        val existing = _state.value.accounts.firstOrNull { it.userId == userId } ?: return false
+        if (!existing.isOAuth) return false
+        val updated = existing.copy(cookie = "")
+        val nextAccounts = upsertAccount(_state.value.accounts, updated)
+        persistAccounts(nextAccounts)
+        if (_state.value.session?.userId == userId) {
+            persistActiveSessionKeys(updated)
+            val nextSession = updated.toSession()
+            publishSession(nextSession)
+            store.putBoolean(KEY_SHOW_R18_IN_RECOMMEND, false)
+            store.putString(KEY_HOME_RECOMMEND_SOURCE, HomeRecommendSource.APP.key)
+            _state.value = _state.value.copy(
+                session = nextSession,
+                accounts = nextAccounts,
+                showR18InRecommend = false,
+                homeRecommendSource = HomeRecommendSource.APP,
+            )
+        } else {
+            _state.value = _state.value.copy(accounts = nextAccounts)
+        }
+        return true
+    }
+
+    @Synchronized
+    fun setShowR18InRecommend(enabled: Boolean) {
+        store.putBoolean(KEY_SHOW_R18_IN_RECOMMEND, enabled)
+        updatePreference("showR18InRecommend", _state.value.copy(showR18InRecommend = enabled))
+    }
+
+    @Synchronized
+    fun setHomeRecommendSource(source: HomeRecommendSource) {
+        store.putString(KEY_HOME_RECOMMEND_SOURCE, source.key)
+        updatePreference("homeRecommendSource", _state.value.copy(homeRecommendSource = source))
+    }
+
     private fun upsertAccount(list: List<StoredAccount>, account: StoredAccount): List<StoredAccount> {
         val existingIdx = list.indexOfFirst { it.userId == account.userId }
         return if (existingIdx >= 0) {
@@ -775,7 +886,11 @@ class SettingsStore(private val store: KeyValueStore) {
             store.remove(KEY_USER_NAME)
         }
         if (account.isOAuth) {
-            store.remove(KEY_COOKIE)
+            if (account.cookie.isNotEmpty()) {
+                store.putString(KEY_COOKIE, account.cookie)
+            } else {
+                store.remove(KEY_COOKIE)
+            }
             store.putString(KEY_OAUTH_ACCESS_TOKEN, account.accessToken)
             store.putString(KEY_OAUTH_REFRESH_TOKEN, account.refreshToken)
             store.putString(KEY_OAUTH_EXPIRES_AT, account.expiresAtMillis.toString())
@@ -1071,6 +1186,11 @@ class SettingsStore(private val store: KeyValueStore) {
         val safe = filter and 63
         store.putString(KEY_HISTORY_MASK, safe.toString())
         _state.value = _state.value.copy(historyFilter = safe)
+    }
+
+    fun setHistorySortAscending(ascending: Boolean) {
+        store.putBoolean(KEY_HISTORY_SORT_ASCENDING, ascending)
+        _state.value = _state.value.copy(historySortAscending = ascending)
     }
 
     fun setDownloadHistoryFilter(filter: Int) {
@@ -1384,6 +1504,83 @@ class SettingsStore(private val store: KeyValueStore) {
     }
 
     @Synchronized
+    fun setMangaViewerVertical(vertical: Boolean) {
+        val nextMode = if (vertical) {
+            MangaReadingMode.VERTICAL_STRIP
+        } else if (_state.value.mangaReadingMode == MangaReadingMode.LTR_PAGER) {
+            MangaReadingMode.LTR_PAGER
+        } else {
+            MangaReadingMode.RTL_PAGER
+        }
+        store.putBoolean(KEY_MANGA_VIEWER_VERTICAL, vertical)
+        store.putString(KEY_MANGA_READING_MODE, nextMode.key)
+        updatePreference(
+            "mangaViewerVertical",
+            _state.value.copy(mangaViewerVertical = vertical, mangaReadingMode = nextMode),
+        )
+    }
+
+    @Synchronized
+    fun setMangaReadingMode(mode: MangaReadingMode) {
+        store.putString(KEY_MANGA_READING_MODE, mode.key)
+        store.putBoolean(KEY_MANGA_VIEWER_VERTICAL, mode.isVertical)
+        updatePreference(
+            "mangaReadingMode",
+            _state.value.copy(mangaReadingMode = mode, mangaViewerVertical = mode.isVertical),
+        )
+    }
+
+    @Synchronized
+    fun setMangaPageGap(enabled: Boolean) {
+        store.putBoolean(KEY_MANGA_PAGE_GAP, enabled)
+        updatePreference("mangaPageGap", _state.value.copy(mangaPageGap = enabled))
+    }
+
+    @Synchronized
+    fun setMangaDoublePage(enabled: Boolean) {
+        store.putBoolean(KEY_MANGA_DOUBLE_PAGE, enabled)
+        updatePreference("mangaDoublePage", _state.value.copy(mangaDoublePage = enabled))
+    }
+
+    @Synchronized
+    fun setMangaCoverSolo(enabled: Boolean) {
+        store.putBoolean(KEY_MANGA_COVER_SOLO, enabled)
+        updatePreference("mangaCoverSolo", _state.value.copy(mangaCoverSolo = enabled))
+    }
+
+    @Synchronized
+    fun setMangaTapToTurn(enabled: Boolean) {
+        store.putBoolean(KEY_MANGA_TAP_TO_TURN, enabled)
+        updatePreference("mangaTapToTurn", _state.value.copy(mangaTapToTurn = enabled))
+    }
+
+    @Synchronized
+    fun setMangaVolumeKeyPaging(enabled: Boolean) {
+        store.putBoolean(KEY_MANGA_VOLUME_KEY_PAGING, enabled)
+        updatePreference("mangaVolumeKeyPaging", _state.value.copy(mangaVolumeKeyPaging = enabled))
+    }
+
+    @Synchronized
+    fun setMangaKeepScreenOn(enabled: Boolean) {
+        store.putBoolean(KEY_MANGA_KEEP_SCREEN_ON, enabled)
+        updatePreference("mangaKeepScreenOn", _state.value.copy(mangaKeepScreenOn = enabled))
+    }
+
+    @Synchronized
+    fun setMangaShowPageIndicator(enabled: Boolean) {
+        store.putBoolean(KEY_MANGA_SHOW_PAGE_INDICATOR, enabled)
+        updatePreference("mangaShowPageIndicator", _state.value.copy(mangaShowPageIndicator = enabled))
+    }
+
+    @Synchronized
+    fun setMangaDimOverlay(value: Float) {
+        val clamped = value.coerceIn(0f, 0.65f)
+        val percent = kotlin.math.round(clamped * 100f).toInt().coerceIn(0, 65)
+        store.putString(KEY_MANGA_DIM_OVERLAY, percent.toString())
+        updatePreference("mangaDimOverlay", _state.value.copy(mangaDimOverlay = percent / 100f))
+    }
+
+    @Synchronized
     fun setTranslationProvider(provider: TranslationProvider) {
         store.putString(KEY_TRANSLATION_PROVIDER, provider.key)
         updatePreference("translationProvider", _state.value.copy(translationProvider = provider))
@@ -1436,6 +1633,15 @@ class SettingsStore(private val store: KeyValueStore) {
     fun setAutoTranslate(enabled: Boolean) {
         store.putBoolean(KEY_AUTO_TRANSLATE, enabled)
         updatePreference("autoTranslate", _state.value.copy(autoTranslate = enabled))
+    }
+
+    @Synchronized
+    fun setPreferPixivOfficialTranslation(enabled: Boolean) {
+        store.putBoolean(KEY_TRANSLATION_PREFER_OFFICIAL, enabled)
+        updatePreference(
+            "preferPixivOfficialTranslation",
+            _state.value.copy(preferPixivOfficialTranslation = enabled),
+        )
     }
 
     @Synchronized
@@ -1594,6 +1800,15 @@ class SettingsStore(private val store: KeyValueStore) {
             put("authorShareFormat", s.authorShareFormat)
             put("tagShareFormat", s.tagShareFormat)
             put("viewerVertical", s.viewerVertical)
+            put("mangaViewerVertical", s.mangaViewerVertical)
+            put("mangaReadingMode", s.mangaReadingMode.key)
+            put("mangaPageGap", s.mangaPageGap)
+            put("mangaDoublePage", s.mangaDoublePage)
+            put("mangaCoverSolo", s.mangaCoverSolo)
+            put("mangaTapToTurn", s.mangaTapToTurn)
+            put("mangaVolumeKeyPaging", s.mangaVolumeKeyPaging)
+            put("mangaKeepScreenOn", s.mangaKeepScreenOn)
+            put("mangaShowPageIndicator", s.mangaShowPageIndicator)
             put("showFollowingAuthorWorks", s.showFollowingAuthorWorks)
             put("autoFollowOnBookmark", s.autoFollowOnBookmark)
             put("autoDownloadOnBookmark", s.autoDownloadOnBookmark)
@@ -1618,6 +1833,7 @@ class SettingsStore(private val store: KeyValueStore) {
             put("translateNovelTitle", s.translateNovelTitle)
             put("translationFallback", s.translationFallback.key)
             put("autoTranslate", s.autoTranslate)
+            put("preferPixivOfficialTranslation", s.preferPixivOfficialTranslation)
             put("reader", JSONObject().apply {
                 put("fontSize", r.fontSize)
                 put("weight", r.weight)
@@ -1694,6 +1910,19 @@ class SettingsStore(private val store: KeyValueStore) {
         if (json.has("authorShareFormat")) setAuthorShareFormat(json.optString("authorShareFormat"))
         if (json.has("tagShareFormat")) setTagShareFormat(json.optString("tagShareFormat"))
         if (json.has("viewerVertical")) setViewerVertical(json.optBoolean("viewerVertical"))
+        if (json.has("mangaViewerVertical")) setMangaViewerVertical(json.optBoolean("mangaViewerVertical"))
+        if (json.has("mangaReadingMode")) {
+            setMangaReadingMode(
+                MangaReadingMode.fromKey(json.optString("mangaReadingMode"), current.mangaViewerVertical),
+            )
+        }
+        if (json.has("mangaPageGap")) setMangaPageGap(json.optBoolean("mangaPageGap"))
+        if (json.has("mangaDoublePage")) setMangaDoublePage(json.optBoolean("mangaDoublePage"))
+        if (json.has("mangaCoverSolo")) setMangaCoverSolo(json.optBoolean("mangaCoverSolo"))
+        if (json.has("mangaTapToTurn")) setMangaTapToTurn(json.optBoolean("mangaTapToTurn"))
+        if (json.has("mangaVolumeKeyPaging")) setMangaVolumeKeyPaging(json.optBoolean("mangaVolumeKeyPaging"))
+        if (json.has("mangaKeepScreenOn")) setMangaKeepScreenOn(json.optBoolean("mangaKeepScreenOn"))
+        if (json.has("mangaShowPageIndicator")) setMangaShowPageIndicator(json.optBoolean("mangaShowPageIndicator"))
         if (json.has("showFollowingAuthorWorks")) setShowFollowingAuthorWorks(json.optBoolean("showFollowingAuthorWorks"))
         if (json.has("autoFollowOnBookmark")) setAutoFollowOnBookmark(json.optBoolean("autoFollowOnBookmark"))
         if (json.has("autoDownloadOnBookmark")) setAutoDownloadOnBookmark(json.optBoolean("autoDownloadOnBookmark"))
@@ -1721,6 +1950,9 @@ class SettingsStore(private val store: KeyValueStore) {
         if (json.has("translateNovelTitle")) setTranslateNovelTitle(json.optBoolean("translateNovelTitle"))
         if (json.has("translationFallback")) setTranslationFallback(TranslationProvider.fromKey(json.optString("translationFallback")))
         if (json.has("autoTranslate")) setAutoTranslate(json.optBoolean("autoTranslate"))
+        if (json.has("preferPixivOfficialTranslation")) {
+            setPreferPixivOfficialTranslation(json.optBoolean("preferPixivOfficialTranslation", true))
+        }
         json.optJSONObject("reader")?.let { r ->
             if (r.has("fontSize")) setReaderFontSize(r.optInt("fontSize", 17))
             if (r.has("weight")) setReaderWeight(r.optInt("weight", 400))
@@ -2329,6 +2561,8 @@ class SettingsStore(private val store: KeyValueStore) {
         val aiFilter = ContentFilterPolicy.fromKey(store.getString(KEY_AI_POLICY)) ?: ContentFilterPolicy.SHOW
         val recommendQuality = RecommendQualityLevel.fromKey(store.getString(KEY_RECOMMEND_QUALITY))
         val hideBookmarkedInRecommend = store.getBoolean(KEY_HIDE_BOOKMARKED_IN_RECOMMEND, false)
+        val showR18InRecommend = store.getBoolean(KEY_SHOW_R18_IN_RECOMMEND, false)
+        val homeRecommendSource = HomeRecommendSource.fromKey(store.getString(KEY_HOME_RECOMMEND_SOURCE))
         return SettingsState(
             session = session,
             sessionUserName = resolvedUserName,
@@ -2338,6 +2572,8 @@ class SettingsStore(private val store: KeyValueStore) {
             aiFilter = aiFilter,
             recommendQuality = recommendQuality,
             hideBookmarkedInRecommend = hideBookmarkedInRecommend,
+            showR18InRecommend = showR18InRecommend,
+            homeRecommendSource = homeRecommendSource,
             waterfallQuality = ImageQuality.coerceCardQuality(
                 ImageQuality.fromKey(store.getString(KEY_WATERFALL_QUALITY), ImageQuality.LOW),
             ),
@@ -2373,6 +2609,32 @@ class SettingsStore(private val store: KeyValueStore) {
             tagShareFormat = store.getString(KEY_TAG_SHARE_FORMAT).orEmpty(),
             skippedUpdateTag = store.getString(KEY_SKIPPED_UPDATE_TAG).orEmpty(),
             viewerVertical = store.getBoolean(KEY_VIEWER_VERTICAL, true),
+            mangaViewerVertical = run {
+                val fallbackVertical = runCatching {
+                    store.getBoolean(KEY_MANGA_VIEWER_VERTICAL, store.getBoolean(KEY_VIEWER_VERTICAL, true))
+                }.getOrElse {
+                    store.getString(KEY_MANGA_VIEWER_VERTICAL)?.toBooleanStrictOrNull()
+                        ?: store.getBoolean(KEY_VIEWER_VERTICAL, true)
+                }
+                MangaReadingMode.fromKey(store.getString(KEY_MANGA_READING_MODE), fallbackVertical).isVertical
+            },
+            mangaReadingMode = run {
+                val fallbackVertical = runCatching {
+                    store.getBoolean(KEY_MANGA_VIEWER_VERTICAL, store.getBoolean(KEY_VIEWER_VERTICAL, true))
+                }.getOrElse {
+                    store.getString(KEY_MANGA_VIEWER_VERTICAL)?.toBooleanStrictOrNull()
+                        ?: store.getBoolean(KEY_VIEWER_VERTICAL, true)
+                }
+                MangaReadingMode.fromKey(store.getString(KEY_MANGA_READING_MODE), fallbackVertical)
+            },
+            mangaPageGap = store.getBoolean(KEY_MANGA_PAGE_GAP, false),
+            mangaDoublePage = store.getBoolean(KEY_MANGA_DOUBLE_PAGE, false),
+            mangaCoverSolo = store.getBoolean(KEY_MANGA_COVER_SOLO, true),
+            mangaTapToTurn = store.getBoolean(KEY_MANGA_TAP_TO_TURN, true),
+            mangaVolumeKeyPaging = store.getBoolean(KEY_MANGA_VOLUME_KEY_PAGING, false),
+            mangaKeepScreenOn = store.getBoolean(KEY_MANGA_KEEP_SCREEN_ON, false),
+            mangaShowPageIndicator = store.getBoolean(KEY_MANGA_SHOW_PAGE_INDICATOR, true),
+            mangaDimOverlay = (readInt(KEY_MANGA_DIM_OVERLAY, 0).coerceIn(0, 65)) / 100f,
             developerModeEnabled = store.getBoolean(KEY_DEVELOPER_MODE, false),
             showFollowingAuthorWorks = store.getBoolean(KEY_SHOW_FOLLOWING_AUTHOR_WORKS, true),
             notifFollowedYou = store.getBoolean(KEY_NOTIF_FOLLOWED_YOU, true),
@@ -2419,6 +2681,9 @@ class SettingsStore(private val store: KeyValueStore) {
                 3 -> 4 // Legacy page 3 was novels, not illustrations + manga.
                 else -> 0
             }) and 63,
+            historySortAscending = runCatching {
+                store.getBoolean(KEY_HISTORY_SORT_ASCENDING, false)
+            }.getOrDefault(false),
             downloadHistoryFilter = readInt(KEY_DOWNLOAD_HISTORY_FILTER, 0).coerceIn(0, 2),
             translationProvider = TranslationProvider.fromKey(store.getString(KEY_TRANSLATION_PROVIDER)),
             translationTargetLanguage = TranslationTargetLanguage.fromKey(store.getString(KEY_TRANSLATION_TARGET_LANG)),
@@ -2442,8 +2707,9 @@ class SettingsStore(private val store: KeyValueStore) {
                 ?.let(TranslationProvider::fromKey)
                 ?: TranslationProvider.GOOGLE,
             translateNovelTitle = store.getBoolean(KEY_TRANSLATE_NOVEL_TITLE, false),
-            translationFallback = TranslationProvider.fromKey(store.getString(KEY_TRANSLATION_FALLBACK) ?: TranslationProvider.GOOGLE.key),
+            translationFallback = TranslationProvider.fromKey(store.getString(KEY_TRANSLATION_FALLBACK) ?: TranslationProvider.OFF.key),
             autoTranslate = store.getBoolean(KEY_AUTO_TRANSLATE, false),
+            preferPixivOfficialTranslation = store.getBoolean(KEY_TRANSLATION_PREFER_OFFICIAL, true),
             immersiveViewingMask = readInt(KEY_IMMERSIVE_VIEWING_MASK, -1).let { saved ->
                 if (saved >= 0) saved and ImmersiveViewingMask.ALL
                 else if (store.getBoolean(KEY_IMMERSIVE_VIEWING, false)) ImmersiveViewingMask.ALL
@@ -2897,6 +3163,8 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_AI_POLICY = "ai_policy"
         private const val KEY_RECOMMEND_QUALITY = "recommend_quality"
         private const val KEY_HIDE_BOOKMARKED_IN_RECOMMEND = "hide_bookmarked_in_recommend"
+        private const val KEY_SHOW_R18_IN_RECOMMEND = "show_r18_in_recommend"
+        private const val KEY_HOME_RECOMMEND_SOURCE = "home_recommend_source"
         private const val KEY_WATERFALL_QUALITY = "waterfall_quality"
         private const val KEY_LIST_QUALITY = "list_quality"
         private const val KEY_DETAIL_QUALITY = "detail_quality"
@@ -2948,6 +3216,16 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_READER_VOLUME_KEY_PAGING = "reader_volume_key_paging"
         private const val KEY_READER_SHOW_RUBY = "reader_show_ruby"
         private const val KEY_VIEWER_VERTICAL = "viewer_vertical"
+        private const val KEY_MANGA_VIEWER_VERTICAL = "manga_viewer_vertical"
+        private const val KEY_MANGA_READING_MODE = "manga_reading_mode"
+        private const val KEY_MANGA_PAGE_GAP = "manga_page_gap"
+        private const val KEY_MANGA_DOUBLE_PAGE = "manga_double_page"
+        private const val KEY_MANGA_COVER_SOLO = "manga_cover_solo"
+        private const val KEY_MANGA_TAP_TO_TURN = "manga_tap_to_turn"
+        private const val KEY_MANGA_VOLUME_KEY_PAGING = "manga_volume_key_paging"
+        private const val KEY_MANGA_KEEP_SCREEN_ON = "manga_keep_screen_on"
+        private const val KEY_MANGA_SHOW_PAGE_INDICATOR = "manga_show_page_indicator"
+        private const val KEY_MANGA_DIM_OVERLAY = "manga_dim_overlay"
         private const val KEY_DEVELOPER_MODE = "developer_mode"
         private const val KEY_SHOW_FOLLOWING_AUTHOR_WORKS = "show_following_author_works"
         private const val KEY_NOTIF_FOLLOWED_YOU = "notif_followed_you"
@@ -2983,6 +3261,7 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_SEARCH_HISTORY_FILTER = "search_history_filter"
         private const val KEY_HISTORY_MASK = "history_mask"
         private const val KEY_HISTORY_FILTER = "history_filter"
+        private const val KEY_HISTORY_SORT_ASCENDING = "history_sort_ascending"
         private const val KEY_DOWNLOAD_HISTORY_FILTER = "download_history_filter"
         private const val KEY_TRANSLATION_PROVIDER = "translation_provider"
         private const val KEY_TRANSLATION_TARGET_LANG = "translation_target_lang"
@@ -3000,6 +3279,7 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_TRANSLATE_NOVEL_TITLE = "translate_novel_title"
         private const val KEY_TRANSLATION_FALLBACK = "translation_fallback"
         private const val KEY_AUTO_TRANSLATE = "auto_translate"
+        private const val KEY_TRANSLATION_PREFER_OFFICIAL = "translation_prefer_official"
         private const val KEY_IMMERSIVE_VIEWING = "immersive_viewing"
         private const val KEY_IMMERSIVE_VIEWING_MASK = "immersive_viewing_mask"
         private const val KEY_WEBDAV_SERVER_URL = "webdav_server_url"

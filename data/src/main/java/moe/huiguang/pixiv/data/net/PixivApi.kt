@@ -11,6 +11,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -60,6 +63,7 @@ import moe.huiguang.pixiv.data.model.SearchSortOrder
 import moe.huiguang.pixiv.data.model.SearchStreamPage
 import moe.huiguang.pixiv.data.model.SeriesContent
 import moe.huiguang.pixiv.data.model.SeriesLink
+import moe.huiguang.pixiv.data.store.HomeRecommendSource
 import moe.huiguang.pixiv.data.model.SeriesNav
 import moe.huiguang.pixiv.data.model.TagEncyclopediaKind
 import moe.huiguang.pixiv.data.model.TagMetadata
@@ -157,6 +161,11 @@ class PixivApi(
     private val oauthUserIdProvider: () -> String? = { SessionHolder.userId },
     private val oauthClient: PixivOAuthClient = PixivOAuthClient(),
     private val clockMillis: () -> Long = System::currentTimeMillis,
+    private val languageProvider: () -> Pair<TranslationTargetLanguage, String> = {
+        TranslationTargetLanguage.FOLLOW_APP to java.util.Locale.getDefault().toLanguageTag()
+    },
+    private val includeWebR18InRecommendProvider: () -> Boolean = { false },
+    private val homeRecommendSourceProvider: () -> HomeRecommendSource = { HomeRecommendSource.APP },
 ) {
 
     companion object {
@@ -337,13 +346,385 @@ class PixivApi(
             isValidPathId = ::isValidPathId,
             parseIllustPages = ::parseIllustPagesJson,
             plainSnippet = ::plainSnippet,
+            languageProvider = languageProvider,
             log = ::logApi,
         )
     }
 
+    private fun currentWebLang(): String {
+        val (target, localeTag) = languageProvider()
+        return resolvePixivWebLang(target, localeTag)
+    }
+
+    private val _webR18SessionExpired = MutableStateFlow(false)
+    val webR18SessionExpired: StateFlow<Boolean> = _webR18SessionExpired.asStateFlow()
+
+    fun clearWebR18SessionExpired() {
+        _webR18SessionExpired.value = false
+    }
+
     private fun useAppApi(): Boolean =
-        cookieProvider().isNullOrBlank() &&
-            (!oauthTokenProvider().isNullOrBlank() || !oauthRefreshTokenProvider().isNullOrBlank())
+        !oauthTokenProvider().isNullOrBlank() || !oauthRefreshTokenProvider().isNullOrBlank()
+
+    /**
+     * Validates a web `PHPSESSID` (or full `Cookie` header) against Pixiv's R-18 home
+     * endpoint without mutating the currently active session.
+     */
+    suspend fun verifyWebR18Cookie(rawCookie: String): WebCookieVerifyResult = withContext(Dispatchers.IO) {
+        val normalized = normalizeManualWebCookieInput(rawCookie)
+        if (normalized.isBlank()) {
+            return@withContext WebCookieVerifyResult(valid = false, errorMessage = "empty")
+        }
+        val cookieUid = extractCookieUserId(normalized)
+        val (code, body) = try {
+            get(
+                url = "$baseUrl/ajax/top/illust?mode=r18&lang=zh",
+                accept = "application/json",
+                cookie = normalized,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            return@withContext WebCookieVerifyResult(
+                valid = false,
+                cookieUserId = cookieUid,
+                errorMessage = e.message ?: "network",
+            )
+        }
+        if (code != 200) {
+            return@withContext WebCookieVerifyResult(
+                valid = false,
+                cookieUserId = cookieUid,
+                httpCode = code,
+                errorMessage = "HTTP $code",
+            )
+        }
+        val root = runCatching { JSONObject(body) }.getOrNull()
+        if (root == null || root.optBoolean("error") || root.optJSONObject("body") == null) {
+            return@withContext WebCookieVerifyResult(
+                valid = false,
+                cookieUserId = cookieUid,
+                httpCode = code,
+                errorMessage = root?.optString("message")?.ifBlank { "invalid" } ?: "invalid",
+            )
+        }
+        WebCookieVerifyResult(valid = true, cookieUserId = cookieUid, httpCode = code)
+    }
+
+    private suspend fun webAllTopFeed(): Pair<List<SearchItem>, List<SearchItem>>? {
+        val cookie = cookieProvider()?.takeIf { it.isNotBlank() } ?: return null
+        return try {
+            val (illustPair, mangaPair, novelPair) = coroutineScope {
+                val i = async {
+                    get(url = "$baseUrl/ajax/top/illust?mode=all&lang=zh", accept = "application/json", cookie = cookie)
+                }
+                val m = async {
+                    runCatching {
+                        get(url = "$baseUrl/ajax/top/manga?mode=all&lang=zh", accept = "application/json", cookie = cookie)
+                    }.getOrNull()
+                }
+                val n = async {
+                    runCatching {
+                        get(url = "$baseUrl/ajax/top/novel?mode=all&lang=zh", accept = "application/json", cookie = cookie)
+                    }.getOrNull()
+                }
+                Triple(i.await(), m.await(), n.await())
+            }
+            val (code, body) = illustPair
+            if (code == 400 || code == 401) {
+                _webR18SessionExpired.value = true
+                return null
+            }
+            if (code != 200) return null
+            val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+            if (root.optBoolean("error")) {
+                _webR18SessionExpired.value = true
+                return null
+            }
+            val illustFeed = runCatching { parseHomePayload(body, novel = false) }.getOrNull() ?: return null
+            _webR18SessionExpired.value = false
+            val mangaFeed = mangaPair?.takeIf { it.first == 200 }?.let { (_, raw) ->
+                runCatching { parseHomePayload(raw, novel = false) }.getOrNull()
+            }
+            val novelFeed = novelPair?.takeIf { it.first == 200 }?.let { (_, raw) ->
+                runCatching { parseHomePayload(raw, novel = true) }.getOrNull()
+            }
+            val mergedRecommended = interleaveRecommendedStreams(
+                illusts = illustFeed.recommended,
+                mangas = mangaFeed?.recommended.orEmpty().map { it.copy(category = SearchCategory.MANGA) },
+            )
+            mergedRecommended to novelFeed?.recommended.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun webAllDiscovery(category: Int): List<SearchItem>? {
+        val cookie = cookieProvider()?.takeIf { it.isNotBlank() } ?: return null
+        return try {
+            suspend fun fetchIllustLike(url: String, forceManga: Boolean): Pair<Int, List<SearchItem>?> {
+                val (code, body) = get(url = url, accept = "application/json", cookie = cookie)
+                if (code == 400 || code == 401) return code to null
+                if (code != 200) return code to emptyList()
+                val root = runCatching { JSONObject(body) }.getOrNull() ?: return code to emptyList()
+                if (root.optBoolean("error")) return 401 to null
+                val arr = root.optJSONObject("body")?.optJSONArray("illusts") ?: return code to emptyList()
+                val items = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val parsed = parseThumbIllust(o)
+                        if (parsed.id.isNotEmpty()) {
+                            add(if (forceManga) parsed.copy(category = SearchCategory.MANGA) else parsed)
+                        }
+                    }
+                }
+                return code to items
+            }
+            when (category) {
+                3 -> {
+                    val (code, body) = get(
+                        url = "$baseUrl/ajax/novel/discovery?mode=all&limit=24&lang=zh",
+                        accept = "application/json",
+                        cookie = cookie,
+                    )
+                    if (code == 400 || code == 401) {
+                        _webR18SessionExpired.value = true
+                        return null
+                    }
+                    if (code != 200) return null
+                    val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+                    if (root.optBoolean("error")) {
+                        _webR18SessionExpired.value = true
+                        return null
+                    }
+                    _webR18SessionExpired.value = false
+                    val arr = root.optJSONObject("body")?.optJSONArray("novels") ?: return emptyList()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val parsed = parseThumbNovel(o)
+                            if (parsed.id.isNotEmpty()) add(parsed)
+                        }
+                    }
+                }
+                1 -> {
+                    val (code, items) = fetchIllustLike(
+                        "$baseUrl/ajax/illust/discovery?mode=all&limit=30&lang=zh",
+                        forceManga = false,
+                    )
+                    if (items == null) {
+                        _webR18SessionExpired.value = true
+                        null
+                    } else {
+                        if (code == 200) _webR18SessionExpired.value = false
+                        items
+                    }
+                }
+                2 -> {
+                    val (code, items) = fetchIllustLike(
+                        "$baseUrl/ajax/manga/discovery?mode=all&limit=24&lang=zh",
+                        forceManga = true,
+                    )
+                    if (items == null) {
+                        _webR18SessionExpired.value = true
+                        null
+                    } else {
+                        if (code == 200) _webR18SessionExpired.value = false
+                        items
+                    }
+                }
+                else -> {
+                    val (illustRes, mangaRes) = coroutineScope {
+                        val i = async {
+                            runCatching {
+                                fetchIllustLike("$baseUrl/ajax/illust/discovery?mode=all&limit=24&lang=zh", forceManga = false)
+                            }.getOrNull()
+                        }
+                        val m = async {
+                            runCatching {
+                                fetchIllustLike("$baseUrl/ajax/manga/discovery?mode=all&limit=12&lang=zh", forceManga = true)
+                            }.getOrNull()
+                        }
+                        i.await() to m.await()
+                    }
+                    val illustExpired = illustRes != null && illustRes.second == null
+                    val mangaExpired = mangaRes != null && mangaRes.second == null
+                    if (illustExpired && mangaExpired) {
+                        _webR18SessionExpired.value = true
+                        return null
+                    }
+                    if (illustRes == null && mangaRes == null) return null
+                    if (illustExpired || mangaExpired) {
+                        _webR18SessionExpired.value = true
+                    } else if (illustRes?.first == 200 || mangaRes?.first == 200) {
+                        _webR18SessionExpired.value = false
+                    }
+                    interleaveRecommendedStreams(
+                        illusts = illustRes?.second.orEmpty(),
+                        mangas = mangaRes?.second.orEmpty(),
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun webR18TopFeed(): List<SearchItem> {
+        val cookie = cookieProvider()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return try {
+            val (illustPair, mangaPair) = coroutineScope {
+                val i = async {
+                    get(
+                        url = "$baseUrl/ajax/top/illust?mode=r18&lang=zh",
+                        accept = "application/json",
+                        cookie = cookie,
+                    )
+                }
+                val m = async {
+                    runCatching {
+                        get(
+                            url = "$baseUrl/ajax/top/manga?mode=r18&lang=zh",
+                            accept = "application/json",
+                            cookie = cookie,
+                        )
+                    }.getOrNull()
+                }
+                i.await() to m.await()
+            }
+            val (code, body) = illustPair
+            if (code == 400 || code == 401) {
+                _webR18SessionExpired.value = true
+                return emptyList()
+            }
+            if (code != 200) return emptyList()
+            val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+            if (root.optBoolean("error")) {
+                _webR18SessionExpired.value = true
+                return emptyList()
+            }
+            val illustFeed = runCatching { parseHomePayload(body, novel = false) }.getOrNull()
+                ?: return emptyList()
+            _webR18SessionExpired.value = false
+            val mangaItems = mangaPair
+                ?.takeIf { it.first == 200 }
+                ?.let { (_, raw) -> runCatching { parseHomePayload(raw, novel = false) }.getOrNull() }
+                ?.recommended
+                .orEmpty()
+                .map { it.copy(category = SearchCategory.MANGA, xRestrict = it.xRestrict.coerceAtLeast(1)) }
+            val illustItems = illustFeed.recommended.map {
+                it.copy(xRestrict = it.xRestrict.coerceAtLeast(1))
+            }
+            interleaveRecommendedStreams(illusts = illustItems, mangas = mangaItems, stride = 3)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun webR18Discovery(category: Int): List<SearchItem> {
+        val cookie = cookieProvider()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return try {
+            suspend fun fetchEndpoint(url: String, forceManga: Boolean): Pair<Int, List<SearchItem>?> {
+                val (code, body) = get(url = url, accept = "application/json", cookie = cookie)
+                if (code == 400 || code == 401) return code to null
+                if (code != 200) return code to emptyList()
+                val root = runCatching { JSONObject(body) }.getOrNull() ?: return code to emptyList()
+                if (root.optBoolean("error")) return 401 to null
+                val arr = root.optJSONObject("body")?.optJSONArray("illusts") ?: return code to emptyList()
+                val items = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val parsed = parseThumbIllust(o)
+                        if (parsed.id.isNotEmpty()) {
+                            add(
+                                parsed.copy(
+                                    category = if (forceManga) SearchCategory.MANGA else parsed.category,
+                                    xRestrict = parsed.xRestrict.coerceAtLeast(1),
+                                ),
+                            )
+                        }
+                    }
+                }
+                return code to items
+            }
+            when (category) {
+                1 -> {
+                    val (code, items) = fetchEndpoint(
+                        "$baseUrl/ajax/illust/discovery?mode=r18&limit=18&lang=zh",
+                        forceManga = false,
+                    )
+                    if (items == null) {
+                        _webR18SessionExpired.value = true
+                        emptyList()
+                    } else {
+                        if (code == 200) _webR18SessionExpired.value = false
+                        items
+                    }
+                }
+                2 -> {
+                    val (code, items) = fetchEndpoint(
+                        "$baseUrl/ajax/manga/discovery?mode=r18&limit=18&lang=zh",
+                        forceManga = true,
+                    )
+                    if (items == null) {
+                        _webR18SessionExpired.value = true
+                        emptyList()
+                    } else {
+                        if (code == 200) _webR18SessionExpired.value = false
+                        items
+                    }
+                }
+                else -> {
+                    val (illustRes, mangaRes) = coroutineScope {
+                        val i = async {
+                            runCatching {
+                                fetchEndpoint(
+                                    "$baseUrl/ajax/illust/discovery?mode=r18&limit=16&lang=zh",
+                                    forceManga = false,
+                                )
+                            }.getOrNull()
+                        }
+                        val m = async {
+                            runCatching {
+                                fetchEndpoint(
+                                    "$baseUrl/ajax/manga/discovery?mode=r18&limit=8&lang=zh",
+                                    forceManga = true,
+                                )
+                            }.getOrNull()
+                        }
+                        i.await() to m.await()
+                    }
+                    val illustExpired = illustRes != null && illustRes.second == null
+                    val mangaExpired = mangaRes != null && mangaRes.second == null
+                    if (illustExpired && mangaExpired) {
+                        _webR18SessionExpired.value = true
+                        emptyList()
+                    } else {
+                        if (illustExpired || mangaExpired) {
+                            _webR18SessionExpired.value = true
+                        } else if (illustRes?.first == 200 || mangaRes?.first == 200) {
+                            _webR18SessionExpired.value = false
+                        }
+                        interleaveRecommendedStreams(
+                            illusts = illustRes?.second.orEmpty(),
+                            mangas = mangaRes?.second.orEmpty(),
+                            stride = 3,
+                        )
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
     // ---------------------------------------------------------------- illust
 
@@ -357,24 +738,72 @@ class PixivApi(
     suspend fun homeFeedRaw(): Pair<Int, String> =
         getJson("$baseUrl/ajax/top/illust?mode=all&lang=zh")
 
+    /** Manga counterpart of [homeFeedRaw]; same `page` / `thumbnails` shape. */
+    suspend fun homeMangaRaw(): Pair<Int, String> =
+        getJson("$baseUrl/ajax/top/manga?mode=all&lang=zh")
+
     /** Novel counterpart of [homeFeedRaw]; same `page` / `thumbnails` shape. */
     suspend fun homeNovelRaw(): Pair<Int, String> =
         getJson("$baseUrl/ajax/top/novel?mode=all&lang=zh")
 
     /**
      * The signed-in home feed, or `null` when the illust endpoint refuses the
-     * session (it answers **400** without one). Novels are fetched in parallel
-     * from `/ajax/top/novel` and merged into the same three sections; a novel
-     * failure never hides the illustration feed.
+     * session (it answers **400** without one). Manga and novels are fetched in parallel
+     * from `/ajax/top/manga` and `/ajax/top/novel` and merged into the same sections;
+     * an auxiliary failure never hides the illustration feed.
      */
     suspend fun homeFeed(
         includePixivision: Boolean = false,
         paging: HomePaging = appApi.defaultPaging,
     ): HomeFeed? = withContext(Dispatchers.IO) {
         if (useAppApi()) {
+            val hasWebCookie = !cookieProvider().isNullOrBlank()
+            val useWebSource = homeRecommendSourceProvider() == HomeRecommendSource.WEB && hasWebCookie
+            val includeR18 = includeWebR18InRecommendProvider() && hasWebCookie
+            if (useWebSource) {
+                val (appFeed, webAllPair, r18Items) = coroutineScope {
+                    val app = async { appApi.homeFeed(includePixivision, paging) { pixivisionList() } }
+                    val web = async { webAllTopFeed() }
+                    val r18 = if (includeR18) async { webR18TopFeed() } else null
+                    Triple(app.await(), web.await(), r18?.await().orEmpty())
+                }
+                if (appFeed == null) return@withContext null
+                if (webAllPair != null) {
+                    val combined = if (r18Items.isNotEmpty()) {
+                        interleaveR18Recommended(sfw = webAllPair.first, r18 = r18Items, stride = 2)
+                    } else {
+                        webAllPair.first
+                    }
+                    return@withContext appFeed.copy(
+                        recommended = combined.ifEmpty { appFeed.recommended },
+                        novelRecommended = webAllPair.second.ifEmpty { appFeed.novelRecommended },
+                    )
+                }
+                return@withContext appFeed
+            }
+            if (includeR18) {
+                val (appFeed, r18Items) = coroutineScope {
+                    val app = async { appApi.homeFeed(includePixivision, paging) { pixivisionList() } }
+                    val r18 = async { webR18TopFeed() }
+                    app.await() to r18.await()
+                }
+                if (appFeed == null) return@withContext null
+                return@withContext if (r18Items.isNotEmpty()) {
+                    appFeed.copy(
+                        recommended = interleaveR18Recommended(
+                            sfw = appFeed.recommended,
+                            r18 = r18Items,
+                            stride = 2,
+                        ),
+                    )
+                } else {
+                    appFeed
+                }
+            }
             return@withContext appApi.homeFeed(includePixivision, paging) { pixivisionList() }
         }
         val illustPair: Pair<Int, String>
+        val mangaPair: Pair<Int, String>?
         val novelPair: Pair<Int, String>?
         val features: List<PixivisionSummary>
         coroutineScope {
@@ -387,6 +816,9 @@ class PixivApi(
                     throw PixivException(e.message ?: "network")
                 }
             }
+            val manga = async {
+                runCatching { homeMangaRaw() }.getOrNull()
+            }
             val novel = async {
                 runCatching { homeNovelRaw() }.getOrNull()
             }
@@ -396,6 +828,7 @@ class PixivApi(
                 null
             }
             illustPair = illust.await()
+            mangaPair = manga.await()
             novelPair = novel.await()
             features = pixivision?.await().orEmpty()
         }
@@ -404,10 +837,18 @@ class PixivApi(
         if (code == 400 || code == 401) return@withContext null
         if (code != 200) throw PixivException("HTTP $code", code)
         val illustFeed = parseHomePayload(body, novel = false) ?: return@withContext null
+        val mangaFeed = mangaPair?.takeIf { it.first == 200 }?.let { (_, raw) ->
+            runCatching { parseHomePayload(raw, novel = false) }.getOrNull()
+        }
         val novelFeed = novelPair?.takeIf { it.first == 200 }?.let { (_, raw) ->
             runCatching { parseHomePayload(raw, novel = true) }.getOrNull()
         }
+        val mergedRecommended = interleaveRecommendedStreams(
+            illusts = illustFeed.recommended,
+            mangas = mangaFeed?.recommended.orEmpty().map { it.copy(category = SearchCategory.MANGA) },
+        )
         illustFeed.copy(
+            recommended = mergedRecommended,
             novelRecommended = novelFeed?.recommended.orEmpty(),
             novelFollowing = novelFeed?.following.orEmpty(),
             pixivision = features,
@@ -569,7 +1010,35 @@ class PixivApi(
         paging: HomePaging? = null,
         rankingDate: String? = null,
     ): List<SearchItem> = if (useAppApi()) {
-        appApi.homeSectionMore(section, category, page, rankingMode, paging, rankingDate)
+        val hasWebCookie = !cookieProvider().isNullOrBlank()
+        val useWebSource = section == 0 && homeRecommendSourceProvider() == HomeRecommendSource.WEB && hasWebCookie
+        val includeR18 = section == 0 && category != 3 && includeWebR18InRecommendProvider() && hasWebCookie
+        if (useWebSource) {
+            val (webAll, r18Items) = coroutineScope {
+                val web = async { webAllDiscovery(category) }
+                val r18 = if (includeR18) async { webR18Discovery(category) } else null
+                web.await() to r18?.await().orEmpty()
+            }
+            if (webAll != null) {
+                if (includeR18 && r18Items.isNotEmpty()) {
+                    interleaveR18Recommended(sfw = webAll, r18 = r18Items, stride = 2)
+                } else {
+                    webAll
+                }
+            } else {
+                appApi.homeSectionMore(section, category, page, rankingMode, paging, rankingDate)
+            }
+        } else if (includeR18) {
+            coroutineScope {
+                val app = async { appApi.homeSectionMore(section, category, page, rankingMode, paging, rankingDate) }
+                val r18 = async { webR18Discovery(category) }
+                val appItems = app.await()
+                val r18Items = r18.await()
+                interleaveR18Recommended(sfw = appItems, r18 = r18Items, stride = 2)
+            }
+        } else {
+            appApi.homeSectionMore(section, category, page, rankingMode, paging, rankingDate)
+        }
     } else when (section) {
         1 -> when (category) {
             1 -> rankingPage(page = page, category = null, mode = RankingMode.WEEKLY, date = rankingDate)
@@ -582,8 +1051,16 @@ class PixivApi(
         2 -> followLatestPage(novel = category == 3, page = page)
         else -> when (category) {
             3 -> novelDiscovery(limit = 24, failOnError = true)
-            2 -> illustDiscovery(limit = 30, failOnError = true).filter { it.category == SearchCategory.MANGA }
-            else -> illustDiscovery(limit = 30, failOnError = true)
+            2 -> mangaDiscovery(limit = 24, failOnError = true)
+            1 -> illustDiscovery(limit = 30, failOnError = true)
+            else -> coroutineScope {
+                val illusts = async { runCatching { illustDiscovery(limit = 24, failOnError = true) }.getOrNull() }
+                val mangas = async { runCatching { mangaDiscovery(limit = 12, failOnError = true) }.getOrNull() }
+                val a = illusts.await()
+                val m = mangas.await()
+                if (a == null && m == null) throw PixivException("network")
+                interleaveRecommendedStreams(a.orEmpty(), m.orEmpty())
+            }
         }
     }
 
@@ -670,6 +1147,29 @@ class PixivApi(
                 val o = arr.optJSONObject(i) ?: continue
                 val item = parseThumbIllust(o)
                 if (item.id.isNotEmpty()) add(item)
+            }
+        }
+    }
+
+    /** Public/logged-in manga discovery stream (`/ajax/manga/discovery`). */
+    suspend fun mangaDiscovery(limit: Int = 20, failOnError: Boolean = false): List<SearchItem> = withContext(Dispatchers.IO) {
+        if (useAppApi()) {
+            return@withContext appApi.homeSectionMore(0, 2, 1, RankingMode.DAILY, HomePaging())
+        }
+        val (code, body) = getJson("$baseUrl/ajax/manga/discovery?mode=all&limit=$limit&lang=zh")
+        if (failOnError && code != 200) throw PixivException("HTTP $code", code)
+        if (code != 200) return@withContext emptyList()
+        val root = JSONObject(body)
+        if (failOnError && (root.optBoolean("error") || root.optJSONObject("body")?.optJSONArray("illusts") == null)) {
+            throw PixivException("network")
+        }
+        if (root.optBoolean("error")) return@withContext emptyList()
+        val arr = root.optJSONObject("body")?.optJSONArray("illusts") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val item = parseThumbIllust(o)
+                if (item.id.isNotEmpty()) add(item.copy(category = SearchCategory.MANGA))
             }
         }
     }
@@ -811,7 +1311,8 @@ class PixivApi(
     suspend fun illust(id: String): IllustDetail? = withContext(Dispatchers.IO) {
         if (!isValidPathId(id)) return@withContext null
         if (useAppApi()) return@withContext appApi.illust(id)
-        val (code, body) = getJson("$baseUrl/ajax/illust/$id")
+        val lang = currentWebLang()
+        val (code, body) = getJson("$baseUrl/ajax/illust/$id?lang=$lang")
         if (code == 404) return@withContext null
         if (code != 200) throw PixivException("HTTP $code", code)
         val json = JSONObject(body)
@@ -824,7 +1325,8 @@ class PixivApi(
     suspend fun illustPreview(id: String): SearchItem? = withContext(Dispatchers.IO) {
         if (!isValidPathId(id)) return@withContext null
         if (useAppApi()) return@withContext appApi.illustPreview(id)
-        val (code, body) = getJson("$baseUrl/ajax/illust/$id")
+        val lang = currentWebLang()
+        val (code, body) = getJson("$baseUrl/ajax/illust/$id?lang=$lang")
         if (code == 404) return@withContext null
         if (code != 200) throw PixivException("HTTP $code", code)
         val json = JSONObject(body)
@@ -855,7 +1357,8 @@ class PixivApi(
     suspend fun novelPreview(id: String): SearchItem? = withContext(Dispatchers.IO) {
         if (!isValidPathId(id)) return@withContext null
         if (useAppApi()) return@withContext appApi.novelPreview(id)
-        val (code, body) = getJson("$baseUrl/ajax/novel/$id")
+        val lang = currentWebLang()
+        val (code, body) = getJson("$baseUrl/ajax/novel/$id?lang=$lang")
         if (code == 404) return@withContext null
         if (code != 200) throw PixivException("HTTP $code", code)
         val json = JSONObject(body)
@@ -992,7 +1495,8 @@ class PixivApi(
     suspend fun novel(id: String): NovelDetail? = withContext(Dispatchers.IO) {
         if (!isValidPathId(id)) return@withContext null
         if (useAppApi()) return@withContext appApi.novel(id)
-        val (code, body) = getJson("$baseUrl/ajax/novel/$id")
+        val lang = currentWebLang()
+        val (code, body) = getJson("$baseUrl/ajax/novel/$id?lang=$lang")
         if (code == 404) return@withContext null
         if (code != 200) throw PixivException("HTTP $code", code)
         val json = JSONObject(body)
@@ -1088,6 +1592,7 @@ class PixivApi(
             tagTranslations = tagTranslations,
             commentsDisabled = b.isWebCommentOff() || b.isCommentAccessDisabled(),
             commentCount = b.optInt("commentCount", b.optInt("total_comments", -1)).takeIf { it >= 0 },
+            officialTranslation = parseWorkOfficialTranslation(b),
         )
     }
 
@@ -2405,6 +2910,7 @@ class PixivApi(
             tagTranslations = tagTranslations,
             commentsDisabled = b.isWebCommentOff() || b.isCommentAccessDisabled(),
             commentCount = b.optInt("commentCount", b.optInt("total_comments", -1)).takeIf { it >= 0 },
+            officialTranslation = parseWorkOfficialTranslation(b),
         )
     }
 
@@ -4547,4 +5053,66 @@ internal suspend fun Call.awaitHttpTextResponse(): HttpTextResponse =
 internal suspend fun Call.awaitResponseText(): Pair<Int, String> {
     val resp = awaitHttpTextResponse()
     return resp.code to resp.body
+}
+
+/** Result of checking a supplemental web `PHPSESSID` against Pixiv's R-18 endpoint. */
+data class WebCookieVerifyResult(
+    val valid: Boolean,
+    val cookieUserId: String? = null,
+    val httpCode: Int = 0,
+    val errorMessage: String? = null,
+)
+
+/**
+ * Extracts the numeric Pixiv user ID prefix from a `PHPSESSID=<uid>_<token>` cookie,
+ * returning `null` when absent or anonymous.
+ */
+fun extractCookieUserId(rawCookie: String): String? {
+    val normalized = normalizeCookieHeader(rawCookie)
+    if (normalized.isBlank()) return null
+    for (part in normalized.split(';')) {
+        val trimmed = part.trim()
+        val eq = trimmed.indexOf('=')
+        if (eq <= 0) continue
+        val name = trimmed.substring(0, eq).trim()
+        if (name != "PHPSESSID") continue
+        val value = trimmed.substring(eq + 1).trim()
+        val underscore = value.indexOf('_')
+        if (underscore <= 0) continue
+        val uid = value.substring(0, underscore)
+        if (uid.isNotEmpty() && uid.all { it in '0'..'9' }) return uid
+    }
+    return null
+}
+
+/**
+ * Extracts the raw `PHPSESSID` value from a normalized `Cookie` header string,
+ * returning `null` when absent.
+ */
+fun extractPhpsessidValue(rawCookie: String): String? {
+    val normalized = normalizeCookieHeader(rawCookie)
+    if (normalized.isBlank()) return null
+    for (part in normalized.split(';')) {
+        val trimmed = part.trim()
+        val eq = trimmed.indexOf('=')
+        if (eq <= 0) continue
+        if (trimmed.substring(0, eq).trim() == "PHPSESSID") {
+            return trimmed.substring(eq + 1).trim().takeIf { it.isNotEmpty() }
+        }
+    }
+    return null
+}
+
+/**
+ * Accepts either a bare `PHPSESSID` token (`<uid>_<secret>`) or a full `Cookie` header
+ * string and returns a normalized `Cookie` header value.
+ */
+fun normalizeManualWebCookieInput(rawInput: String): String {
+    val trimmed = rawInput.trim()
+    if (trimmed.isEmpty()) return ""
+    return if ('=' in trimmed) {
+        normalizeCookieHeader(trimmed)
+    } else {
+        normalizeCookieHeader("PHPSESSID=$trimmed")
+    }
 }

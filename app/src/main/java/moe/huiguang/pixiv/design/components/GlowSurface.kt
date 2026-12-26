@@ -63,6 +63,7 @@ import kotlin.math.roundToInt
 import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.chip.CouiChipTabDefaults
 import com.itos.coui.effect.CouiFloatingRenderer
+import com.itos.coui.effect.CouiFloatingShadow
 import com.itos.coui.effect.CouiFloatingSurface
 import com.itos.coui.effect.LocalCouiContourGlowEnabled
 import com.itos.coui.effect.SpotlightPreset
@@ -73,6 +74,7 @@ import com.itos.coui.effect.rememberCouiSpotlight
 import com.itos.coui.floatingactionbutton.CouiFabDefaults
 import com.itos.coui.floatingtoolbar.CouiFloatingToolbarDefaults
 import com.itos.coui.layout.CouiPageDefaults
+import com.itos.coui.motion.CouiScaleVisibilityState
 import com.itos.coui.motion.couiPressMotion
 import com.itos.coui.motion.couiTouchMotion
 import com.itos.coui.motion.rememberCouiPressMotion
@@ -141,6 +143,8 @@ fun GlowSurface(
     fixedSize: Dp? = null,
     /** Key identifying content that may change measured size (e.g. button label text) on [staticSurface]. */
     contentSizeKey: Any? = null,
+    /** Optional COUI scale/alpha/blur visibility state mirroring FloatingToolbar enter/exit motion (live path). */
+    scaleVisibility: CouiScaleVisibilityState? = null,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -345,13 +349,8 @@ fun GlowSurface(
                     }
 
                     segmentMaterial -> {
-                        val base = CouiSegmentedControlDefaults.material(dark)
-                        base.copy(
-                            strokeType = if (capsule) 1 else 2,
-                            extension = with(density) { 4.dp.roundToPx() },
-                            themeTint = themeTint,
-                            blurRadius = if (blurRadius > 0f) blurRadius else base.blurRadius,
-                        )
+                        val base = CouiSegmentedControlDefaults.material(dark).copy(themeTint = themeTint)
+                        if (blurRadius > 0f) base.copy(blurRadius = blurRadius) else base
                     }
 
                     whiteMaterial && !dark -> {
@@ -409,6 +408,8 @@ fun GlowSurface(
                         checkedFraction = 0f,
                         caustic = false,
                     )
+                } else if (segmentMaterial) {
+                    CouiFloatingShadow(0f, Color.Transparent, 0f, 0f, 0f, Color.Transparent, Rect.Zero, 0f)
                 } else if (toolbarStyle != null) {
                     if (capsule) toolbarStyle.shadow else checkNotNull(actionGlassStyle).shadow
                 } else if (colored != null) {
@@ -592,7 +593,7 @@ fun GlowSurface(
                                             ),
                                             scaleX = 1f,
                                             scaleY = 1f,
-                                            cornerWeight = cornerWeight,
+                                            cornerWeight = if (segmentMaterial) 1f else cornerWeight,
                                         )
                                     },
                                 )
@@ -648,13 +649,8 @@ fun GlowSurface(
             }
 
             segmentMaterial -> {
-                val base = CouiSegmentedControlDefaults.material(dark)
-                base.copy(
-                    strokeType = if (capsule) 1 else 2,
-                    extension = with(density) { 4.dp.roundToPx() },
-                    themeTint = themeTint,
-                    blurRadius = if (blurRadius > 0f) blurRadius else base.blurRadius,
-                )
+                val base = CouiSegmentedControlDefaults.material(dark).copy(themeTint = themeTint)
+                if (blurRadius > 0f) base.copy(blurRadius = blurRadius) else base
             }
 
             whiteMaterial && !dark -> {
@@ -712,6 +708,8 @@ fun GlowSurface(
                 checkedFraction = 0f,
                 caustic = false,
             )
+        } else if (segmentMaterial) {
+            CouiFloatingShadow(0f, Color.Transparent, 0f, 0f, 0f, Color.Transparent, Rect.Zero, 0f)
         } else if (toolbarStyle != null) {
             if (capsule) toolbarStyle.shadow else checkNotNull(actionGlassStyle).shadow
         } else if (colored != null) {
@@ -750,14 +748,19 @@ fun GlowSurface(
                 contourGlowEnabled = contour,
                 foregroundComposition = foregroundComposition,
             ) {
+                val visScale = scaleVisibility?.scale?.value ?: 1f
+                val visAlpha = scaleVisibility?.alpha?.value?.coerceIn(0f, 1f) ?: 1f
+                val visPresent = scaleVisibility?.isPresent ?: true
                 CouiFloatingSurface(
                     bounds = Rect(
                         Offset(motion.translationX.value, motion.translationY.value),
                         Size(bounds.width.toFloat(), bounds.height.toFloat()),
                     ),
-                    scaleX = motion.scaleX.value + press.scale.value - 1f,
-                    scaleY = motion.scaleY.value + press.scale.value - 1f,
-                    cornerWeight = cornerWeight,
+                    scaleX = (motion.scaleX.value + press.scale.value - 1f) * visScale,
+                    scaleY = (motion.scaleY.value + press.scale.value - 1f) * visScale,
+                    cornerWeight = if (segmentMaterial) 1f else cornerWeight,
+                    alpha = visAlpha,
+                    visible = visPresent && bounds.width > 0 && bounds.height > 0,
                 )
             },
     ) {
@@ -775,7 +778,14 @@ fun GlowSurface(
             drawSpotlight = drawSpotlight,
             feedback = feedback,
             clickModifier = clickModifier,
-            recordContentModifier = Modifier.drawWithContent { contentLayer.record { this@drawWithContent.drawContent() } },
+            scaleVisibility = scaleVisibility,
+            recordContentModifier = Modifier.drawWithContent {
+                if (scaleVisibility != null) {
+                    contentLayer.pivotOffset = Offset(size.width / 2f, size.height / 2f)
+                    contentLayer.renderEffect = scaleVisibility.foregroundBlurEffect
+                }
+                contentLayer.record { this@drawWithContent.drawContent() }
+            },
             contentAlignment = contentAlignment,
             content = content,
         )
@@ -799,6 +809,7 @@ private fun GlowInteractiveBox(
     clickModifier: Modifier,
     chromeModifier: Modifier = Modifier,
     recordContentModifier: Modifier = Modifier,
+    scaleVisibility: CouiScaleVisibilityState? = null,
     contentAlignment: Alignment,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -808,10 +819,11 @@ private fun GlowInteractiveBox(
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier)
             .graphicsLayer {
+                val visScale = scaleVisibility?.scale?.value ?: 1f
                 translationX = motion.translationX.value
                 translationY = motion.translationY.value
-                scaleX = motion.scaleX.value + press.scale.value - 1f
-                scaleY = motion.scaleY.value + press.scale.value - 1f
+                scaleX = (motion.scaleX.value + press.scale.value - 1f) * visScale
+                scaleY = (motion.scaleY.value + press.scale.value - 1f) * visScale
             }
             .then(touchMotionModifier)
             .couiPressMotion(press, interactive, cancelOnConsumedMove = cancelSpotlightOnScroll)

@@ -594,6 +594,7 @@ fun NovelDetailScreen(
             title = current?.title.orEmpty(),
             service = translation,
             config = settingsState.translationConfig,
+            officialTitle = current?.officialTranslation?.title,
         )
         NovelTopBar(
             backdrop = backdrop,
@@ -952,6 +953,7 @@ private fun NovelDetailContent(
         title = novel.title,
         service = translation,
         config = translationConfig,
+        officialTitle = novel.officialTranslation?.title,
     ).ifBlank { stringResource(R.string.untitled_work) }
     CenteredReadableBox(maxWidth = AdaptiveTokens.ReadableMaxWidth) {
         Column(
@@ -1076,6 +1078,7 @@ private fun NovelDetailContent(
                 onExternalLink = onExternalLink,
                 translation = translation,
                 translationConfig = translationConfig,
+                officialTranslation = novel.officialTranslation?.caption,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }

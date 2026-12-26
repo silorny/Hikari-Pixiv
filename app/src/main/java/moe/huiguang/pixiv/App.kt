@@ -10,6 +10,7 @@ import coil3.SingletonImageLoader
 import moe.huiguang.pixiv.nav.ExternalLinkIntegration
 import moe.huiguang.pixiv.notifications.AppUpdateCheckWorker
 import moe.huiguang.pixiv.notifications.PixivNotificationPollWorker
+import moe.huiguang.pixiv.ui.settings.cleanupResidualWebViewSessionIfNeeded
 
 /** Application entry point: builds the one and only [AppContainer]. */
 class App : Application() {
@@ -25,6 +26,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        cleanupResidualWebViewSessionIfNeeded(this)
         container = AppContainer(this)
         container.notifications.ensureChannels()
         val settingsState = container.settings.current

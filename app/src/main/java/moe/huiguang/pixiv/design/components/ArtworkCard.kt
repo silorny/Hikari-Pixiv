@@ -38,9 +38,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -86,6 +89,8 @@ import moe.huiguang.pixiv.data.store.ContentFilterPolicy
 import moe.huiguang.pixiv.data.store.FavoriteEntry
 import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
+import moe.huiguang.pixiv.nav.ViewerReturnSource
+import moe.huiguang.pixiv.nav.withViewerReturn
 
 internal val ArtworkCardOuterShape = CachedCouiShape(20.dp, 3f)
 private val CardImageRadius = 14.dp
@@ -252,6 +257,14 @@ fun ArtworkCard(
     val coverKey = remember(item.id, imageUrl) { mutableStateOf<MemoryCache.Key?>(null) }
     // A covered image must include the blur, mask and badges but exclude the navigation bar.
     val anchor = rememberArtworkAnchor(item.id to imageUrl, CardImageRadius, imageUrl.isNotBlank())
+    val density = LocalDensity.current
+    val returnSource = remember(item.id, imageUrl, density, colors.background) {
+        ViewerReturnSource(
+            cornerRadiusPx = with(density) { CardImageRadius.toPx() },
+            isCrop = true,
+            slotColor = colors.background.toArgb(),
+        )
+    }
     val description = remember(item.title, item.userName) {
         when {
             item.title.isNotBlank() && item.userName.isNotBlank() -> "${item.title} · ${item.userName}"
@@ -271,7 +284,7 @@ fun ArtworkCard(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     pendingCover?.offer(item.id, isNovel, coverKey.value, maskBlur, SystemClock.elapsedRealtime())
-                    anchor.withMotion(onClick)
+                    returnSource.withViewerReturn { anchor.withMotion(onClick) }
                 },
             )
             .padding(6.dp),
@@ -280,6 +293,7 @@ fun ArtworkCard(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio((1f / ratio).coerceIn(0.45f, 1.8f))
+                .onGloballyPositioned { returnSource.layout = it }
                 .cardCapture(anchor, maskBlur, contentBadges, dark)
                 .clip(CardInnerShape)
                 .background(colors.background),
@@ -298,6 +312,7 @@ fun ArtworkCard(
                 spinnerSize = 24.dp,
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { alpha = if (returnSource.hiddenForLanding) 0f else 1f }
                     .artworkSource(anchor)
                     .then(if (maskBlur) Modifier.blur(8.dp) else Modifier),
             )

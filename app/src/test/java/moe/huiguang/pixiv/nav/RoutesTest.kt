@@ -37,6 +37,7 @@ class RouteCodecTest {
             Route.NovelImageViewer("29404946", 0),
             Route.NovelImageViewer("29404946", 2),
             Route.Viewer("150930584", 3),
+            Route.Viewer("150930584", 1, immersive = false, kind = "manga"),
             Route.Viewer("150930584", 0, immersive = true, kind = "illust"),
             Route.Viewer("150930584", 2, immersive = true, kind = "manga"),
             Route.MediaPreview("https://i.pximg.net/user-profile/img/avatar.jpg", "user_avatar_1001"),
@@ -76,6 +77,7 @@ class RouteCodecTest {
         assertNull(RouteCodec.decode("novelviewer|abc|0"))
         assertNull(RouteCodec.decode("novelviewer|12"))
         assertNull(RouteCodec.decode("viewer|150930584|0|immersive|novel"))
+        assertNull(RouteCodec.decode("viewer|150930584|0|novel"))
         assertNull(RouteCodec.decode("viewer|150930584|0|other|illust"))
         assertNull(RouteCodec.decode("viewer|150930584|0|immersive"))
         assertNull(RouteCodec.decode("mediapreview|onlyone"))

@@ -59,6 +59,7 @@ import moe.huiguang.pixiv.ui.settings.StorageManagementScreen
 import moe.huiguang.pixiv.ui.settings.TranslationSettingsScreen
 import moe.huiguang.pixiv.ui.settings.WebDavSyncScreen
 import moe.huiguang.pixiv.ui.tags.TagManagerScreen
+import moe.huiguang.pixiv.ui.manga.MangaViewerScreen
 import moe.huiguang.pixiv.ui.viewer.ImageViewerContent
 import moe.huiguang.pixiv.ui.viewer.NovelImageViewerScreen
 import moe.huiguang.pixiv.ui.viewer.ViewerScreen
@@ -156,8 +157,9 @@ fun PageContent(
                     downloadManager = container.downloadManager,
                     engagement = container.engagement,
                     settings = container.settings,
+                    mangaProgress = container.mangaProgress,
                     onBack = onBack,
-                    onOpenViewer = { page -> onOpen(Route.Viewer(route.id, page)) },
+                    onOpenViewer = { page -> onOpen(Route.Viewer(route.id, page, kind = "manga")) },
                     onOpenComments = { id, focus, authorId, commentsDisabled ->
                         onOpen(
                             Route.Comments(
@@ -188,6 +190,7 @@ fun PageContent(
                     downloadManager = container.downloadManager,
                     engagement = container.engagement,
                     settings = container.settings,
+                    mangaProgress = container.mangaProgress,
                     onBack = onBack,
                     onOpenViewer = { page -> onOpen(Route.Viewer(route.id, page)) },
                     onOpenComments = { id, focus, authorId, commentsDisabled ->
@@ -213,17 +216,8 @@ fun PageContent(
                 )
             }
 
-            is Route.Viewer -> ViewerScreen(
-                workId = route.illustId,
-                initialPage = route.page,
-                api = container.api,
-                cache = container.artworkCache,
-                downloads = container.downloads,
-                downloadManager = container.downloadManager,
-                settings = container.settings,
-                immersive = route.immersive,
-                workKind = route.kind,
-                onOpenDetail = { resolvedKind ->
+            is Route.Viewer -> {
+                val openDetail: (String) -> Unit = { resolvedKind ->
                     val previewKey = hostPage?.coverPreviewKey
                     if (previewKey != null) {
                         container.pendingCover.offer(
@@ -235,9 +229,57 @@ fun PageContent(
                         )
                     }
                     onOpen(Route.Detail(resolvedKind, route.illustId))
-                },
-                onBack = onBack,
-            )
+                }
+                val openComments: (String, String?, Boolean) -> Unit = { resolvedKind, authorId, commentsDisabled ->
+                    onOpen(
+                        Route.Comments(
+                            kind = resolvedKind,
+                            id = route.illustId,
+                            authorId = authorId,
+                            commentsDisabled = commentsDisabled,
+                        ),
+                    )
+                }
+                val openEpisode: (String) -> Unit = { epId ->
+                    onOpen(Route.Viewer(epId, page = 0, immersive = route.immersive, kind = "manga"))
+                }
+                if (route.kind == "manga") {
+                    MangaViewerScreen(
+                        workId = route.illustId,
+                        initialPage = route.page,
+                        api = container.api,
+                        cache = container.artworkCache,
+                        downloads = container.downloads,
+                        downloadManager = container.downloadManager,
+                        settings = container.settings,
+                        mangaProgress = container.mangaProgress,
+                        engagement = container.engagement,
+                        immersive = route.immersive,
+                        onOpenComments = openComments,
+                        onOpenEpisode = openEpisode,
+                        onOpenDetail = openDetail,
+                        onBack = onBack,
+                    )
+                } else {
+                    ViewerScreen(
+                        workId = route.illustId,
+                        initialPage = route.page,
+                        api = container.api,
+                        cache = container.artworkCache,
+                        downloads = container.downloads,
+                        downloadManager = container.downloadManager,
+                        settings = container.settings,
+                        mangaProgress = container.mangaProgress,
+                        engagement = container.engagement,
+                        immersive = route.immersive,
+                        workKind = route.kind,
+                        onOpenComments = openComments,
+                        onOpenEpisode = openEpisode,
+                        onOpenDetail = openDetail,
+                        onBack = onBack,
+                    )
+                }
+            }
 
             is Route.MediaPreview -> {
                 val localCover = if (route.tag.startsWith("user_cover_")) {
@@ -464,6 +506,7 @@ fun PageContent(
 
             Route.ContentFilter -> ContentFilterScreen(
                 settings = container.settings,
+                api = container.api,
                 onBack = onBack,
             )
 

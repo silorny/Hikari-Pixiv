@@ -6,7 +6,15 @@
 package moe.huiguang.pixiv.ui.manga
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.itos.coui.icons.CouiIcons
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.media.DownloadManager
@@ -14,6 +22,7 @@ import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementRepository
+import moe.huiguang.pixiv.data.store.MangaProgressStore
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.ui.detail.ArtworkCache
@@ -35,6 +44,7 @@ fun MangaDetailScreen(
     downloadManager: DownloadManager? = null,
     engagement: EngagementRepository,
     settings: SettingsStore,
+    mangaProgress: MangaProgressStore? = null,
     onBack: () -> Unit,
     onOpenViewer: (Int) -> Unit,
     onOpenComments: (replyId: String?, focus: Boolean, authorId: String?, commentsDisabled: Boolean) -> Unit,
@@ -57,6 +67,7 @@ fun MangaDetailScreen(
     MangaDetailContent(
         controller = controller,
         api = api,
+        mangaProgress = mangaProgress,
         onBack = onBack,
         onOpenViewer = onOpenViewer,
         onOpenComments = onOpenComments,
@@ -77,6 +88,7 @@ fun MangaDetailScreen(
 fun MangaDetailContent(
     controller: ArtworkDetailController,
     api: PixivApi,
+    mangaProgress: MangaProgressStore? = null,
     onBack: () -> Unit,
     onOpenViewer: (Int) -> Unit,
     onOpenComments: (replyId: String?, focus: Boolean, authorId: String?, commentsDisabled: Boolean) -> Unit,
@@ -87,12 +99,26 @@ fun MangaDetailContent(
     onOpenAsNovel: (String) -> Unit,
     translation: TranslationService? = null,
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumeTick by remember(controller.workId) { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val savedProgress = remember(controller.workId, mangaProgress, resumeTick) {
+        mangaProgress?.mark(controller.workId)?.takeIf { it.page > 0 }
+    }
     ArtworkDetailScaffold(
         controller = controller,
         kind = ArtworkDetailKind.MANGA,
         api = api,
         onBack = onBack,
-        onOpenViewer = onOpenViewer,
+        onOpenViewer = { page ->
+            onOpenViewer(if (page == 0 && savedProgress != null) savedProgress.page else page)
+        },
         onOpenComments = onOpenComments,
         onOpenAuthor = onOpenAuthor,
         onOpenSeries = onOpenSeries,
@@ -104,10 +130,13 @@ fun MangaDetailContent(
             if (multiPage) CouiIcons.Filled.BookOpen else LucideThin.Maximize2
         },
         primaryViewDescription = { detail, pages ->
-            val multiPage = maxOf(pages.size, detail.pageCount) > 1
-            stringResource(
-                if (multiPage) R.string.detail_action_read_manga else R.string.detail_action_view_image,
-            )
+            val total = maxOf(pages.size, detail.pageCount, savedProgress?.totalPages ?: 0)
+            when {
+                savedProgress != null && total > 1 ->
+                    stringResource(R.string.manga_resume_action_fmt, (savedProgress.page + 1).coerceAtMost(total), total)
+                total > 1 -> stringResource(R.string.detail_action_read_manga)
+                else -> stringResource(R.string.detail_action_view_image)
+            }
         },
         translation = translation,
     )

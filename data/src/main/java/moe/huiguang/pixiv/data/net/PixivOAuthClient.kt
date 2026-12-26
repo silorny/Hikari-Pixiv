@@ -217,7 +217,7 @@ class PixivOAuthClient(
         const val LOGIN_URL = "https://app-api.pixiv.net/web/v1/login"
         const val REDIRECT_URI = "https://app-api.pixiv.net/web/v1/users/auth/pixiv/callback"
         const val DEFAULT_TOKEN_URL = "https://oauth.secure.pixiv.net/auth/token"
-        const val APP_VERSION = "5.0.234"
+        const val APP_VERSION = "6.208.0"
         const val APP_USER_AGENT = "PixivAndroidApp/$APP_VERSION (Android 14; Pixel 7)"
 
         private val CLIENT_TIME_FORMATTER = DateTimeFormatter

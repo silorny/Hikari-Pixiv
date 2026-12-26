@@ -6,6 +6,7 @@
 package moe.huiguang.pixiv.nav
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.IntRect
@@ -73,6 +74,8 @@ internal class MotionAvoidance {
         private set
     var displaced by mutableStateOf(false)
         private set
+    var snapGeneration by mutableIntStateOf(0)
+        private set
 
     fun arm(key: Long, targets: AvoidancePlan) {
         owner = key.takeUnless { targets == AvoidancePlan.None }
@@ -134,6 +137,16 @@ internal class MotionAvoidance {
         restore(key)
         backStarted = null
         owner = null
+    }
+
+    /** Immediately snaps chrome back to rest without running the return spring. */
+    fun snapReset() {
+        owner = null
+        armed = AvoidancePlan.None
+        plan = AvoidancePlan.None
+        displaced = false
+        backStarted = null
+        snapGeneration++
     }
 
     fun currentKey(): Long? = owner

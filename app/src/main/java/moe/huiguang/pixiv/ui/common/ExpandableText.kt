@@ -51,6 +51,7 @@ import com.itos.coui.text.Text
 import com.itos.coui.theme.CouiTheme
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.model.CaptionTarget
+import moe.huiguang.pixiv.data.model.OfficialTextTranslation
 import moe.huiguang.pixiv.data.model.parseCaptionContent
 import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationScope
@@ -72,6 +73,7 @@ fun IntroCard(
     onExternalLink: ((String) -> Unit)? = null,
     translation: TranslationService? = null,
     translationConfig: TranslationConfig? = null,
+    officialTranslation: OfficialTextTranslation? = null,
 ) {
     val shape = CouiShape(20.dp, 3f)
     val cardBackdrop = rememberCouiBackdrop()
@@ -101,6 +103,7 @@ fun IntroCard(
             onExternalLink = onExternalLink,
             translation = translation,
             translationConfig = translationConfig,
+            officialTranslation = officialTranslation,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
@@ -127,17 +130,25 @@ fun ExpandableText(
     onExternalLink: ((String) -> Unit)? = null,
     translation: TranslationService? = null,
     translationConfig: TranslationConfig? = null,
+    officialTranslation: OfficialTextTranslation? = null,
 ) {
     val linksEnabled = rawHtml != null || onInternalLink != null || onExternalLink != null
     val parsedCaption = remember(text, rawHtml, linksEnabled) {
         if (linksEnabled) parseCaptionContent(rawHtml ?: text) else null
     }
     val originalText = parsedCaption?.text?.ifBlank { text } ?: text
+    val parsedOfficial = remember(officialTranslation) {
+        officialTranslation?.let { entry ->
+            val cleaned = parseCaptionContent(entry.text).text.trim().ifBlank { entry.text.trim() }
+            if (cleaned.isEmpty()) null else entry.copy(text = cleaned)
+        }
+    }
     val translator = rememberInlineTranslation(
         sourceText = originalText,
         service = translation,
         config = translationConfig,
         translationScope = TranslationScope.CAPTION,
+        officialTranslation = parsedOfficial,
     )
     val displayText = if (translator.showingTranslated && !translator.translatedText.isNullOrBlank()) {
         translator.translatedText.orEmpty()
@@ -198,7 +209,9 @@ fun ExpandableText(
                 val chipBackdrop = backdrop ?: rememberCouiBackdrop()
                 val showAutoTranslatedNote =
                     translator.available &&
-                        translator.isAutoTranslate &&
+                        (translator.isAutoTranslate ||
+                            translator.origin == TranslationOrigin.PIXIV_MANUAL ||
+                            translator.origin == TranslationOrigin.PIXIV_AUTO) &&
                         translator.showingTranslated &&
                         !translator.translatedText.isNullOrBlank()
                 val showAutoTranslatingNote =

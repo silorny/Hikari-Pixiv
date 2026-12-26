@@ -24,7 +24,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.util.Locale
 import okio.Path.Companion.toOkioPath
 import moe.huiguang.pixiv.data.media.DownloadManager
 import moe.huiguang.pixiv.data.media.DownloadPageTarget
@@ -45,6 +49,7 @@ import moe.huiguang.pixiv.data.search.OAuthCallbackResult
 import moe.huiguang.pixiv.data.store.FavoriteEntry
 import moe.huiguang.pixiv.data.store.FavoriteStore
 import moe.huiguang.pixiv.data.store.HomeFeedCache
+import moe.huiguang.pixiv.data.store.MangaProgressStore
 import moe.huiguang.pixiv.data.store.ReadingStore
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.data.store.SharedPreferencesStore
@@ -79,9 +84,19 @@ class AppContainer(context: Context) {
 
     val settings: SettingsStore = SettingsStore(mainStore)
     val reading: ReadingStore = ReadingStore(SharedPreferencesStore(readingPrefs))
+    val mangaProgress: MangaProgressStore = MangaProgressStore(SharedPreferencesStore(readingPrefs))
 
     val oauthClient: PixivOAuthClient = PixivOAuthClient()
-    val api: PixivApi = PixivApi(debugLogging = BuildConfig.DEBUG, oauthClient = oauthClient)
+    val api: PixivApi = PixivApi(
+        debugLogging = BuildConfig.DEBUG,
+        oauthClient = oauthClient,
+        languageProvider = {
+            val tag = settings.current.language.tag.ifBlank { Locale.getDefault().toLanguageTag() }
+            settings.current.translationTargetLanguage to tag
+        },
+        includeWebR18InRecommendProvider = { settings.current.showR18InRecommend },
+        homeRecommendSourceProvider = { settings.current.homeRecommendSource },
+    )
     val translation: TranslationService = TranslationService(
         tagEdits = TagNameEdits(SharedPreferencesStore(app.getSharedPreferences("tag_name_edits", Context.MODE_PRIVATE))),
         cacheFile = app.filesDir.resolve("translation_cache/entries.json"),
@@ -250,6 +265,17 @@ class AppContainer(context: Context) {
             },
         )
         appScope.launch {
+            settings.state
+                .map { it.translationTargetLanguage to it.language }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    api.clearPaginationCaches()
+                    artworkCache.clear()
+                    novelCache.clear()
+                }
+        }
+        appScope.launch {
             engagement.events.collect { event ->
                 if (event is EngagementEvent.Succeeded && event.active &&
                     (event.kind == EngagementKind.ILLUST || event.kind == EngagementKind.NOVEL)
@@ -393,6 +419,7 @@ class AppContainer(context: Context) {
         api.clearCsrfCache()
         api.clearSeriesCache()
         api.clearPaginationCaches()
+        api.clearWebR18SessionExpired()
         selfProfileCache.clear()
         bookmarksCache.clear()
         pendingCover.clear()
@@ -467,6 +494,7 @@ class AppContainer(context: Context) {
         api.clearCsrfCache()
         api.clearSeriesCache()
         api.clearPaginationCaches()
+        api.clearWebR18SessionExpired()
         selfProfileCache.clear()
         accountCoverCache.clearAll()
         bookmarksCache.clear()

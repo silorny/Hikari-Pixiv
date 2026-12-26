@@ -334,6 +334,13 @@ fun TranslationSettingsScreen(
                                 )
                                 Divider()
                                 SwitchSettingItem(
+                                    title = stringResource(R.string.translation_prefer_official_title),
+                                    summary = stringResource(R.string.translation_prefer_official_summary),
+                                    checked = state.preferPixivOfficialTranslation,
+                                    onCheckedChange = settings::setPreferPixivOfficialTranslation,
+                                )
+                                Divider()
+                                SwitchSettingItem(
                                     title = stringResource(R.string.settings_auto_translate),
                                     summary = stringResource(R.string.settings_auto_translate_summary),
                                     checked = state.autoTranslate,

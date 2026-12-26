@@ -265,7 +265,10 @@ fun LoginScreen(
         val callbackError = callback.error?.takeIf { it.isNotBlank() }
         val callbackCode = callback.code?.takeIf { it.isNotBlank() }
         when {
-            callbackError != null -> problem = callbackError
+            callbackError != null -> problem = sanitizeUserFacingError(
+                callbackError,
+                resources.getString(R.string.login_failed_title),
+            )
             callbackCode != null -> exchangeAuthorizationCode(callbackCode)
         }
     }

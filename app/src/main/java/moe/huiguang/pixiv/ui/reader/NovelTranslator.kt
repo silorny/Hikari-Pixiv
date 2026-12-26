@@ -27,11 +27,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.huiguang.pixiv.data.model.NovelBlock
 import moe.huiguang.pixiv.data.model.NovelSpan
+import moe.huiguang.pixiv.data.model.OfficialTextTranslation
 import moe.huiguang.pixiv.data.net.PromptAnchorPair
 import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
+import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
 import moe.huiguang.pixiv.data.net.TranslationTargetLanguage
 import moe.huiguang.pixiv.data.text.NovelLanguage
 
@@ -50,6 +52,7 @@ internal class NovelTranslationController(
     private val config: TranslationConfig?,
     private val appLocaleTag: String,
     private val scope: CoroutineScope,
+    private val officialTitle: OfficialTextTranslation? = null,
 ) {
     private var connection = config
     private val bodyConfig: TranslationConfig? get() = connection?.forScope(TranslationScope.NOVEL_BODY)
@@ -83,9 +86,16 @@ internal class NovelTranslationController(
     val available: Boolean
         get() = service != null && bodyConfig?.isEnabled == true && needsNovelTranslation
 
+    private val usableOfficialTitle: OfficialTextTranslation? =
+        moe.huiguang.pixiv.ui.common.resolveUsableOfficialTranslation(title, officialTitle, titleConfig)
+
     var mode by mutableStateOf(NovelTranslationMode.OFF)
         private set
-    var translatedTitle by mutableStateOf<String?>(null)
+    var translatedTitle by mutableStateOf<String?>(
+        usableOfficialTitle?.takeIf {
+            it.isManual || (titleConfig?.let { cfg -> cfg.isEnabled && cfg.preferPixivOfficial } == true)
+        }?.text,
+    )
         private set
     val translatedBlocks = mutableStateMapOf<Int, String>()
     val previews = mutableStateMapOf<Int, String>()
@@ -179,6 +189,11 @@ internal class NovelTranslationController(
     }
 
     fun triggerTitleTranslateIfNeeded() {
+        val official = usableOfficialTitle
+        if (official != null && (official.isManual || (titleConfig?.let { it.isEnabled && it.preferPixivOfficial } == true))) {
+            translatedTitle = official.text
+            return
+        }
         val svc = service ?: return
         val cfg = titleConfig ?: return
         if (chineseToChinese || titleAutoTriggered || config?.shouldTranslateNovelTitle != true || !cfg.isEnabled) return
@@ -343,7 +358,7 @@ internal class NovelTranslationController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "Error"
+                errorMessage = sanitizeUserFacingError(e.message, "Error")
             } finally {
                 if (token == generation) {
                     liveIndex = null
@@ -403,6 +418,7 @@ internal fun rememberNovelTranslation(
     service: TranslationService?,
     config: TranslationConfig?,
     anchorBlockIndex: Int,
+    officialTitle: OfficialTextTranslation? = null,
 ): NovelTranslationController {
     val scope = rememberCoroutineScope()
     val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
@@ -411,6 +427,7 @@ internal fun rememberNovelTranslation(
         sourceBlocks, title, novelLanguage, service,
         config?.copy(llmBaseUrl = "", llmModel = "", llmApiKey = ""),
         config?.isCustomLlmReady, localeTag,
+        officialTitle,
     ) {
         NovelTranslationController(
             title = title,
@@ -420,6 +437,7 @@ internal fun rememberNovelTranslation(
             config = config,
             appLocaleTag = localeTag,
             scope = scope,
+            officialTitle = officialTitle,
         )
     }
     androidx.compose.runtime.DisposableEffect(controller) { onDispose { controller.dispose() } }

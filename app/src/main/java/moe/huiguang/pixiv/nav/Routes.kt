@@ -137,11 +137,13 @@ object RouteCodec {
             "series|${encodeComponent(route.kind)}|${encodeComponent(route.seriesId)}|${encodeComponent(route.startId)}"
         is Route.Reader -> "reader|${encodeComponent(route.novelId)}"
         is Route.NovelImageViewer -> "novelviewer|${encodeComponent(route.novelId)}|${route.page}"
-        is Route.Viewer -> if (route.immersive) {
+        is Route.Viewer -> {
             val safeKind = if (route.kind == "manga") "manga" else "illust"
-            "viewer|${encodeComponent(route.illustId)}|${route.page}|immersive|$safeKind"
-        } else {
-            "viewer|${encodeComponent(route.illustId)}|${route.page}"
+            when {
+                route.immersive -> "viewer|${encodeComponent(route.illustId)}|${route.page}|immersive|$safeKind"
+                safeKind == "manga" -> "viewer|${encodeComponent(route.illustId)}|${route.page}|manga"
+                else -> "viewer|${encodeComponent(route.illustId)}|${route.page}"
+            }
         }
         is Route.MediaPreview -> "mediapreview|${encodeComponent(route.imageUrl)}|${encodeComponent(route.tag)}"
         is Route.Pixivision -> "pixivision|${encodeComponent(route.id)}"
@@ -257,6 +259,16 @@ object RouteCodec {
                     val id = decodeComponent(parts[1])
                     val page = parts[2].toIntOrNull()?.takeIf { it >= 0 }
                     if (isNumericId(id) && page != null) Route.Viewer(id, page) else null
+                }
+                4 -> {
+                    val id = decodeComponent(parts[1])
+                    val page = parts[2].toIntOrNull()?.takeIf { it >= 0 }
+                    val kind = decodeComponent(parts[3])
+                    if (isNumericId(id) && page != null && (kind == "illust" || kind == "manga")) {
+                        Route.Viewer(id, page, immersive = false, kind = kind)
+                    } else {
+                        null
+                    }
                 }
                 5 -> {
                     val id = decodeComponent(parts[1])

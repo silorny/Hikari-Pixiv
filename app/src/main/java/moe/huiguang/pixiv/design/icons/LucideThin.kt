@@ -29,11 +29,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorNode
 import androidx.compose.ui.graphics.vector.VectorPath
+import com.composables.icons.lucide.ArrowDown
+import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.ArrowUpToLine
 import com.composables.icons.lucide.Bookmark
 import com.composables.icons.lucide.BookmarkCheck
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronDown
+import com.composables.icons.lucide.ChevronLeft
+import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.ChevronUp
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.ExternalLink
@@ -70,11 +74,15 @@ import com.composables.icons.lucide.X
 object LucideThin {
     private const val STROKE_WIDTH = 1.4f
 
+    val ArrowDown: ImageVector = Lucide.ArrowDown.withStrokeWidth(STROKE_WIDTH)
+    val ArrowUp: ImageVector = Lucide.ArrowUp.withStrokeWidth(STROKE_WIDTH)
     val ArrowUpToLine: ImageVector = Lucide.ArrowUpToLine.withStrokeWidth(STROKE_WIDTH)
     val Bookmark: ImageVector = Lucide.Bookmark.withStrokeWidth(STROKE_WIDTH)
     val BookmarkCheck: ImageVector = Lucide.BookmarkCheck.withStrokeWidth(STROKE_WIDTH)
     val Check: ImageVector = Lucide.Check.withStrokeWidth(STROKE_WIDTH)
     val ChevronDown: ImageVector = Lucide.ChevronDown.withStrokeWidth(STROKE_WIDTH)
+    val ChevronLeft: ImageVector = Lucide.ChevronLeft.withStrokeWidth(STROKE_WIDTH)
+    val ChevronRight: ImageVector = Lucide.ChevronRight.withStrokeWidth(STROKE_WIDTH)
     val ChevronUp: ImageVector = Lucide.ChevronUp.withStrokeWidth(STROKE_WIDTH)
     val Download: ImageVector = Lucide.Download.withStrokeWidth(STROKE_WIDTH)
     val ExternalLink: ImageVector = Lucide.ExternalLink.withStrokeWidth(STROKE_WIDTH, autoMirror = true)

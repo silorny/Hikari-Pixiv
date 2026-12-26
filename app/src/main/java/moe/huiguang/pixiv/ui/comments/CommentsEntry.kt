@@ -59,7 +59,7 @@ import moe.huiguang.pixiv.design.components.withMotion
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.ui.common.rememberInlineTranslation
-import moe.huiguang.pixiv.ui.common.resolvedTranslationTargetLabel
+import moe.huiguang.pixiv.ui.common.translationOriginStatusText
 
 private val EntryActionShape = CachedCouiShape(12.dp, 3f)
 private val PreviewStampShape = CachedCouiShape(10.dp, 3f)
@@ -288,6 +288,7 @@ private fun PreviewRow(
         config = translationConfig,
         ignoredTokens = emojiMap.keys,
         translationScope = TranslationScope.COMMENT,
+        officialTranslation = comment.officialTranslation,
     )
     Row(
         modifier = modifier
@@ -337,9 +338,11 @@ private fun PreviewRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (showTranslated) {
-                    val targetLabel = resolvedTranslationTargetLabel(translator.resolvedTargetCode)
                     Text(
-                        text = stringResource(R.string.translation_translated_to, targetLabel),
+                        text = translationOriginStatusText(
+                            origin = translator.origin,
+                            targetCode = translator.resolvedTargetCode,
+                        ),
                         kind = CouiTextKind.GroupFooter,
                         color = colors.summary,
                         maxLines = 1,

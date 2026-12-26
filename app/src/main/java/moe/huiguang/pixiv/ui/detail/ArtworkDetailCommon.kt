@@ -76,10 +76,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
@@ -123,6 +126,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import moe.huiguang.pixiv.LocalPullDismissOverlayHost
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.media.DownloadManager
 import moe.huiguang.pixiv.data.media.DownloadPageTarget
@@ -190,7 +194,9 @@ import moe.huiguang.pixiv.ui.viewer.UgoiraPlayer
 import moe.huiguang.pixiv.design.rememberAdaptiveGridColumns
 import moe.huiguang.pixiv.design.rememberIsLandscapeSplit
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
+import moe.huiguang.pixiv.nav.ViewerReturnSource
 import moe.huiguang.pixiv.nav.rememberDetailPreview
+import moe.huiguang.pixiv.nav.withViewerReturn
 import moe.huiguang.pixiv.ui.comments.CommentsEntry
 import moe.huiguang.pixiv.ui.comments.rememberCommentPreview
 import moe.huiguang.pixiv.ui.common.ExternalLinkConfirmDialog
@@ -202,14 +208,17 @@ import moe.huiguang.pixiv.ui.common.MENU_VISIBILITY_REMOVE
 import moe.huiguang.pixiv.ui.common.SeriesSection
 import moe.huiguang.pixiv.ui.common.TagDetailBottomSheet
 import moe.huiguang.pixiv.ui.common.VisibilityChoiceDialog
+import moe.huiguang.pixiv.ui.common.TranslationOrigin
 import moe.huiguang.pixiv.ui.common.WorkMetaHeader
 import moe.huiguang.pixiv.ui.common.WorkTagDisplayMode
 import moe.huiguang.pixiv.ui.common.WorkTagsHeader
 import moe.huiguang.pixiv.ui.common.buildVisibilityMenuItems
 import moe.huiguang.pixiv.ui.common.copyPlainText
 import moe.huiguang.pixiv.ui.common.openExternalUrl
+import moe.huiguang.pixiv.ui.common.rememberTranslatedWorkTitle
 import moe.huiguang.pixiv.ui.common.smoothScrollStaggeredGridToTop
 import moe.huiguang.pixiv.ui.common.toggleBlockedTagWithToast
+import moe.huiguang.pixiv.ui.common.translationOriginStatusText
 import java.text.NumberFormat
 
 /** Visual mode distinguishing illustration/ugoira details from manga details. */
@@ -890,6 +899,7 @@ fun ArtworkDetailScaffold(
                     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     var currentCoverPage by rememberSaveable(controller.workId) { mutableIntStateOf(0) }
                     val coverAnchors = remember(controller.workId) { mutableMapOf<Int, ArtworkAnchor>() }
+                    val coverReturnRef = remember(controller.workId) { arrayOfNulls<ViewerReturnSource>(1) }
                     val isExpanded = rememberIsLandscapeSplit()
                     val singlePaneColumns = rememberAdaptiveGridColumns()
                     val rightPaneColumns = if (isExpanded) 2 else singlePaneColumns
@@ -1096,6 +1106,7 @@ fun ArtworkDetailScaffold(
                                                 onPageChanged = { currentCoverPage = it },
                                                 onOpenViewer = onOpenViewer,
                                                 horizontalPadding = 0.dp,
+                                                returnSourceRef = coverReturnRef,
                                             )
                                             Spacer(Modifier.height(14.dp))
                                         }
@@ -1107,8 +1118,22 @@ fun ArtworkDetailScaffold(
                                             )
                                             Spacer(Modifier.height(8.dp))
 
+                                            val rawTitle = workDetail.title.ifBlank { stringResource(R.string.untitled_work) }
+                                            val (translatedWorkTitle, titleOrigin) = rememberTranslatedWorkTitle(
+                                                title = workDetail.title,
+                                                officialTitle = workDetail.officialTranslation?.title,
+                                                config = settingsState.translationConfig,
+                                            )
+                                            var showOriginalTitle by remember(workDetail.id, translatedWorkTitle) {
+                                                mutableStateOf(false)
+                                            }
+                                            val displayedWorkTitle = if (titleOrigin != TranslationOrigin.NONE && !showOriginalTitle) {
+                                                translatedWorkTitle
+                                            } else {
+                                                rawTitle
+                                            }
                                             BasicText(
-                                                text = workDetail.title.ifBlank { stringResource(R.string.untitled_work) },
+                                                text = displayedWorkTitle,
                                                 style = TextStyle(
                                                     color = colors.title,
                                                     fontSize = 20.sp,
@@ -1116,6 +1141,25 @@ fun ArtworkDetailScaffold(
                                                     lineHeight = 28.sp,
                                                 ),
                                             )
+                                            if (titleOrigin != TranslationOrigin.NONE) {
+                                                Text(
+                                                    text = if (showOriginalTitle) {
+                                                        stringResource(R.string.translation_action)
+                                                    } else {
+                                                        translationOriginStatusText(
+                                                            origin = titleOrigin,
+                                                            targetCode = settingsState.translationTargetLanguage.googleCode,
+                                                        )
+                                                    },
+                                                    kind = CouiTextKind.GroupFooter,
+                                                    color = colors.summary,
+                                                    modifier = Modifier
+                                                        .softClickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                                            showOriginalTitle = !showOriginalTitle
+                                                        }
+                                                        .padding(vertical = 2.dp),
+                                                )
+                                            }
                                             Spacer(Modifier.height(12.dp))
 
                                             AuthorRow(
@@ -1160,6 +1204,7 @@ fun ArtworkDetailScaffold(
                                                     },
                                                     translation = translation,
                                                     translationConfig = settingsState.translationConfig,
+                                                    officialTranslation = workDetail.officialTranslation?.caption,
                                                 )
                                             }
                                         }
@@ -1474,6 +1519,7 @@ fun ArtworkDetailScaffold(
                                         onOpenViewer = onOpenViewer,
                                         horizontalPadding = 0.dp,
                                         fillPane = true,
+                                        returnSourceRef = coverReturnRef,
                                     )
                                 }
                                 Box(
@@ -1487,6 +1533,7 @@ fun ArtworkDetailScaffold(
                         } else {
                             renderFeedGrid(true)
                         }
+                        moe.huiguang.pixiv.ui.viewer.PullDismissContentLandingSlot()
                     }
 
                     val workUrl = PixivApi.PAGE_URL + workDetail.id
@@ -1530,6 +1577,7 @@ fun ArtworkDetailScaffold(
 
                     val resolvedPrimaryIcon = primaryViewIcon(workDetail, pages)
                     val resolvedPrimaryLabel = primaryViewDescription(workDetail, pages)
+                    val bottomBarReveal = LocalPullDismissOverlayHost.current?.bottomBarRevealAlpha ?: 1f
                     val actionNavBar: @Composable BoxScope.() -> Unit = {
                         DetailActionBar(
                             backdrop = backdrop,
@@ -1602,10 +1650,18 @@ fun ArtworkDetailScaffold(
                                         }
                                     }
                                 } else if (targetPrimaryMode == DetailPrimaryMode.VIEW_IMAGE) {
-                                    coverAnchors[currentCoverPage].withMotion { onOpenViewer(currentCoverPage) }
+                                    coverReturnRef[0].withViewerReturn {
+                                        coverAnchors[currentCoverPage].withMotion { onOpenViewer(currentCoverPage) }
+                                    }
                                 }
                             },
-                            modifier = Modifier.align(Alignment.BottomCenter),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .graphicsLayer {
+                                    if (bottomBarReveal < 0.999f) {
+                                        alpha = bottomBarReveal
+                                    }
+                                },
                         )
                     }
 
@@ -1859,11 +1915,21 @@ private fun DetailTopBar(
     val barColors = com.itos.coui.topappbar.CouiTopAppBarDefaults.colors(
         dark = CouiTheme.isDark,
     )
+    val topBarReveal = LocalPullDismissOverlayHost.current?.topBarRevealAlpha ?: 1f
     var menuExpanded by remember { mutableStateOf(false) }
     TopAppBarSurface(
-        modifier = Modifier.movingHeader().fillMaxWidth(),
+        modifier = Modifier
+            .movingHeader()
+            .fillMaxWidth()
+            .graphicsLayer {
+                if (topBarReveal < 0.999f) {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                    alpha = topBarReveal
+                    translationY = -6.dp.toPx() * (1f - topBarReveal)
+                }
+            },
         backdrop = backdrop,
-        backgroundAlpha = 1f,
+        backgroundAlpha = topBarReveal,
         gradientColor = backgroundColor,
         dark = effectDark,
     ) {
@@ -1969,8 +2035,31 @@ private fun CoverPager(
     onOpenViewer: (Int) -> Unit,
     horizontalPadding: Dp = 16.dp,
     fillPane: Boolean = false,
+    returnSourceRef: Array<ViewerReturnSource?>? = null,
 ) {
+    val density = LocalDensity.current
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
+    val coverReturnSource = remember(detail.id, colors.card, colors.background, density) {
+        ViewerReturnSource(
+            cornerRadiusPx = with(density) { 20.dp.toPx() },
+            isCrop = false,
+            slotColor = androidx.core.graphics.ColorUtils.compositeColors(
+                colors.card.toArgb(),
+                colors.background.toArgb(),
+            ),
+        )
+    }
+    coverReturnSource.syncPage = { page ->
+        val valid = page in 0 until pagerState.pageCount
+        if (valid) pagerState.requestScrollToPage(page)
+        valid
+    }
+    DisposableEffect(returnSourceRef, coverReturnSource) {
+        returnSourceRef?.set(0, coverReturnSource)
+        onDispose {
+            if (returnSourceRef?.get(0) === coverReturnSource) returnSourceRef[0] = null
+        }
+    }
     fun imageAt(index: Int): CoverImage? {
         if (index !in 0 until pagerState.pageCount) return null
         val local = localPageUris[index]
@@ -2024,13 +2113,16 @@ private fun CoverPager(
             Modifier
                 .fillMaxWidth()
                 .height(coverHeight)
+                .onGloballyPositioned { coverReturnSource.containerLayout = it }
                 .artworkSource(container)
                 .clip(CouiShape(20.dp, 3f))
                 .background(colors.card),
         ) {
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (coverReturnSource.hiddenForLanding) 0f else 1f },
             ) { index ->
                 val image = imageAt(index)
                 if (image == null) {
@@ -2038,7 +2130,7 @@ private fun CoverPager(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(colors.card)
-                            .softClickable { onOpenViewer(index) },
+                            .softClickable { coverReturnSource.withViewerReturn { onOpenViewer(index) } },
                     ) {
                         if (index == 0 && preview != null) {
                             Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
@@ -2059,7 +2151,7 @@ private fun CoverPager(
                         }
                     }
                     val open = Modifier.fillMaxSize().artworkSource(anchor)
-                        .softClickable { anchor.withMotion { onOpenViewer(index) } }
+                        .softClickable { coverReturnSource.withViewerReturn { anchor.withMotion { onOpenViewer(index) } } }
                     val player = animation?.takeIf { index == 0 }
                     Box(if (player != null) open else Modifier.fillMaxSize()) {
                         if (player == null || player.size.width == 0) {
@@ -2327,17 +2419,30 @@ private fun AuthorOtherWorksRow(
                     item.id to resolvedUrl, OtherWorkRadius,
                     enabled = !isCurrent && resolvedUrl.isNotBlank(),
                 )
+                val workReturnSource = remember(item.id, resolvedUrl, density, colors.card, colors.background) {
+                    ViewerReturnSource(
+                        cornerRadiusPx = with(density) { OtherWorkRadius.toPx() },
+                        isCrop = true,
+                        slotColor = androidx.core.graphics.ColorUtils.compositeColors(
+                            colors.card.toArgb(),
+                            colors.background.toArgb(),
+                        ),
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .width(cardWidth)
                         .clip(OtherWorkCardShape)
                         .captureBeforePress(anchor, dwell = true)
-                        .softClickable(enabled = !isCurrent) { anchor.withMotion { onOpenWork(item) } },
+                        .softClickable(enabled = !isCurrent) {
+                            workReturnSource.withViewerReturn { anchor.withMotion { onOpenWork(item) } }
+                        },
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(1f)
+                            .onGloballyPositioned { workReturnSource.layout = it }
                             .cardCapture(anchor, maskBlur, if (isCurrent) emptyList() else badges, dark)
                             .artworkSource(anchor)
                             .clip(OtherWorkCardShape)
@@ -2354,7 +2459,9 @@ private fun AuthorOtherWorksRow(
                             contentScale = ContentScale.Crop,
                             allowRgb565 = imageQuality != ImageQuality.ORIGINAL,
                             maxDecodeSizePx = if (maskBlur) 64 else waterfallMaxDecodeSizePx(imageQuality),
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = if (workReturnSource.hiddenForLanding) 0f else 1f },
                         )
                         if (maskBlur) {
                             Box(

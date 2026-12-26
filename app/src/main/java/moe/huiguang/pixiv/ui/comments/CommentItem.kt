@@ -221,6 +221,7 @@ private fun RootCommentContent(
         config = translationConfig,
         ignoredTokens = emojiMap.keys,
         translationScope = TranslationScope.COMMENT,
+        officialTranslation = comment.officialTranslation,
     )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -370,6 +371,7 @@ private fun NestedReplyCard(
         config = translationConfig,
         ignoredTokens = emojiMap.keys,
         translationScope = TranslationScope.COMMENT,
+        officialTranslation = reply.officialTranslation,
     )
     Row(
         modifier = Modifier

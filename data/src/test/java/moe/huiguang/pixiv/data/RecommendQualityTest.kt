@@ -313,4 +313,88 @@ class RecommendQualityTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `homeFeed interleaves manga recommendations, omits for_android filter, and keeps r18 works`() = runBlocking {
+        val requests = CopyOnWriteArrayList<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val pathAndQuery = exchange.requestURI.rawPath +
+                (exchange.requestURI.rawQuery?.let { "?$it" }.orEmpty())
+            requests += pathAndQuery
+            val json = when {
+                pathAndQuery.startsWith("/v1/manga/recommended") -> """
+                    {"illusts":[
+                      {"id":"m1","title":"Manga R18","type":"manga","x_restrict":1,
+                       "image_urls":{"square_medium":"https://i.pximg.net/ms1.jpg","medium":"https://i.pximg.net/mm1.jpg","large":"https://i.pximg.net/ml1.jpg"},
+                       "user":{"id":"2","name":"MAuthor"},"width":800,"height":1200,"page_count":12,"tags":[],
+                       "total_bookmarks":120,"total_view":1000,"sanity_level":4,"is_bookmarked":false,"is_muted":false}
+                    ],"next_url":"https://app-api.pixiv.net/v1/illust/recommended?content_type=manga&offset=30"}
+                """.trimIndent()
+                pathAndQuery.startsWith("/v1/illust/recommended") && pathAndQuery.contains("content_type=manga") -> """
+                    {"illusts":[
+                      {"id":"m2","title":"Manga Page2","type":"manga","x_restrict":0,
+                       "image_urls":{"square_medium":"https://i.pximg.net/ms2.jpg","medium":"https://i.pximg.net/mm2.jpg","large":"https://i.pximg.net/ml2.jpg"},
+                       "user":{"id":"3","name":"MAuthor2"},"width":800,"height":1200,"page_count":6,"tags":[],
+                       "total_bookmarks":80,"total_view":600,"sanity_level":2,"is_bookmarked":false,"is_muted":false}
+                    ],"next_url":null}
+                """.trimIndent()
+                pathAndQuery.startsWith("/v1/illust/recommended") && pathAndQuery.contains("offset=30") -> """
+                    {"illusts":[
+                      {"id":"i4","title":"Illust Page2","type":"illust","x_restrict":0,
+                       "image_urls":{"square_medium":"https://i.pximg.net/is4.jpg","medium":"https://i.pximg.net/im4.jpg","large":"https://i.pximg.net/il4.jpg"},
+                       "user":{"id":"4","name":"I4"},"width":800,"height":1000,"page_count":1,"tags":[],
+                       "total_bookmarks":90,"total_view":500,"sanity_level":2,"is_bookmarked":false,"is_muted":false}
+                    ],"next_url":null}
+                """.trimIndent()
+                pathAndQuery.startsWith("/v1/illust/recommended") -> """
+                    {"illusts":[
+                      {"id":"i1","title":"Illust 1","type":"illust","x_restrict":1,
+                       "image_urls":{"square_medium":"https://i.pximg.net/is1.jpg","medium":"https://i.pximg.net/im1.jpg","large":"https://i.pximg.net/il1.jpg"},
+                       "user":{"id":"1","name":"A1"},"width":800,"height":1000,"page_count":1,"tags":[],
+                       "total_bookmarks":200,"total_view":1000,"sanity_level":4,"is_bookmarked":false,"is_muted":false},
+                      {"id":"i2","title":"Illust 2","type":"illust","x_restrict":0,
+                       "image_urls":{"square_medium":"https://i.pximg.net/is2.jpg","medium":"https://i.pximg.net/im2.jpg","large":"https://i.pximg.net/il2.jpg"},
+                       "user":{"id":"5","name":"A2"},"width":800,"height":1000,"page_count":1,"tags":[],
+                       "total_bookmarks":150,"total_view":900,"sanity_level":2,"is_bookmarked":false,"is_muted":false},
+                      {"id":"i3","title":"Illust 3","type":"illust","x_restrict":0,
+                       "image_urls":{"square_medium":"https://i.pximg.net/is3.jpg","medium":"https://i.pximg.net/im3.jpg","large":"https://i.pximg.net/il3.jpg"},
+                       "user":{"id":"6","name":"A3"},"width":800,"height":1000,"page_count":1,"tags":[],
+                       "total_bookmarks":110,"total_view":800,"sanity_level":2,"is_bookmarked":false,"is_muted":false}
+                    ],"ranking_illusts":[],"next_url":"https://app-api.pixiv.net/v1/illust/recommended?offset=30"}
+                """.trimIndent()
+                pathAndQuery.startsWith("/v1/novel/recommended") -> """{"novels":[],"next_url":null}"""
+                else -> """{"illusts":[],"novels":[],"trend_tags":[],"next_url":null}"""
+            }
+            val bytes = json.toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}"
+            val api = PixivApi(
+                baseUrl = url,
+                appApiBaseUrl = url,
+                oauthTokenProvider = { "test-access-token" },
+                oauthRefreshTokenProvider = { "test-refresh" },
+                oauthExpiresAtProvider = { Long.MAX_VALUE },
+                oauthUserIdProvider = { "1001" },
+            )
+            val paging = HomePaging()
+            val feed = api.homeFeed(includePixivision = false, paging = paging)!!
+            assertEquals(listOf("i1", "i2", "i3", "m1"), feed.recommended.map { it.id })
+            assertEquals(1, feed.recommended.count { it.category == SearchCategory.MANGA })
+            assertEquals(2, feed.recommended.count { it.xRestrict == 1 })
+            assertTrue(
+                requests.filter { it.contains("/recommended") }.none { it.contains("filter=for_android") },
+            )
+
+            val next = api.homeSectionMore(section = 0, category = 0, page = 2, paging = paging)
+            assertEquals(setOf("i4", "m2"), next.map { it.id }.toSet())
+        } finally {
+            server.stop(0)
+        }
+    }
 }

@@ -382,10 +382,12 @@ fun SearchTopBar(
                                 icon = CouiIcons.Filled.More,
                                 contentDescription = stringResource(R.string.action_more),
                                 onClick = { menuExpanded = true },
-                                backdrop = staticBackdrop,
+                                backdrop = backdrop,
                                 dark = effectDark,
-                                blurRadius = 20f,
-                                staticSurface = true,
+                                blurRadius = 0f,
+                                whiteMaterial = false,
+                                segmentMaterial = true,
+                                staticSurface = false,
                             )
                             Menu(
                                 expanded = menuExpanded,

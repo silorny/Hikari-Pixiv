@@ -99,6 +99,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.R
+import moe.huiguang.pixiv.nav.ViewerReturnSource
+import moe.huiguang.pixiv.nav.withViewerReturn
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -107,6 +109,7 @@ import kotlin.math.roundToInt
 internal class RowArtworkSource {
     private var anchor: ArtworkAnchor? = null
     private var pressed: ArtworkAnchor? = null
+    private var returnSource: ViewerReturnSource? = null
 
     fun select(row: ArtworkAnchor, down: Offset): ArtworkAnchor {
         val card = row.layout?.takeIf { it.isAttached }
@@ -126,7 +129,7 @@ internal class RowArtworkSource {
     fun open(row: ArtworkAnchor?, onClick: () -> Unit) {
         val target = pressed ?: row
         pressed = null
-        target.withMotion(onClick)
+        returnSource.withViewerReturn { target.withMotion(onClick) }
     }
 
     @Composable
@@ -134,6 +137,16 @@ internal class RowArtworkSource {
         DisposableEffect(this, source) {
             anchor = source
             onDispose { anchor = null }
+        }
+    }
+
+    @Composable
+    fun BindReturn(source: ViewerReturnSource?) {
+        DisposableEffect(this, source) {
+            returnSource = source
+            onDispose {
+                if (returnSource === source) returnSource = null
+            }
         }
     }
 }

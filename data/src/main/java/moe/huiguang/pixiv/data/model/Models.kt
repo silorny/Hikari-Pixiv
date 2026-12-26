@@ -5,6 +5,30 @@
  */
 package moe.huiguang.pixiv.data.model
 
+/** Provenance of a Pixiv-provided work or comment translation. */
+enum class OfficialTranslationKind {
+    MANUAL,
+    AUTO,
+    LEGACY,
+}
+
+/** Single translated text entry returned directly by Pixiv. */
+data class OfficialTextTranslation(
+    val text: String,
+    val kind: OfficialTranslationKind = OfficialTranslationKind.AUTO,
+) {
+    val isManual: Boolean get() = kind == OfficialTranslationKind.MANUAL
+}
+
+/** Pixiv-provided translations attached to an illustration, manga, or novel. */
+data class WorkOfficialTranslation(
+    val title: OfficialTextTranslation? = null,
+    val caption: OfficialTextTranslation? = null,
+    val seriesTitle: OfficialTextTranslation? = null,
+) {
+    val isEmpty: Boolean get() = title == null && caption == null && seriesTitle == null
+}
+
 /** A Pixiv illustration (or manga) work. */
 data class IllustDetail(
     val id: String,
@@ -52,6 +76,8 @@ data class IllustDetail(
     val commentsDisabled: Boolean = false,
     /** Authoritative total comment count including replies when reported by detail APIs. */
     val commentCount: Int? = null,
+    /** Native Pixiv manual/automatic translations for title, caption, and series title. */
+    val officialTranslation: WorkOfficialTranslation? = null,
 ) {
     val isAdult: Boolean get() = xRestrict > 0
     val isAi: Boolean get() = aiType == 2
@@ -142,6 +168,8 @@ data class NovelDetail(
     val commentsDisabled: Boolean = false,
     /** Authoritative total comment count including replies when reported by detail APIs. */
     val commentCount: Int? = null,
+    /** Native Pixiv manual/automatic translations for title, caption, and series title. */
+    val officialTranslation: WorkOfficialTranslation? = null,
 ) {
     val isAdult: Boolean get() = xRestrict > 0
     val isAi: Boolean get() = aiType == 2

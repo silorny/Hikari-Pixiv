@@ -109,7 +109,7 @@
     - 许可协议：ISC / MIT (Feather)
     - 版权归属：Copyright (c) 2026 Lucide Icons and Contributors（含衍生自 Feather 的 MIT 图标，Copyright (c) 2013-present Cole Bemis）
     - 主页：https://lucide.dev/icons/
-    - 说明：详情/查看器/阅读器/收藏页的通用操作图标（下载、外链、导出、书签、重置、检查、眼睛、最大化等）；其中 LucideThin.kt 将 27 个 Lucide 图标统一调整为 1.4dp 描边宽度（保留原有路径几何与许可说明）
+    - 说明：详情/查看器/阅读器/收藏页的通用操作图标（下载、外链、导出、书签、重置、检查、眼睛、最大化等）；其中 LucideThin.kt 将 31 个 Lucide 图标统一调整为 1.4dp 描边宽度（保留原有路径几何与许可说明）
 
 15. Compose Icons / Composables (icons-lucide)
     - 许可协议：MIT

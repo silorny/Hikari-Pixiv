@@ -89,6 +89,7 @@ import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.net.OAuthException
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.StoredAccount
+import moe.huiguang.pixiv.data.net.extractPhpsessidValue
 import moe.huiguang.pixiv.data.net.maskEmailAddress
 import moe.huiguang.pixiv.data.net.maskTokenPreview
 import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
@@ -105,6 +106,7 @@ import moe.huiguang.pixiv.ui.common.copyPlainText
 import moe.huiguang.pixiv.ui.common.openExternalUrl
 import moe.huiguang.pixiv.ui.profile.AccountCoverCache
 import moe.huiguang.pixiv.ui.profile.SelfProfileCache
+import moe.huiguang.pixiv.ui.settings.WebR18BindOverlay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -157,13 +159,19 @@ fun AccountInfoScreen(
     var revealEmail by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var revealToken by remember { mutableStateOf(false) }
+    var showWebSessionDialog by remember { mutableStateOf(false) }
+    var revealWebCookie by remember { mutableStateOf(false) }
+    val webSheetVisible = remember { mutableStateOf(false) }
+    var manualWebDialogVisible by remember { mutableStateOf(false) }
     var showDeletionDialog by rememberSaveable { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val webSessionExpired by api.webR18SessionExpired.collectAsState()
 
-    // Prevent recent-apps thumbnails and screen captures while sensitive token export or email is shown.
+    // Prevent recent-apps thumbnails and screen captures while sensitive token export, web credential, or email is shown.
     val exportDialogActive = showExportDialog && account?.canExportToken == true
-    SecureWindowEffect(active = exportDialogActive || revealEmail)
+    val webSessionDialogActive = showWebSessionDialog && account?.isOAuth == true && account.hasCookie
+    SecureWindowEffect(active = exportDialogActive || webSessionDialogActive || revealEmail)
 
     LaunchedEffect(account?.userId) {
         val current = account ?: return@LaunchedEffect
@@ -369,10 +377,10 @@ fun AccountInfoScreen(
                         }
 
                         Group(title = stringResource(R.string.account_token_group)) {
-                            val authMethod = if (account.isOAuth) {
-                                stringResource(R.string.account_auth_oauth)
-                            } else {
-                                stringResource(R.string.account_auth_cookie)
+                            val authMethod = when {
+                                account.isOAuth && account.hasCookie -> stringResource(R.string.account_auth_oauth_and_web)
+                                account.isOAuth -> stringResource(R.string.account_auth_oauth)
+                                else -> stringResource(R.string.account_auth_cookie)
                             }
                             val expirySummary = when {
                                 !account.isOAuth -> stringResource(R.string.account_auth_cookie_summary)
@@ -396,6 +404,8 @@ fun AccountInfoScreen(
                                         text = authMethod,
                                         kind = CouiTextKind.ItemValue,
                                         color = colors.summary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 },
                             ) {
@@ -404,6 +414,56 @@ fun AccountInfoScreen(
                                     kind = CouiTextKind.ItemTitle,
                                     color = colors.title,
                                 )
+                            }
+                            if (account.isOAuth && account.hasCookie) {
+                                Divider()
+                                val webCredential = extractPhpsessidValue(account.cookie) ?: account.cookie
+                                val webStatusText = stringResource(
+                                    if (webSessionExpired) R.string.account_web_session_expired
+                                    else R.string.account_web_session_bound,
+                                )
+                                val webSummary = if (webSessionExpired) {
+                                    stringResource(R.string.account_web_session_expired_summary)
+                                } else {
+                                    stringResource(
+                                        R.string.account_web_session_summary_fmt,
+                                        maskTokenPreview(webCredential),
+                                    )
+                                }
+                                Item(
+                                    onClick = touchAction {
+                                        revealWebCookie = false
+                                        showWebSessionDialog = true
+                                    },
+                                    trailing = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = webStatusText,
+                                                kind = CouiTextKind.ItemValue,
+                                                color = if (webSessionExpired) destructiveColor else colors.summary,
+                                            )
+                                            NextChevron()
+                                        }
+                                    },
+                                    summary = {
+                                        Text(
+                                            text = webSummary,
+                                            kind = CouiTextKind.ItemSummary,
+                                            color = if (webSessionExpired) destructiveColor else colors.summary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.account_web_session_title),
+                                        kind = CouiTextKind.ItemTitle,
+                                        color = colors.title,
+                                    )
+                                }
                             }
                             Divider()
                             if (account.canExportToken) {
@@ -564,6 +624,70 @@ fun AccountInfoScreen(
         onDismiss = {
             revealToken = false
             showExportDialog = false
+        },
+    )
+
+    val currentWebCredential = account?.cookie?.let { extractPhpsessidValue(it) ?: it }.orEmpty()
+    WebSessionInfoDialog(
+        visible = webSessionDialogActive,
+        credential = currentWebCredential,
+        revealed = revealWebCookie,
+        dark = dark,
+        colors = colors,
+        destructiveColor = destructiveColor,
+        material = dialogMaterial,
+        backdrop = windowBackdrop,
+        onToggleReveal = { revealWebCookie = !revealWebCookie },
+        onCopyCredential = {
+            if (currentWebCredential.isNotBlank()) {
+                copySensitiveToken(
+                    context = context,
+                    label = "Pixiv PHPSESSID",
+                    token = currentWebCredential,
+                    toastMessage = resources.getString(R.string.account_web_session_copied),
+                )
+            }
+            revealWebCookie = false
+            showWebSessionDialog = false
+        },
+        onRebind = {
+            revealWebCookie = false
+            showWebSessionDialog = false
+            webSheetVisible.value = true
+        },
+        onUnbind = {
+            revealWebCookie = false
+            showWebSessionDialog = false
+            val uid = account?.userId ?: return@WebSessionInfoDialog
+            settings.clearSupplementalWebCookie(uid)
+            api.clearWebR18SessionExpired()
+            Toast.makeText(
+                context,
+                resources.getString(R.string.account_web_session_unbound_toast),
+                Toast.LENGTH_SHORT,
+            ).show()
+        },
+        onDismiss = {
+            revealWebCookie = false
+            showWebSessionDialog = false
+        },
+    )
+
+    WebR18BindOverlay(
+        webSheetVisible = webSheetVisible,
+        manualDialogVisible = manualWebDialogVisible,
+        onDismissManualDialog = { manualWebDialogVisible = false },
+        onOpenManualDialog = { manualWebDialogVisible = true },
+        activeUserId = account?.userId,
+        api = api,
+        settings = settings,
+        autoEnableR18Recommend = false,
+        onBoundSuccess = {
+            Toast.makeText(
+                context,
+                resources.getString(R.string.web_r18_bind_success),
+                Toast.LENGTH_SHORT,
+            ).show()
         },
     )
 
@@ -900,6 +1024,122 @@ private fun formatEpochMillis(epochMillis: Long): String =
     "\u2066" + ExpiryFormatter.format(
         Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()),
     ) + "\u2069"
+
+@Composable
+private fun WebSessionInfoDialog(
+    visible: Boolean,
+    credential: String,
+    revealed: Boolean,
+    dark: Boolean,
+    colors: CouiPageColors,
+    destructiveColor: Color,
+    material: CouiDialogMaterial?,
+    backdrop: CouiBackdrop?,
+    onToggleReveal: () -> Unit,
+    onCopyCredential: () -> Unit,
+    onRebind: () -> Unit,
+    onUnbind: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val borderColor = if (dark) Color(0x24FFFFFF) else Color(0x16000000)
+    val tokenSurface = if (dark) Color(0x18FFFFFF) else Color(0x0B000000)
+    val displayed = if (revealed) credential else maskTokenPreview(credential)
+
+    Dialog(
+        visible = visible,
+        onDismissRequest = onDismiss,
+        dark = dark,
+        title = stringResource(R.string.account_web_session_dialog_title),
+        message = stringResource(R.string.account_web_session_dialog_warning),
+        placement = CouiDialogPlacement.Bottom,
+        material = material,
+        backdrop = backdrop,
+        confirmAction = CouiDialogAction(
+            text = stringResource(R.string.account_web_session_copy),
+            onClick = touchAction(HapticFeedbackType.Confirm, onCopyCredential),
+            style = CouiDialogActionStyle.Primary,
+            colors = CouiDialogDefaults.primaryActionColors(CouiTheme.colorScheme.accent),
+        ),
+        dismissAction = CouiDialogAction(
+            text = stringResource(R.string.action_cancel),
+            onClick = touchAction(action = onDismiss),
+        ),
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = CouiDialogDefaults.contentPadding)
+                .padding(bottom = 8.dp)
+                .clip(TokenCardShape)
+                .background(tokenSurface, TokenCardShape)
+                .border(0.5.dp, borderColor, TokenCardShape)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            BasicText(
+                text = displayed,
+                style = TextStyle(
+                    color = colors.title,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontFamily = FontFamily.Monospace,
+                ),
+                maxLines = if (revealed) 6 else 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(TokenCardShape)
+                    .softClickable(
+                        dark = dark,
+                        role = Role.Button,
+                        onClick = onToggleReveal,
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(
+                    text = stringResource(
+                        if (revealed) R.string.account_token_hide else R.string.account_token_reveal,
+                    ),
+                    style = TextStyle(
+                        color = CouiTheme.colorScheme.accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+        Item(
+            onClick = touchAction(action = onRebind),
+            title = {
+                Text(
+                    text = stringResource(R.string.web_r18_relogin_web),
+                    kind = CouiTextKind.ItemTitle,
+                    color = colors.accent,
+                )
+            },
+        )
+        Divider()
+        Item(
+            onClick = touchAction(action = onUnbind),
+            title = {
+                Text(
+                    text = stringResource(R.string.web_r18_unbind),
+                    kind = CouiTextKind.ItemTitle,
+                    color = destructiveColor,
+                )
+            },
+        )
+    }
+}
 
 private fun copySensitiveToken(
     context: Context,

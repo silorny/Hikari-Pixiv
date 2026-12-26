@@ -37,8 +37,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -55,6 +59,8 @@ import moe.huiguang.pixiv.data.store.ContentBadgeKind
 import moe.huiguang.pixiv.data.store.ContentFilter
 import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
+import moe.huiguang.pixiv.nav.ViewerReturnSource
+import moe.huiguang.pixiv.nav.withViewerReturn
 
 private val UserCardShape = CachedCouiShape(18.dp, 3f)
 private val UserAvatarSize = 48.dp
@@ -210,16 +216,25 @@ internal fun UserCardBody(
                         val maskBlur = contentFilter.shouldBlur(work.xRestrict, work.aiType)
                         val badges = contentFilter.activeBadges(work.xRestrict, work.aiType)
                         val thumbUrl = resolveWaterfallThumbUrl(work.thumbUrl, work.fullUrl, listQuality)
+                        val density = LocalDensity.current
                         val anchor = rememberArtworkAnchor(
                             work.id to thumbUrl, UserPreviewRadius,
                             enabled = showWorks && onOpenWork != null && thumbUrl.isNotBlank(),
                         )
+                        val thumbReturnSource = remember(work.id, thumbUrl, density, colors.background) {
+                            ViewerReturnSource(
+                                cornerRadiusPx = with(density) { UserPreviewRadius.toPx() },
+                                isCrop = true,
+                                slotColor = colors.background.toArgb(),
+                            )
+                        }
                         val thumbInteraction = remember { MutableInteractionSource() }
                         val thumbIndication = rememberCardPressIndication(UserPreviewThumbShape, dark)
                         Box(
                             Modifier
                                 .weight(1f)
                                 .aspectRatio(1f)
+                                .onGloballyPositioned { thumbReturnSource.layout = it }
                                 .clip(UserPreviewThumbShape)
                                 .background(colors.background)
                                 .then(
@@ -230,7 +245,9 @@ internal fun UserCardBody(
                                             role = Role.Button,
                                             onClick = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                anchor.withMotion { onOpenWork(work) }
+                                                thumbReturnSource.withViewerReturn {
+                                                    anchor.withMotion { onOpenWork(work) }
+                                                }
                                             },
                                         )
                                     } else {
@@ -248,6 +265,7 @@ internal fun UserCardBody(
                                 onReadyChanged = anchor?.let { a -> { a.ready = it } },
                                 modifier = Modifier
                                     .matchParentSize()
+                                    .graphicsLayer { alpha = if (thumbReturnSource.hiddenForLanding) 0f else 1f }
                                     .artworkSource(anchor)
                                     .then(if (maskBlur) Modifier.blur(6.dp) else Modifier),
                             )

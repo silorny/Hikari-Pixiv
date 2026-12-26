@@ -42,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.R
+import moe.huiguang.pixiv.data.model.OfficialTextTranslation
 import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationScope
@@ -50,6 +51,30 @@ import moe.huiguang.pixiv.data.net.TranslationTargetLanguage
 import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
 import moe.huiguang.pixiv.design.components.GlowChip
 import moe.huiguang.pixiv.design.components.softClickable
+
+/** Provenance of the currently resolved translation text. */
+internal enum class TranslationOrigin {
+    NONE,
+    PIXIV_MANUAL,
+    PIXIV_AUTO,
+    SERVICE,
+}
+
+internal fun resolveUsableOfficialTranslation(
+    sourceText: String,
+    official: OfficialTextTranslation?,
+    config: TranslationConfig?,
+): OfficialTextTranslation? {
+    if (official == null || sourceText.isBlank()) return null
+    val trimmed = official.text.trim()
+    if (trimmed.isEmpty()) return null
+    if (normalizeComparableText(trimmed) == normalizeComparableText(sourceText)) return null
+    if (official.isManual) return official.copy(text = trimmed)
+    return if (config?.preferPixivOfficial != false) official.copy(text = trimmed) else null
+}
+
+private fun normalizeComparableText(raw: String): String =
+    raw.trim().replace(Regex("""\s+"""), " ").lowercase()
 
 @Stable
 internal class InlineTranslationController(
@@ -61,6 +86,7 @@ internal class InlineTranslationController(
     ignoredTokens: Set<String> = emptySet(),
     translationScope: TranslationScope = TranslationScope.CAPTION,
     private val isTagName: Boolean = false,
+    private val officialTranslation: OfficialTextTranslation? = null,
 ) {
     private var effectiveConfig: TranslationConfig? = config?.forScope(translationScope)
 
@@ -69,19 +95,48 @@ internal class InlineTranslationController(
         appLocaleTag = appLocaleTag,
     )
 
-    val needsTranslation: Boolean =
+    private val usableOfficial: OfficialTextTranslation? =
+        resolveUsableOfficialTranslation(sourceText, officialTranslation, effectiveConfig)
+
+    private val serviceNeedsTranslation: Boolean =
         service != null &&
             effectiveConfig?.isEnabled == true &&
             sourceText.isNotBlank() &&
             TranslationService.needsTranslation(sourceText, resolvedTargetCode, ignoredTokens)
 
+    val hasOfficialTranslation: Boolean
+        get() = usableOfficial != null
+
+    val isOfficialManual: Boolean
+        get() = usableOfficial?.isManual == true
+
+    val needsTranslation: Boolean
+        get() = when {
+            usableOfficial?.isManual == true -> true
+            usableOfficial != null -> effectiveConfig?.let { it.isEnabled && it.preferPixivOfficial } == true
+            else -> serviceNeedsTranslation
+        }
+
     var loading by mutableStateOf(false)
         private set
-    var translatedText by mutableStateOf<String?>(null)
+    var translatedText by mutableStateOf(usableOfficial?.text)
+        private set
+    var origin by mutableStateOf(
+        when {
+            usableOfficial == null -> TranslationOrigin.NONE
+            usableOfficial.isManual -> TranslationOrigin.PIXIV_MANUAL
+            else -> TranslationOrigin.PIXIV_AUTO
+        },
+    )
         private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
-    var showingTranslated by mutableStateOf(false)
+    var showingTranslated by mutableStateOf(
+        usableOfficial != null && (
+            usableOfficial.isManual ||
+                (effectiveConfig?.let { it.isAutoTranslateReady && it.preferPixivOfficial } == true)
+            ),
+    )
         private set
 
     private var job: Job? = null
@@ -94,7 +149,18 @@ internal class InlineTranslationController(
         get() = effectiveConfig?.isAutoTranslateReady == true
 
     fun triggerAutoTranslateIfNeeded() {
-        if (autoTriggered || !available || effectiveConfig?.isAutoTranslateReady != true || loading || translatedText != null) {
+        if (autoTriggered || !available) return
+        val official = usableOfficial
+        if (official != null) {
+            if (official.isManual || (effectiveConfig?.let { it.isAutoTranslateReady && it.preferPixivOfficial } == true)) {
+                autoTriggered = true
+                translatedText = official.text
+                origin = if (official.isManual) TranslationOrigin.PIXIV_MANUAL else TranslationOrigin.PIXIV_AUTO
+                showingTranslated = true
+            }
+            return
+        }
+        if (effectiveConfig?.isAutoTranslateReady != true || loading || translatedText != null) {
             return
         }
         autoTriggered = true
@@ -123,6 +189,13 @@ internal class InlineTranslationController(
     }
 
     private fun runTranslate() {
+        val official = usableOfficial
+        if (official != null) {
+            translatedText = official.text
+            origin = if (official.isManual) TranslationOrigin.PIXIV_MANUAL else TranslationOrigin.PIXIV_AUTO
+            showingTranslated = true
+            return
+        }
         val svc = service ?: return
         val cfg = effectiveConfig ?: return
         if (!cfg.isEnabled || sourceText.isBlank() || loading) return
@@ -138,6 +211,7 @@ internal class InlineTranslationController(
                     isTagName = isTagName,
                 )
                 translatedText = result.translatedText
+                origin = TranslationOrigin.SERVICE
                 showingTranslated = true
             } catch (e: CancellationException) {
                 throw e
@@ -158,11 +232,22 @@ internal fun rememberInlineTranslation(
     ignoredTokens: Set<String> = emptySet(),
     translationScope: TranslationScope = TranslationScope.CAPTION,
     isTagName: Boolean = false,
+    officialTranslation: OfficialTextTranslation? = null,
 ): InlineTranslationController {
     val scope = rememberCoroutineScope()
     val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
     val content = config?.copy(llmBaseUrl = "", llmModel = "", llmApiKey = "")
-    val controller = remember(sourceText, service, content, config?.isCustomLlmReady, localeTag, ignoredTokens, translationScope, isTagName) {
+    val controller = remember(
+        sourceText,
+        service,
+        content,
+        config?.isCustomLlmReady,
+        localeTag,
+        ignoredTokens,
+        translationScope,
+        isTagName,
+        officialTranslation,
+    ) {
         InlineTranslationController(
             sourceText = sourceText,
             service = service,
@@ -172,6 +257,7 @@ internal fun rememberInlineTranslation(
             ignoredTokens = ignoredTokens,
             translationScope = translationScope,
             isTagName = isTagName,
+            officialTranslation = officialTranslation,
         )
     }
     androidx.compose.runtime.DisposableEffect(controller) { onDispose { controller.dispose() } }
@@ -189,17 +275,26 @@ internal fun rememberTranslatedNovelTitle(
     title: String,
     service: TranslationService?,
     config: TranslationConfig?,
+    officialTitle: OfficialTextTranslation? = null,
 ): String {
     val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
     val titleConfig = remember(config) { config?.forScope(TranslationScope.TITLE) }
+    val usableOfficial = remember(title, officialTitle, titleConfig) {
+        resolveUsableOfficialTranslation(title, officialTitle, titleConfig)
+    }
     val targetCode = remember(titleConfig?.targetLanguage, localeTag) {
         TranslationTargetLanguage.resolveGoogleCode(
             target = titleConfig?.targetLanguage ?: TranslationTargetLanguage.FOLLOW_APP,
             appLocaleTag = localeTag,
         )
     }
+    val useOfficial = usableOfficial != null && (
+        usableOfficial.isManual ||
+            (titleConfig?.isEnabled == true && titleConfig.preferPixivOfficial)
+        )
     val shouldRun =
-        service != null &&
+        !useOfficial &&
+            service != null &&
             config?.shouldTranslateNovelTitle == true &&
             titleConfig?.isEnabled == true &&
             title.isNotBlank() &&
@@ -208,7 +303,7 @@ internal fun rememberTranslatedNovelTitle(
         mutableStateOf<String?>(null)
     }
     LaunchedEffect(title, service, titleConfig, localeTag, shouldRun) {
-        if (!shouldRun || service == null || titleConfig == null) return@LaunchedEffect
+        if (!shouldRun) return@LaunchedEffect
         val result = runCatching {
             service.translate(
                 text = title,
@@ -221,7 +316,29 @@ internal fun rememberTranslatedNovelTitle(
             translated = result
         }
     }
-    return if (shouldRun && !translated.isNullOrBlank()) translated.orEmpty() else title
+    return when {
+        useOfficial -> usableOfficial.text
+        shouldRun && !translated.isNullOrBlank() -> translated.orEmpty()
+        else -> title
+    }
+}
+
+@Composable
+internal fun rememberTranslatedWorkTitle(
+    title: String,
+    officialTitle: OfficialTextTranslation?,
+    config: TranslationConfig?,
+): Pair<String, TranslationOrigin> {
+    val usableOfficial = remember(title, officialTitle, config) {
+        resolveUsableOfficialTranslation(title, officialTitle, config)
+    }
+    if (usableOfficial == null) return title to TranslationOrigin.NONE
+    return when {
+        usableOfficial.isManual -> usableOfficial.text to TranslationOrigin.PIXIV_MANUAL
+        config?.isEnabled == true && config.preferPixivOfficial ->
+            usableOfficial.text to TranslationOrigin.PIXIV_AUTO
+        else -> title to TranslationOrigin.NONE
+    }
 }
 
 internal fun isPixivisionTranslationEnabled(
@@ -277,7 +394,7 @@ internal fun rememberTranslatedPixivisionCardTitle(
         mutableStateOf<String?>(null)
     }
     LaunchedEffect(title, service, titleConfig, localeTag, shouldRun) {
-        if (!shouldRun || service == null || titleConfig == null) return@LaunchedEffect
+        if (!shouldRun) return@LaunchedEffect
         val result = runCatching {
             service.translate(
                 text = title,
@@ -361,6 +478,23 @@ internal fun TranslationPillButton(
 }
 
 @Composable
+internal fun translationOriginStatusText(
+    origin: TranslationOrigin,
+    targetCode: String,
+    automatic: Boolean = false,
+): String = when (origin) {
+    TranslationOrigin.PIXIV_MANUAL -> stringResource(R.string.translation_source_author)
+    TranslationOrigin.PIXIV_AUTO -> stringResource(R.string.translation_source_pixiv)
+    else -> {
+        val targetLabel = resolvedTranslationTargetLabel(targetCode)
+        stringResource(
+            if (automatic) R.string.translation_auto_translated_to else R.string.translation_translated_to,
+            targetLabel,
+        )
+    }
+}
+
+@Composable
 internal fun TranslatedStatusNote(
     controller: InlineTranslationController,
     summaryColor: Color,
@@ -368,12 +502,8 @@ internal fun TranslatedStatusNote(
     textAlign: TextAlign = TextAlign.Start,
     automatic: Boolean = false,
 ) {
-    val targetLabel = resolvedTranslationTargetLabel(controller.resolvedTargetCode)
     Text(
-        text = stringResource(
-            if (automatic) R.string.translation_auto_translated_to else R.string.translation_translated_to,
-            targetLabel,
-        ),
+        text = translationOriginStatusText(controller.origin, controller.resolvedTargetCode, automatic),
         kind = CouiTextKind.GroupFooter,
         color = summaryColor,
         textAlign = textAlign,

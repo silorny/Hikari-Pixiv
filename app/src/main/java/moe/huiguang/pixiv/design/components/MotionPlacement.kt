@@ -12,6 +12,7 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -26,16 +27,18 @@ private val LocalSlides = staticCompositionLocalOf<EdgeSlides?> { null }
 
 @Composable
 internal fun ProvideMotionPlacement(avoidance: MotionAvoidance, content: @Composable () -> Unit) {
-    val motion = updateTransition(
-        if (avoidance.displaced) avoidance.plan else AvoidancePlan.None, label = "ArtworkAvoidance",
-    )
-    val top = motion.animateFloat(
-        transitionSpec = { if (targetState.top) tween(260) else returnSpring() }, label = "Header",
-    ) { if (it.top) 1f else 0f }
-    val bottom = motion.animateFloat(
-        transitionSpec = { if (targetState.bottom) tween(260) else returnSpring() }, label = "Navigation",
-    ) { if (it.bottom) 1f else 0f }
-    val slides = remember(top, bottom) { EdgeSlides(top, bottom) }
+    val slides = key(avoidance.snapGeneration) {
+        val motion = updateTransition(
+            if (avoidance.displaced) avoidance.plan else AvoidancePlan.None, label = "ArtworkAvoidance",
+        )
+        val top = motion.animateFloat(
+            transitionSpec = { if (targetState.top) tween(260) else returnSpring() }, label = "Header",
+        ) { if (it.top) 1f else 0f }
+        val bottom = motion.animateFloat(
+            transitionSpec = { if (targetState.bottom) tween(260) else returnSpring() }, label = "Navigation",
+        ) { if (it.bottom) 1f else 0f }
+        remember(top, bottom) { EdgeSlides(top, bottom) }
+    }
     CompositionLocalProvider(LocalSlides provides slides, content = content)
 }
 

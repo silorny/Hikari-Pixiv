@@ -564,6 +564,100 @@ class AppUpdateServiceTest {
         assertEquals(parsed["en"], release.releaseNotesFor("ar-SA"))
     }
 
+    @Test
+    fun `v0_4_1 four-language release notes parse cleanly with ar falling back to en`() {
+        val body = """
+            <details open>
+            <summary>简体中文</summary>
+
+            ### ✨ 新增功能与体验升级
+            - Pixiv 官方翻译优先：支持优先展示作者手动翻译与 Pixiv 官方自动翻译（官方自动翻译视 Pixiv 账号灰度开放），未覆盖时自动使用您选择的翻译引擎。
+            - 漫画阅读器全面升级：新增条漫无缝滚动、日漫从右向左、从左向右翻页及双页跨页模式；配备可拖动底部进度条（含左右翻页按钮与拖动页码气泡）、阅读进度记忆、夜间降亮调节、页面总览与系列目录切换，以及跟随主题、纯黑与棋盘格画布背景。
+            - 插画大图查看器升级：新增跟手下拉返回手势（支持随时打断并回弹）与沉浸式底部悬浮操作工具栏；多 P 插画同步升级底部进度条与统一悬浮材质。
+            - 首页推荐与内容过滤：内容过滤页改为更简洁的单选下拉菜单，新增首页推荐来源切换（App / 网页），并支持绑定网页会话后在推荐页混排显示 R-18 作品。
+            - 浏览历史升级：新增按日期分组的时间轴（今天 / 昨天 / 更早）与右侧可拖动快速定位滑块，右上角菜单支持一键切换按时间升序或降序排列。
+            - 账号信息与设置优化：账号信息页新增已绑定网页会话的查看与管理入口，精简部分设置页说明文案。
+
+            ### 🐛 问题修复
+            - 首页推荐：修复此前推荐页未展示漫画作品的问题。
+
+            </details>
+
+            <details>
+            <summary>繁體中文（香港）</summary>
+
+            ### ✨ 新增功能與體驗升級
+            - Pixiv 官方翻譯優先：支援優先顯示作者手動翻譯與 Pixiv 官方自動翻譯（官方自動翻譯視 Pixiv 帳號灰度開放），未覆蓋時自動使用您選擇的翻譯引擎。
+            - 漫畫閱讀器全面升級：新增條漫無縫捲動、日漫從右向左、從左向右翻頁及雙頁跨頁模式；配備可拖動底部進度條（含左右翻頁按鈕與拖動頁碼氣泡）、閱讀進度記憶、夜間降亮調節、頁面總覽與系列目錄切換，以及跟隨主題、純黑與棋盤格畫布背景。
+            - 插畫大圖檢視器升級：新增跟手下拉返回手勢（支援隨時打斷並回彈）與沉浸式底部懸浮操作工具列；多 P 插畫同步升級底部進度條與統一懸浮材質。
+            - 首頁推薦與內容過濾：內容過濾頁改為更簡潔的單選下拉選單，新增首頁推薦來源切換（App / 網頁），並支援綁定網頁工作階段後在推薦頁混排顯示 R-18 作品。
+            - 瀏覽歷史升級：新增按日期分組的時間軸（今天 / 昨天 / 更早）與右側可拖動快速定位滑塊，右上角選單支援一鍵切換按時間升序或降序排列。
+            - 帳號資訊與設定優化：帳號資訊頁新增已綁定網頁工作階段的查看與管理入口，精簡部分設定頁說明文案。
+
+            ### 🐛 問題修復
+            - 首頁推薦：修復此前推薦頁未展示漫畫作品的問題。
+
+            </details>
+
+            <details>
+            <summary>English</summary>
+
+            ### ✨ New Features & Upgrades
+            - Pixiv official translations first: prioritizes author-provided and official Pixiv auto-translations (auto-translation rolls out gradually by account on Pixiv), falling back to your selected engine when unavailable.
+            - Overhauled manga reader: adds seamless vertical strip, RTL, LTR, and double-page spread modes, along with a draggable bottom progress scrubber (with side page-turn buttons and floating page bubble), reading progress resume, night dimming slider, page overview, series episode switching, and theme-matching, pure black, or checkerboard backgrounds.
+            - Upgraded illustration viewer: adds an interruptible pull-to-dismiss gesture with rebound and an immersive bottom floating toolbar; multi-page illustrations now share the updated bottom scrubber and unified floating controls.
+            - Home recommendations & content filters: switches content filters to clean single-select dropdown menus, adds a Home recommendation source option (App / Web), and supports optional R-18 mixing after binding a web session.
+            - Browsing history timeline: adds date sections (Today / Yesterday / Earlier) with a draggable fast-scroll thumb and a one-tap ascending/descending time sort toggle in the menu.
+            - Account info & settings polish: adds bound web session status and management in Account Info and streamlines descriptions across settings pages.
+
+            ### 🐛 Bug Fixes
+            - Home recommendations: fixed manga works not appearing in the Home feed.
+
+            </details>
+
+            <details>
+            <summary>日本語</summary>
+
+            ### ✨ 新機能・アップグレード
+            - Pixiv 公式翻訳を優先：作者による手動翻訳と Pixiv 公式の自動翻訳（自動翻訳は Pixiv 側でアカウント単位の段階展開）を優先表示し、未対応時は選択した翻訳エンジンを使用します。
+            - 漫画ビューアーを全面強化：縦スクロール・右開き・左開き・見開き 2 ページ表示に対応し、左右ページ送りボタンとドラッグ時のページ番号吹き出し付き下部シークバー、閲覧位置の保存・再開、夜間減光スライダー、ページ一覧・シリーズ一覧切替、背景設定（テーマ連動・純黒・市松模様）を追加しました。
+            - イラストビューアーを強化：途中で戻せる引き下げ閉じるジェスチャーと没入型フローティングツールバーを追加し、複数ページ作品の下部シークバーと操作 UI を統一しました。
+            - ホームおすすめ・コンテンツフィルタ：フィルタ項目をシンプルな単一選択メニューに変更し、ホームおすすめの取得元切替（App / Web）および Web セッション連携による R-18 混在表示に対応しました。
+            - 閲覧履歴タイムライン：日付セクション（今日 / 昨日 / それ以前）と右側のドラッグ高速スクロールバーを追加し、メニューから時間順の昇順・降順をワンタップで切り替えられるようにしました。
+            - アカウント情報・設定の改善：アカウント情報画面に連携済み Web セッションの確認・管理メニューを追加し、設定画面の説明文を簡潔に整えました。
+
+            ### 🐛 不具合修正
+            - ホームのおすすめ：おすすめ一覧に漫画作品が表示されない問題を修正しました。
+
+            </details>
+        """.trimIndent()
+        val parsed = AppUpdateService.parseLocalizedChangelogs(body)
+        assertEquals(setOf("zh-CN", "zh-HK", "en", "ja"), parsed.keys)
+        for ((lang, text) in parsed) {
+            assertFalse("$lang leaked <details>", text.contains("<details", ignoreCase = true))
+            assertFalse("$lang leaked <summary>", text.contains("<summary", ignoreCase = true))
+            assertTrue("$lang missing bullet points", text.contains("• "))
+        }
+        val escapedBody = body.replace("\n", "\\n").replace("\"", "\\\"")
+        val json = """
+            [
+              {
+                "tag_name": "v0.4.1",
+                "published_at": "2026-12-26T12:00:00Z",
+                "html_url": "https://github.com/silorny/Hikari-Pixiv/releases/tag/v0.4.1",
+                "body": "$escapedBody",
+                "assets": []
+              }
+            ]
+        """.trimIndent()
+        val release = AppUpdateService.parseReleases(json).single()
+        assertEquals(parsed["zh-CN"], release.releaseNotesFor("zh-CN"))
+        assertEquals(parsed["zh-HK"], release.releaseNotesFor("zh-HK"))
+        assertEquals(parsed["en"], release.releaseNotesFor("en"))
+        assertEquals(parsed["ja"], release.releaseNotesFor("ja-JP"))
+        assertEquals(parsed["en"], release.releaseNotesFor("ar-SA"))
+    }
+
     @Test(expected = java.io.IOException::class)
     fun `parseAtomReleases rejects doctype XXE payloads`() {
         val malicious = """<!DOCTYPE feed [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><feed xmlns="http://www.w3.org/2005/Atom"/>"""
