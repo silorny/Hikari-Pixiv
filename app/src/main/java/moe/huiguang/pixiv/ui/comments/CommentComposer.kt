@@ -497,6 +497,7 @@ private fun CommentInputBar(
     backdrop: CouiBackdrop?,
     placeholder: String,
     pickerOpen: Boolean,
+    showPickerButton: Boolean = true,
     canSend: Boolean,
     consumeNavigationBar: Boolean,
     focusRequester: FocusRequester,
@@ -533,10 +534,11 @@ private fun CommentInputBar(
         label = "CommentSendPresence",
     )
     val textEnd by animateDpAsState(
-        targetValue = if (canSend) {
-            ActionEndPadding + ActionSize * 2 + ActionSpacing + TextActionSpacing
-        } else {
-            ActionEndPadding + ActionSize + TextActionSpacing
+        targetValue = when {
+            showPickerButton && canSend -> ActionEndPadding + ActionSize * 2 + ActionSpacing + TextActionSpacing
+            showPickerButton -> ActionEndPadding + ActionSize + TextActionSpacing
+            canSend -> ActionEndPadding + ActionSize + TextActionSpacing
+            else -> TextEndWithActions
         },
         animationSpec = tween(280, easing = FastOutSlowInEasing),
         label = "CommentTextEnd",
@@ -622,6 +624,7 @@ private fun CommentInputBar(
                             dark = dark,
                             placeholder = placeholder,
                             pickerOpen = pickerOpen,
+                            showPickerButton = showPickerButton,
                             canSend = canSend,
                             textPadding = textPadding,
                             textEnd = textEnd,
@@ -664,6 +667,7 @@ private fun CommentInputBar(
             dark = dark,
             placeholder = placeholder,
             pickerOpen = pickerOpen,
+            showPickerButton = showPickerButton,
             canSend = canSend,
             textPadding = textPadding,
             textEnd = textEnd,
@@ -691,6 +695,7 @@ private fun InputCapsuleContent(
     dark: Boolean,
     placeholder: String,
     pickerOpen: Boolean,
+    showPickerButton: Boolean = true,
     canSend: Boolean,
     textPadding: androidx.compose.ui.unit.Dp,
     textEnd: androidx.compose.ui.unit.Dp,
@@ -904,19 +909,21 @@ private fun InputCapsuleContent(
                 .heightIn(min = CouiMessageInputBarDefaults.minHeight)
                 .clipToBounds(),
         ) {
-            AnimatedSwitchAction(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .wrapContentSize(Alignment.BottomEnd, unbounded = true)
-                    .padding(end = ActionEndPadding, bottom = ActionBottomPadding)
-                    .offset(x = -(ActionSize + ActionSpacing) * primaryPresence)
-                    .size(ActionSize),
-                icon = if (pickerOpen) LucideThin.Keyboard else LucideThin.Smile,
-                contentDescription = stringResource(if (pickerOpen) R.string.comments_keyboard else R.string.comments_emoji),
-                color = barColors.content,
-                enabled = enabled,
-                onClick = onTogglePicker,
-            )
+            if (showPickerButton) {
+                AnimatedSwitchAction(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .wrapContentSize(Alignment.BottomEnd, unbounded = true)
+                        .padding(end = ActionEndPadding, bottom = ActionBottomPadding)
+                        .offset(x = -(ActionSize + ActionSpacing) * primaryPresence)
+                        .size(ActionSize),
+                    icon = if (pickerOpen) LucideThin.Keyboard else LucideThin.Smile,
+                    contentDescription = stringResource(if (pickerOpen) R.string.comments_keyboard else R.string.comments_emoji),
+                    color = barColors.content,
+                    enabled = enabled,
+                    onClick = onTogglePicker,
+                )
+            }
             SendActionButton(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -1071,6 +1078,136 @@ private fun rememberExpressionPanelModifier(
         Modifier
             .clip(ExpressionPanelShape)
             .background(fallbackSurface)
+    }
+}
+
+/** Plain-text COUI comment composer reusing [CommentInputBar] without Pixiv emoji/stamp picker. */
+@Composable
+internal fun PlainCommentComposer(
+    state: TextFieldState,
+    backdrop: CouiBackdrop?,
+    imeInsets: WindowInsets,
+    enabled: Boolean,
+    placeholder: String,
+    replyLabel: String?,
+    maxLength: Int = 1000,
+    focusRequestKey: Int = 0,
+    onCancelReply: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val dark = CouiTheme.isDark
+    val colors = CouiPageDefaults.themeColors()
+    val focus = remember { FocusRequester() }
+    val interaction = remember { MutableInteractionSource() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val navBottomPx = WindowInsets.navigationBars.only(WindowInsetsSides.Bottom).getBottom(density)
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val text = state.text.trim()
+    val length = Character.codePointCount(text, 0, text.length)
+    val canSend = enabled && length in 1..maxLength
+    val showCounter = length >= maxLength - 50
+
+    BackHandler(enabled = replyLabel != null && imeBottomPx <= navBottomPx) {
+        onCancelReply()
+    }
+    LaunchedEffect(focusRequestKey, enabled) {
+        if (focusRequestKey > 0 && enabled) {
+            if (focus.requestFocus()) keyboard?.show()
+        }
+    }
+
+    CenteredReadableBox {
+        Column(Modifier.fillMaxWidth()) {
+            AnimatedVisibility(
+                visible = replyLabel != null,
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom, clip = false),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom, clip = false),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = CouiPageDefaults.horizontalMargin + 6.dp,
+                            vertical = 4.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = replyLabel.orEmpty(),
+                        color = colors.summary,
+                        kind = CouiTextKind.GroupFooter,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val cancelDesc = stringResource(R.string.comments_cancel_reply)
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CouiCapsuleShape)
+                            .background(colors.divider.copy(alpha = if (dark) 0.55f else 0.7f))
+                            .softClickable(dark = dark, role = Role.Button, onClick = onCancelReply)
+                            .semantics { contentDescription = cancelDesc },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = LucideThin.X,
+                            contentDescription = null,
+                            tint = colors.summary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = showCounter,
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom, clip = false),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom, clip = false),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = CouiPageDefaults.horizontalMargin + 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text(
+                        text = "\u2066$length / $maxLength\u2069",
+                        color = if (length > maxLength) colors.accent else colors.summary,
+                        kind = CouiTextKind.GroupFooter,
+                    )
+                }
+            }
+            CommentInputBar(
+                state = state,
+                stamp = null,
+                emojiMap = emptyMap(),
+                enabled = enabled,
+                dark = dark,
+                backdrop = backdrop,
+                placeholder = placeholder,
+                pickerOpen = false,
+                showPickerButton = false,
+                canSend = canSend,
+                consumeNavigationBar = imeBottomPx > navBottomPx,
+                focusRequester = focus,
+                interactionSource = interaction,
+                onTapLockedInput = {},
+                onClearStamp = {},
+                onTogglePicker = {},
+                onSubmit = {
+                    if (canSend) onSubmit()
+                },
+            )
+            Layout(
+                modifier = Modifier.fillMaxWidth(),
+                content = {},
+            ) { _, constraints ->
+                val imePx = imeInsets.getBottom(this).coerceAtLeast(0)
+                layout(constraints.maxWidth, imePx) {}
+            }
+        }
     }
 }
 

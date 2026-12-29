@@ -48,7 +48,7 @@ internal class ArtworkWindowTransition {
         remove = main::removeCallbacks,
         interrupt = { key ->
             val cancelled = guarded { ViewAnimationManager.cancelCurrentViewAnimation() } == true
-            Log.i(TAG, "Interrupt #$key accepted=$cancelled")
+            if (BuildConfig.DEBUG) Log.i(TAG, "Interrupt #$key accepted=$cancelled")
             cancelled
         },
         nextFrame = { task -> android.view.Choreographer.getInstance().postFrameCallback { task() } },
@@ -65,7 +65,7 @@ internal class ArtworkWindowTransition {
     var source: ArtworkAnchor? = null
     val supported = try {
         val version = ViewAnimationManager.isViewAnimationSupported()
-        Log.i(TAG, "protocol=$version returnBitmap=${version > 0 && supportsReturnBitmap}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "protocol=$version returnBitmap=${version > 0 && supportsReturnBitmap}")
         version > 0
     } catch (e: RuntimeException) {
         Log.w("ArtworkMotion", "Protocol unavailable", e)
@@ -221,6 +221,7 @@ internal class ArtworkWindowTransition {
         val openedPage = when (route) {
             is Route.Viewer -> route.page
             is Route.NovelImageViewer -> route.page
+            is Route.FanboxImageViewer -> route.page
             else -> null
         }
         val target = Target(host, source, openedPage, entry)
@@ -288,7 +289,7 @@ internal class ArtworkWindowTransition {
                 host.startActivity(intent, options)
                 val launched = SystemClock.uptimeMillis()
                 if (BuildConfig.DEBUG) Log.d(TAG, "avoid=${area.plan} waitMs=$waited totalMs=${launched - started} bytes=${bitmap.byteCount}")
-                Log.i(TAG, "Opened ${route.javaClass.simpleName} #$key at $bounds prePress=${prepared != null || layer != null} handoffMs=${launched - copiedAt}")
+                if (BuildConfig.DEBUG) Log.i(TAG, "Opened ${route.javaClass.simpleName} #$key at $bounds prePress=${prepared != null || layer != null} handoffMs=${launched - copiedAt}")
             } catch (e: RuntimeException) {
                 host.avoidance.finish(key)
                 frame.reservation.release()
@@ -544,7 +545,7 @@ internal class ArtworkWindowTransition {
         private var restoreTask: Runnable? = null
 
         override fun onAnimationStart(mode: Int) {
-            Log.i(TAG, "start=$mode")
+            if (BuildConfig.DEBUG) Log.i(TAG, "start=$mode")
             val now = SystemClock.uptimeMillis()
             val main = owner.get()?.main ?: return
             main.post {
@@ -573,7 +574,7 @@ internal class ArtworkWindowTransition {
         override fun onAnimationCancel(mode: Int) = settle(mode, "cancel")
 
         private fun settle(mode: Int, event: String) {
-            Log.i(TAG, "$event=$mode #$key")
+            if (BuildConfig.DEBUG) Log.i(TAG, "$event=$mode #$key")
             if (mode == ViewAnimationManager.ANIM_MODE_OPEN) {
                 val ended = SystemClock.uptimeMillis()
                 Handler(Looper.getMainLooper()).post {
@@ -617,7 +618,7 @@ internal class ArtworkWindowTransition {
                     ViewAnimationExtras.EXTRA_VIEW_WITH_ALPHA, ViewAnimationExtras.EXTRA_BITMAP,
                     ViewAnimationExtras.EXTRA_EDGE_FILL_MODE,
                 )
-                Log.d(TAG, keys.joinToString(prefix = "return extras: ") { "$it=${extras?.get(it) ?: "-"}" })
+                if (BuildConfig.DEBUG) Log.d(TAG, keys.joinToString(prefix = "return extras: ") { "$it=${extras?.get(it) ?: "-"}" })
             }
             extras?.containsKey(ViewAnimationExtras.EXTRA_BITMAP) == true
         }
@@ -725,7 +726,7 @@ internal class ArtworkWindowTransition {
                     returningToImage = true
                     target?.host?.get()?.artworkMotion?.returns?.begin(key)
                 }
-                Log.i(TAG, "Return #$key target=$rect replaced=${replacement != null} inset=${destination?.inset == true}")
+                if (BuildConfig.DEBUG) Log.i(TAG, "Return #$key target=$rect replaced=${replacement != null} inset=${destination?.inset == true}")
                 replacement != null
             }
             if (!returningToImage) target?.host?.get()?.avoidance?.finish(key)

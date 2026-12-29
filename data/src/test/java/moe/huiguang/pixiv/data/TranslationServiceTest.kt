@@ -236,17 +236,48 @@ class TranslationServiceTest {
     }
 
     @Test
-    fun `rejects cleartext http endpoint when loopback test mode is disabled`() = runBlocking {
-        val service = TranslationService()
-        val config = TranslationConfig(
-            provider = TranslationProvider.CUSTOM_LLM,
-            llmBaseUrl = "http://example.com/v1",
-            llmApiKey = "sk-123456",
-            llmModel = "gpt-4o-mini",
-        )
-        val ex = runCatching { service.translate("hello", config, "zh-CN") }.exceptionOrNull()
-        assertTrue(ex is TranslationException)
-        assertTrue(ex!!.message.orEmpty().contains("HTTPS"))
+    fun `custom llm allows http endpoints while google translate still requires https`() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/v1/chat/completions") { ex ->
+                val body = """{"choices":[{"message":{"content":"你好"}}]}""".toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            createContext("/v1/models") { ex ->
+                val body = """{"data":[{"id":"local-model"}]}""".toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            // allowLoopbackForTest is false to verify production HTTP LLM support.
+            val service = TranslationService(
+                googleEndpoint = "http://example.com/translate_a/single",
+                allowLoopbackForTest = false,
+            )
+            val llmConfig = TranslationConfig(
+                provider = TranslationProvider.CUSTOM_LLM,
+                llmBaseUrl = "http://127.0.0.1:${server.address.port}/v1",
+                llmApiKey = "sk-local-123456",
+                llmModel = "local-model",
+                fallbackProvider = TranslationProvider.OFF,
+            )
+            assertEquals("你好", service.translate("こんにちは", llmConfig, "zh-CN", allowMachineFallback = false).translatedText)
+            assertEquals(listOf("local-model"), service.fetchModels(llmConfig))
+
+            val googleConfig = TranslationConfig(
+                provider = TranslationProvider.GOOGLE,
+                fallbackProvider = TranslationProvider.OFF,
+            )
+            val ex = runCatching { service.translate("hello", googleConfig, "zh-CN") }.exceptionOrNull()
+            assertTrue(ex is TranslationException)
+            assertTrue(ex!!.message.orEmpty().contains("HTTPS"))
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test
@@ -1397,9 +1428,13 @@ class TranslationServiceTest {
             "https://user:pass@api.example.com/v1",
             "https://api.example.com/v1?key=sk-secret-123456",
             "https://api.example.com/v1#frag",
+            "http://user:pass@192.168.1.10:11434/v1",
+            "http://192.168.1.10:11434/v1?key=sk-secret-123456",
+            "http://192.168.1.10:11434/v1#frag",
         )
         for (unsafe in unsafeUrls) {
             assertFalse("expected unsafe: $unsafe", TranslationService.isSafeExportBaseUrl(unsafe))
+            assertFalse("expected unsafe llm: $unsafe", TranslationService.isSafeExportLlmBaseUrl(unsafe))
             val cfg = TranslationConfig(
                 provider = TranslationProvider.CUSTOM_LLM,
                 llmBaseUrl = unsafe,
@@ -1411,6 +1446,9 @@ class TranslationServiceTest {
             assertTrue(runCatching { service.searchTagName("test", cfg, "zh-CN") }.exceptionOrNull() is TranslationException)
         }
         assertTrue(TranslationService.isSafeExportBaseUrl("https://api.example.com/v1"))
+        assertFalse(TranslationService.isSafeExportBaseUrl("http://192.168.1.10:11434/v1"))
+        assertTrue(TranslationService.isSafeExportLlmBaseUrl("https://api.example.com/v1"))
+        assertTrue(TranslationService.isSafeExportLlmBaseUrl("http://192.168.1.10:11434/v1"))
     }
 
     @Test

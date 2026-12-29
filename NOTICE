@@ -8,11 +8,15 @@
    依据 MPL-2.0 第 3.2(a) 条，本项目对应版本源代码可通过官方 GitHub 仓库（https://github.com/silorny/Hikari-Pixiv）获取。
    其内部依赖或包含的第三方组件与资源各自保留原有版权与许可协议（不因本项目选用 MPL-2.0
    而改变第三方组件的原有许可约束）。
-2. 本项目是非官方第三方 Pixiv 客户端，仅供个人学习、技术研究与日常浏览使用，
-   与 Pixiv Inc.、Google 翻译、Wikidata / Wikimedia Foundation（结构化数据依 CC0 协议及 Wikimedia 使用条款提供）、
-   任何第三方大语言模型/API 服务商及设备厂商不存在官方隶属、授权、合作或背书关系。
-3. 「Pixiv」、「Pixivision」及相关标识与商标归 Pixiv Inc. 所有；「ColorOS」相关名称与商标
-   归 OPPO 广东移动通信有限公司所有。
+2. 本项目是非官方第三方客户端，仅供个人学习、技术研究与日常浏览使用，
+   与 Pixiv Inc.（含 pixivFANBOX / FANBOX）、ExchangeRate-API、Frankfurter / ECB、
+   各 DoH 解析或图床镜像提供方、Google 翻译、Wikidata / Wikimedia Foundation
+   （结构化数据依 CC0 协议及 Wikimedia 使用条款提供）、任何第三方大语言模型/API 服务商
+   及设备厂商不存在官方隶属、授权、合作或背书关系。
+   汇率参考数据归属：Rates By Exchange Rate API（https://www.exchangerate-api.com）
+   及 Frankfurter（欧洲央行 ECB 公开数据，https://api.frankfurter.dev）。
+3. 「Pixiv」、「pixivFANBOX」、「FANBOX」、「Pixivision」及相关标识与商标归 Pixiv Inc. 所有；
+   「ColorOS」相关名称与商标归 OPPO 广东移动通信有限公司所有。
 4. 应用内展示的插画、漫画、小说正文、封面及配图版权均归对应原作者或权利人所有；
    应用启动图标（含 ic_launcher_foreground_art.png）及项目专属美术素材版权归项目作者
    （Copyright (c) 2026 silorny）所有，仅用于本客户端识别展示，保留全部权利，不适用代码区的 MPL-2.0 再分发授权。
@@ -57,7 +61,6 @@
    - 许可协议：Apache-2.0
    - 版权归属：JetBrains s.r.o. and Compose Multiplatform Contributors
    - 主页：https://github.com/JetBrains/compose-multiplatform
-   - 说明：含由其传递引入的 org.jetbrains.androidx.lifecycle 与 org.jetbrains.androidx.savedstate（Apache-2.0，JetBrains s.r.o. / The Android Open Source Project）
 
 5. AndroidX & Jetpack Compose
    - 许可协议：Apache-2.0
@@ -109,7 +112,7 @@
     - 许可协议：ISC / MIT (Feather)
     - 版权归属：Copyright (c) 2026 Lucide Icons and Contributors（含衍生自 Feather 的 MIT 图标，Copyright (c) 2013-present Cole Bemis）
     - 主页：https://lucide.dev/icons/
-    - 说明：详情/查看器/阅读器/收藏页的通用操作图标（下载、外链、导出、书签、重置、检查、眼睛、最大化等）；其中 LucideThin.kt 将 31 个 Lucide 图标统一调整为 1.4dp 描边宽度（保留原有路径几何与许可说明）
+    - 说明：详情/查看器/阅读器/收藏页的通用操作图标（下载、外链、导出、书签、重置、检查、眼睛、最大化等）；其中 LucideThin.kt 将 40 个 Lucide 图标统一调整为 1.4dp 描边宽度（保留原有路径几何与许可说明）
 
 15. Compose Icons / Composables (icons-lucide)
     - 许可协议：MIT
@@ -140,3 +143,9 @@
    - 版权归属：The Android Open Source Project / Vaadin Ltd.
    - 主页：https://github.com/vaadin/android-json
    - 说明：仅用于 :data 模块 JVM 单元测试（testImplementation），不随应用 APK 分发
+
+3. Hamcrest Core (org.hamcrest:hamcrest-core)
+   - 许可协议：BSD-3-Clause
+   - 版权归属：Hamcrest Contributors
+   - 主页：https://hamcrest.org/
+   - 说明：仅作为 JUnit 4 单元测试的传递依赖（testImplementation），不随应用 APK 分发

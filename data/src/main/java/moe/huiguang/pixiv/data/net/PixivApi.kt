@@ -166,6 +166,7 @@ class PixivApi(
     },
     private val includeWebR18InRecommendProvider: () -> Boolean = { false },
     private val homeRecommendSourceProvider: () -> HomeRecommendSource = { HomeRecommendSource.APP },
+    private val directNetwork: DirectNetworkSupport = DirectNetworkSupport { DirectNetworkConfig() },
 ) {
 
     companion object {
@@ -252,6 +253,7 @@ class PixivApi(
         if (host == "pixiv.me" || host.endsWith(".pixiv.me")) {
             return request.isHttps
         }
+        if (request.isHttps && directNetwork.isAllowedImageMirrorHost(request.url.host)) return true
         return isConfiguredLoopbackHost(request)
     }
 
@@ -266,6 +268,7 @@ class PixivApi(
 
     /** Shared by the API calls and by Coil's image loading. */
     val client: OkHttpClient = OkHttpClient.Builder()
+        .apply { directNetwork.applyTo(this, enableImageMirror = true) }
         .addInterceptor { chain ->
             val original = chain.request()
             val builder = original.newBuilder()
@@ -332,6 +335,10 @@ class PixivApi(
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
         .build()
+
+    fun evictConnections() {
+        client.connectionPool.evictAll()
+    }
 
     private val appApi: PixivAppApi by lazy {
         PixivAppApi(

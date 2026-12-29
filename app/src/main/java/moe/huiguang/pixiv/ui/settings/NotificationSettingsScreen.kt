@@ -92,6 +92,7 @@ fun NotificationSettingsScreen(
         nextFollowingWorks: Boolean = state.notifFollowingWorks,
         nextSeriesUpdates: Boolean = state.notifSeriesUpdates,
         nextPixivision: Boolean = state.notifPixivision,
+        nextFanboxPosts: Boolean = state.notifFanboxFollowingPosts,
         nextIntervalMinutes: Int = state.notifPollIntervalMinutes,
         nextWifiOnly: Boolean = state.notifWifiOnly,
     ) {
@@ -103,6 +104,7 @@ fun NotificationSettingsScreen(
                 notifFollowingWorks = nextFollowingWorks,
                 notifSeriesUpdates = nextSeriesUpdates,
                 notifPixivision = nextPixivision,
+                notifFanboxFollowingPosts = nextFanboxPosts,
                 notifPollIntervalMinutes = nextIntervalMinutes,
                 notifWifiOnly = nextWifiOnly,
             ),
@@ -232,6 +234,16 @@ fun NotificationSettingsScreen(
                         state.notifSeriesUpdates,
                         enabled,
                     )
+                },
+            )
+            Divider()
+            SwitchSettingItem(
+                title = stringResource(R.string.notif_manage_fanbox_posts),
+                summary = stringResource(R.string.notif_manage_fanbox_posts_summary),
+                checked = state.notifFanboxFollowingPosts,
+                onCheckedChange = { enabled ->
+                    settings.setNotifFanboxFollowingPosts(enabled)
+                    syncPixivWorker(nextFanboxPosts = enabled)
                 },
             )
         }

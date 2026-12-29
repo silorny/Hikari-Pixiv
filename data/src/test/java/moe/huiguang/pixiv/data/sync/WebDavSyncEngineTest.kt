@@ -254,7 +254,9 @@ class WebDavSyncEngineTest {
         )
         engine.sync(cfg, SyncMode.UPLOAD_OVERWRITE)
         val rawHistory = remoteFiles["/dav/plain/history.json"]!!
-        assertTrue(rawHistory.contains("2002"))
+        val hashedActiveBucket = settings.syncHistoryBucketFor("2002")
+        assertTrue(rawHistory.contains(hashedActiveBucket))
+        assertFalse(rawHistory.contains("2002"))
         assertTrue(rawHistory.contains("Acct2 Active"))
         assertFalse(rawHistory.contains("1001"))
         assertFalse(rawHistory.contains("Acct1 Secret"))
@@ -400,6 +402,54 @@ class WebDavSyncEngineTest {
     }
 
     @Test
+    fun plaintextHistoryUsesHashedBucketsAndReadsLegacyRawUidBuckets() = runBlocking {
+        val cfg = WebDavConfig(baseUrl, "u", "p", remoteDir = "hashed", encryptAllData = false)
+        val kvA = InMemoryStore()
+        val settingsA = SettingsStore(kvA)
+        settingsA.saveOAuthSession("acc-1", "ref-1", 9_999_999_999_999L, "99887766")
+        settingsA.addHistory(
+            moe.huiguang.pixiv.data.model.HistoryEntry(
+                pid = "501",
+                kind = moe.huiguang.pixiv.data.model.HistoryEntry.KIND_ILLUST,
+                title = "Hashed Bucket Work",
+                thumbUrl = "",
+                at = 1_760_000_000_000L,
+            ),
+        )
+        WebDavSyncEngine(WebDavClient(), settingsA, ReadingStore(kvA), FavoriteStore(kvA))
+            .sync(cfg, SyncMode.UPLOAD_OVERWRITE)
+
+        val uploaded = remoteFiles["/dav/hashed/history.json"]!!
+        assertFalse("Plaintext history.json must not leak raw UID", uploaded.contains("99887766"))
+        assertTrue("Expected hashed bucket prefix h:", uploaded.contains("\"h:"))
+
+        // Restore hashed backup on device B logged into the same account.
+        val kvB = InMemoryStore()
+        val settingsB = SettingsStore(kvB)
+        settingsB.saveOAuthSession("acc-1", "ref-1", 9_999_999_999_999L, "99887766")
+        WebDavSyncEngine(WebDavClient(), settingsB, ReadingStore(kvB), FavoriteStore(kvB))
+            .sync(cfg, SyncMode.DOWNLOAD_OVERWRITE)
+        assertEquals(listOf("501"), settingsB.current.history.map { it.pid })
+
+        // Legacy backup with raw UID bucket key must still merge/restore seamlessly.
+        remoteFiles["/dav/hashed/history.json"] = """
+            {
+              "v": 2,
+              "historyByAccount": {
+                "99887766": [
+                  {"pid": "777", "kind": "illust", "title": "Legacy Raw UID Entry", "at": 1765000000000}
+                ]
+              },
+              "searchHistory": [],
+              "followedSeries": []
+            }
+        """.trimIndent()
+        WebDavSyncEngine(WebDavClient(), settingsB, ReadingStore(kvB), FavoriteStore(kvB))
+            .sync(cfg, SyncMode.SMART_MERGE)
+        assertEquals(setOf("501", "777"), settingsB.current.history.map { it.pid }.toSet())
+    }
+
+    @Test
     fun downloadManifestSyncsEncryptedWithoutUrisAndIsOptionalForLegacyRemotes() = runBlocking {
         val cfg = WebDavConfig(
             serverUrl = baseUrl,
@@ -462,5 +512,71 @@ class WebDavSyncEngineTest {
         val engineC = WebDavSyncEngine(WebDavClient(), SettingsStore(kvC), ReadingStore(kvC), FavoriteStore(kvC))
         val legacyDown = engineC.sync(cfg, SyncMode.DOWNLOAD_OVERWRITE)
         assertFalse("download_manifest" in legacyDown.syncedModules)
+    }
+
+    @Test
+    fun syncCoversFanboxDirectNetworkAndViewerToolbarWhileKeepingFanboxCookieEncrypted(): Unit = runBlocking {
+        val cfg = WebDavConfig(
+            serverUrl = baseUrl,
+            username = "u",
+            password = "p",
+            remoteDir = "r5",
+            passphrase = "strong-sync-passphrase",
+            encryptAllData = true,
+            syncAccountTokens = true,
+        )
+        val kvA = InMemoryStore()
+        val settingsA = SettingsStore(kvA)
+        settingsA.setFanboxHideR18(true)
+        settingsA.setFanboxCurrencyConvertEnabled(true)
+        settingsA.setFanboxTargetCurrency(moe.huiguang.pixiv.data.model.FanboxCurrency.USD)
+        settingsA.saveFanboxCookie("FANBOXSESSID=secret_cookie_12345678")
+        settingsA.addFanboxSearchHistory("demo_query")
+        settingsA.addFanboxHistory(
+            moe.huiguang.pixiv.data.model.HistoryEntry(
+                pid = "10000001",
+                kind = moe.huiguang.pixiv.data.model.HistoryEntry.KIND_FANBOX_POST,
+                title = "Restricted Post",
+                thumbUrl = "",
+                at = 1_765_000_000_000L,
+                userName = "demo_creator",
+            ),
+        )
+        settingsA.setDirectAccessEnabled(true)
+        settingsA.setDirectSniBypass(false)
+        settingsA.setDirectDohProvider(moe.huiguang.pixiv.data.net.DirectDohProvider.CLOUDFLARE_IP)
+        settingsA.setDirectImageMirrorHost("i.pixiv.re")
+        settingsA.setDirectCustomHostsRaw("pixiv.net 1.2.3.4")
+        settingsA.setViewerToolbarNonImmersive(true)
+        settingsA.setViewerToolbarPosition(moe.huiguang.pixiv.data.store.ViewerToolbarPosition.TOP)
+
+        val engineA = WebDavSyncEngine(WebDavClient(), settingsA, ReadingStore(kvA), FavoriteStore(kvA))
+        engineA.sync(cfg, SyncMode.UPLOAD_OVERWRITE)
+
+        val rawSettings = remoteFiles["/dav/r5/settings.json"]!!
+        assertFalse(rawSettings.contains("secret_cookie_12345678"))
+        val rawSecrets = remoteFiles["/dav/r5/secrets.enc.json"]!!
+        assertTrue(SyncCrypto.isEncryptedEnvelope(rawSecrets))
+        assertFalse(rawSecrets.contains("secret_cookie_12345678"))
+
+        val kvB = InMemoryStore()
+        val settingsB = SettingsStore(kvB)
+        WebDavSyncEngine(WebDavClient(), settingsB, ReadingStore(kvB), FavoriteStore(kvB))
+            .sync(cfg, SyncMode.DOWNLOAD_OVERWRITE)
+
+        val restored = settingsB.current
+        assertTrue(restored.fanboxHideR18)
+        assertTrue(restored.fanboxCurrencyConvertEnabled)
+        assertEquals(moe.huiguang.pixiv.data.model.FanboxCurrency.USD, restored.fanboxTargetCurrency)
+        assertEquals("secret_cookie_12345678", settingsB.peekFanboxCookie())
+        assertEquals(listOf("demo_query"), restored.fanboxSearchHistory)
+        assertEquals("10000001", restored.fanboxHistory.single().pid)
+        assertTrue(restored.directAccessEnabled)
+        assertFalse(restored.directSniBypass)
+        assertEquals(moe.huiguang.pixiv.data.net.DirectDohProvider.CLOUDFLARE_IP, restored.directDohProvider)
+        assertEquals("i.pixiv.re", restored.directImageMirrorHost)
+        assertEquals("pixiv.net 1.2.3.4", restored.directCustomHostsRaw)
+        assertTrue(restored.viewerToolbarNonImmersive)
+        assertEquals(moe.huiguang.pixiv.data.store.ViewerToolbarPosition.TOP, restored.viewerToolbarPosition)
     }
 }

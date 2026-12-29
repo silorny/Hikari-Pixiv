@@ -53,9 +53,10 @@ internal class ResumableTransfer(private val dir: File, private val url: String,
     suspend fun <T> publish(
         client: OkHttpClient,
         progress: (Long, Long, Long) -> Unit,
+        allowMediaUrl: (String) -> Boolean = ImageDownloader::isAllowedMediaUrl,
         save: suspend (File) -> T,
     ): T = lock.withLock {
-        val file = fetch(client, progress)
+        val file = fetch(client, progress, allowMediaUrl = allowMediaUrl)
         save(file).also { clear() }
     }
 
@@ -63,10 +64,11 @@ internal class ResumableTransfer(private val dir: File, private val url: String,
     suspend fun fetch(
         client: OkHttpClient,
         progress: (Long, Long, Long) -> Unit,
+        allowMediaUrl: (String) -> Boolean = ImageDownloader::isAllowedMediaUrl,
         beforeRead: suspend () -> Unit = {},
     ): File {
         dir.mkdirs()
-        if (!ImageDownloader.isAllowedMediaUrl(url)) throw PixivException("Blocked untrusted media URL")
+        if (!allowMediaUrl(url)) throw PixivException("Blocked untrusted media URL")
         val http = client.newBuilder().followRedirects(false).readTimeout(90, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.SECONDS).build()
         val length = part.length()

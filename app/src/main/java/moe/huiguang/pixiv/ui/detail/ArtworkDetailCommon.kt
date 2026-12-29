@@ -135,12 +135,14 @@ import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.media.OfflineIllustRecord
 import moe.huiguang.pixiv.data.model.AuthorWorksWindow
 import moe.huiguang.pixiv.data.model.CaptionTarget
+import moe.huiguang.pixiv.data.model.FanboxLinkTarget
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.IllustDetail
 import moe.huiguang.pixiv.data.model.IllustPage
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchItem
 import moe.huiguang.pixiv.data.model.ShareFormatter
+import moe.huiguang.pixiv.data.model.parseFanboxUrl
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementEvent
@@ -794,6 +796,8 @@ fun ArtworkDetailScaffold(
     onOpenLinked: (String, String) -> Unit,
     onSearchTag: (String) -> Unit,
     onOpenAsNovel: (String) -> Unit,
+    onOpenFanboxCreator: (String) -> Unit = {},
+    onOpenFanboxPost: (String) -> Unit = {},
     primaryViewIcon: @Composable (IllustDetail, List<IllustPage>) -> ImageVector = { _, _ -> LucideThin.Maximize2 },
     primaryViewDescription: @Composable (IllustDetail, List<IllustPage>) -> String = { _, _ ->
         stringResource(R.string.detail_action_view_image)
@@ -821,15 +825,23 @@ fun ArtworkDetailScaffold(
     var translatingTags by remember(controller.workId, tagTransCfg.provider, tagTransCfg.targetLanguage, localeTag) { mutableStateOf(false) }
     val editedNames = rememberEditedTagNames(current?.tags.orEmpty(), translation, settingsState.translationConfig)
 
+    fun handleExternalOrFanboxUrl(url: String) {
+        when (val fanbox = parseFanboxUrl(url)) {
+            is FanboxLinkTarget.Creator -> onOpenFanboxCreator(fanbox.creatorId)
+            is FanboxLinkTarget.Post -> onOpenFanboxPost(fanbox.postId)
+            null -> {
+                controller.pendingExternalUrl = url
+                controller.externalLinkDialogVisible = true
+            }
+        }
+    }
+
     fun handleCaptionLink(target: CaptionTarget) {
         when (target) {
             is CaptionTarget.Illust -> onOpenLinked(kind.routeKind, target.id)
             is CaptionTarget.Novel -> onOpenLinked("novel", target.id)
             is CaptionTarget.User -> onOpenAuthor(target.id)
-            is CaptionTarget.External -> {
-                controller.pendingExternalUrl = target.url
-                controller.externalLinkDialogVisible = true
-            }
+            is CaptionTarget.External -> handleExternalOrFanboxUrl(target.url)
         }
     }
 
@@ -1198,10 +1210,7 @@ fun ArtworkDetailScaffold(
                                                     colors = colors,
                                                     rawHtml = workDetail.description,
                                                     onInternalLink = ::handleCaptionLink,
-                                                    onExternalLink = { url ->
-                                                        controller.pendingExternalUrl = url
-                                                        controller.externalLinkDialogVisible = true
-                                                    },
+                                                    onExternalLink = ::handleExternalOrFanboxUrl,
                                                     translation = translation,
                                                     translationConfig = settingsState.translationConfig,
                                                     officialTranslation = workDetail.officialTranslation?.caption,

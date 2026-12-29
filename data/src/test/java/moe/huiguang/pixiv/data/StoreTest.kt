@@ -255,6 +255,66 @@ class StoreTest {
     }
 
     @Test
+    fun `fanbox history is isolated from pixiv history and search history removes single item`() {
+        val kv = InMemoryKeyValueStore()
+        val store = SettingsStore(kv)
+
+        store.addHistory(history("100", HistoryEntry.KIND_ILLUST, at = 1_000L))
+        store.addFanboxHistory(history("200", HistoryEntry.KIND_FANBOX_POST, at = 2_000L))
+        store.addFanboxHistory(history("artist_a", HistoryEntry.KIND_FANBOX_CREATOR, at = 3_000L))
+
+        assertEquals(listOf("100"), store.current.history.map { it.pid })
+        assertEquals(listOf("artist_a", "200"), store.current.fanboxHistory.map { it.pid })
+
+        store.removeFanboxHistory("200", HistoryEntry.KIND_FANBOX_POST)
+        assertEquals(listOf("artist_a"), store.current.fanboxHistory.map { it.pid })
+        assertEquals(listOf("100"), store.current.history.map { it.pid })
+
+        store.clearFanboxHistory()
+        assertTrue(store.current.fanboxHistory.isEmpty())
+        assertEquals(listOf("100"), store.current.history.map { it.pid })
+
+        store.addFanboxSearchHistory("alpha")
+        store.addFanboxSearchHistory("beta")
+        store.removeFanboxSearchHistory("alpha")
+        assertEquals(listOf("beta"), store.current.fanboxSearchHistory)
+    }
+
+    @Test
+    fun `account lifecycle clears fanbox cookie and bound history while preserving search history and unbound history`() {
+        val kv = InMemoryKeyValueStore()
+        val store = SettingsStore(kv)
+
+        // 1. Unbound FANBOX history behaves like guest history and survives logout.
+        store.saveOAuthSession("acc_1", "ref_1", 9_999_999_999_999L, "1001")
+        store.addFanboxHistory(history("guest_post", HistoryEntry.KIND_FANBOX_POST, at = 1_000L))
+        store.addFanboxSearchHistory("kept_term")
+        store.logout()
+        assertEquals(listOf("guest_post"), store.current.fanboxHistory.map { it.pid })
+        assertEquals(listOf("kept_term"), store.current.fanboxSearchHistory)
+
+        // 2. removeAccount on the last account clears FANBOX cookie & bound history.
+        store.saveOAuthSession("acc_2", "ref_2", 9_999_999_999_999L, "2002")
+        store.saveFanboxCookie("FANBOXSESSID=2002_secret_token")
+        store.addFanboxHistory(history("bound_post_1", HistoryEntry.KIND_FANBOX_POST, at = 2_000L))
+        assertTrue(store.removeAccount("2002"))
+        assertFalse(store.current.hasFanboxSession)
+        assertNull(store.peekFanboxCookie())
+        assertTrue(store.current.fanboxHistory.isEmpty())
+        assertEquals(listOf("kept_term"), store.current.fanboxSearchHistory)
+
+        // 3. invalidateActiveSession when no accounts remain clears FANBOX cookie & bound history.
+        store.saveOAuthSession("acc_3", "ref_3", 9_999_999_999_999L, "3003")
+        store.saveFanboxCookie("FANBOXSESSID=3003_secret_token")
+        store.addFanboxHistory(history("bound_post_2", HistoryEntry.KIND_FANBOX_POST, at = 3_000L))
+        store.invalidateActiveSession()
+        assertFalse(store.current.hasFanboxSession)
+        assertNull(store.peekFanboxCookie())
+        assertTrue(store.current.fanboxHistory.isEmpty())
+        assertEquals(listOf("kept_term"), store.current.fanboxSearchHistory)
+    }
+
+    @Test
     fun supplementalWebCookiePersistsAcrossReloadAndOAuthRefresh() {
         val kv = InMemoryKeyValueStore()
         val store = SettingsStore(kv)
@@ -554,6 +614,7 @@ class StoreTest {
         assertTrue(store.current.notifFollowingWorks)
         assertTrue(store.current.notifSeriesUpdates)
         assertTrue(store.current.notifPixivision)
+        assertTrue(store.current.notifFanboxFollowingPosts)
         assertTrue(store.current.notifDownload)
         assertTrue(store.current.notifAppUpdate)
         assertFalse(store.current.autoFollowOnBookmark)
@@ -565,6 +626,7 @@ class StoreTest {
         store.setNotifFollowingWorks(false)
         store.setNotifSeriesUpdates(false)
         store.setNotifPixivision(false)
+        store.setNotifFanboxFollowingPosts(false)
         store.setNotifDownload(false)
         store.setNotifAppUpdate(false)
         store.setAutoFollowOnBookmark(true)
@@ -577,6 +639,7 @@ class StoreTest {
         assertFalse(reloaded.notifFollowingWorks)
         assertFalse(reloaded.notifSeriesUpdates)
         assertFalse(reloaded.notifPixivision)
+        assertFalse(reloaded.notifFanboxFollowingPosts)
         assertFalse(reloaded.notifDownload)
         assertFalse(reloaded.notifAppUpdate)
         assertFalse(reloaded.anyPixivNotificationEnabled)
@@ -770,11 +833,46 @@ class StoreTest {
         // List cards must never keep ORIGINAL; it coerces down to HIGH.
         assertEquals(ImageQuality.HIGH, reloaded.listQuality)
         assertEquals(ImageQuality.ORIGINAL, reloaded.detailQuality)
+        assertEquals(ImageQuality.HIGH, reloaded.illustViewerQuality)
+        assertEquals(ImageQuality.HIGH, reloaded.mangaViewerQuality)
+        assertEquals(0, reloaded.mangaPreloadPages)
+        assertTrue(reloaded.showFanboxEntry)
         assertFalse(reloaded.bottomBarScrollToTop)
         assertTrue(reloaded.developerModeEnabled)
         assertEquals(2, reloaded.history.single().xRestrict)
         assertEquals(2, reloaded.history.single().aiType)
         assertEquals(listOf("miku", "scenery"), reloaded.history.single().tags)
+    }
+
+    @Test
+    fun `split viewer quality, legacy migration, manga preload clamp, and fanbox entry toggle persist`() {
+        val legacyKv = InMemoryKeyValueStore().apply {
+            putString("viewer_quality", ImageQuality.MEDIUM.key)
+        }
+        val migrated = SettingsStore(legacyKv).current
+        assertEquals(ImageQuality.MEDIUM, migrated.illustViewerQuality)
+        assertEquals(ImageQuality.MEDIUM, migrated.mangaViewerQuality)
+
+        val kv = InMemoryKeyValueStore()
+        val store = SettingsStore(kv)
+        assertEquals(ImageQuality.HIGH, store.current.illustViewerQuality)
+        assertEquals(ImageQuality.HIGH, store.current.mangaViewerQuality)
+        assertEquals(0, store.current.mangaPreloadPages)
+        assertTrue(store.current.showFanboxEntry)
+
+        store.setIllustViewerQuality(ImageQuality.ORIGINAL)
+        store.setMangaViewerQuality(ImageQuality.LOW)
+        store.setMangaPreloadPages(99)
+        store.setShowFanboxEntry(false)
+
+        val reloaded = SettingsStore(kv).current
+        assertEquals(ImageQuality.ORIGINAL, reloaded.illustViewerQuality)
+        assertEquals(ImageQuality.LOW, reloaded.mangaViewerQuality)
+        assertEquals(6, reloaded.mangaPreloadPages)
+        assertFalse(reloaded.showFanboxEntry)
+
+        store.setMangaPreloadPages(-3)
+        assertEquals(0, SettingsStore(kv).current.mangaPreloadPages)
     }
 
     @Test

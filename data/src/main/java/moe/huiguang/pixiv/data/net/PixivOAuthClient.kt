@@ -63,7 +63,18 @@ class PixivOAuthClient(
         allowLoopbackForTest = tokenUrl.startsWith("http://127.0.0.1") || tokenUrl.startsWith("http://localhost"),
     ),
     private val clockMillis: () -> Long = System::currentTimeMillis,
+    private val directNetwork: DirectNetworkSupport? = null,
 ) {
+    internal val httpClient: OkHttpClient = if (directNetwork != null) {
+        directNetwork.applyTo(client.newBuilder(), enableImageMirror = false).build()
+    } else {
+        client
+    }
+
+    fun evictConnections() {
+        httpClient.connectionPool.evictAll()
+    }
+
     private val allowLoopbackTestHost: Boolean =
         tokenUrl.startsWith("http://127.0.0.1") || tokenUrl.startsWith("http://localhost")
 
@@ -133,7 +144,7 @@ class PixivOAuthClient(
             .build()
 
         val (statusCode, rawBody) = try {
-            client.newCall(request).awaitResponseText()
+            httpClient.newCall(request).awaitResponseText()
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {

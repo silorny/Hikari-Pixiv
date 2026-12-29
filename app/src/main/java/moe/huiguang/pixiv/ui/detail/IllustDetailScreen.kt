@@ -43,6 +43,8 @@ fun IllustDetailScreen(
     onOpenLinked: (String, String) -> Unit,
     onSearchTag: (String) -> Unit,
     onOpenAsNovel: (String) -> Unit,
+    onOpenFanboxCreator: (String) -> Unit = {},
+    onOpenFanboxPost: (String) -> Unit = {},
     translation: TranslationService? = null,
 ) {
     val controller = rememberArtworkDetailController(
@@ -68,6 +70,8 @@ fun IllustDetailScreen(
             onOpenLinked = onOpenLinked,
             onSearchTag = onSearchTag,
             onOpenAsNovel = onOpenAsNovel,
+            onOpenFanboxCreator = onOpenFanboxCreator,
+            onOpenFanboxPost = onOpenFanboxPost,
             translation = translation,
         )
         return
@@ -85,6 +89,8 @@ fun IllustDetailScreen(
         onOpenLinked = onOpenLinked,
         onSearchTag = onSearchTag,
         onOpenAsNovel = onOpenAsNovel,
+        onOpenFanboxCreator = onOpenFanboxCreator,
+        onOpenFanboxPost = onOpenFanboxPost,
         primaryViewIcon = { _, _ -> LucideThin.Maximize2 },
         primaryViewDescription = { _, _ -> stringResource(R.string.detail_action_view_image) },
         translation = translation,

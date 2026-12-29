@@ -9,6 +9,9 @@ import moe.huiguang.pixiv.design.components.placeChrome
 import android.app.Activity
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -54,11 +57,20 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -72,6 +84,7 @@ import com.itos.coui.navigation.CouiNavigationBarAction
 import com.itos.coui.navigation.CouiNavigationBarDefaults
 import com.itos.coui.navigation.CouiNavigationItem
 import com.itos.coui.navigation.NavigationBar
+import kotlin.math.hypot
 import moe.huiguang.pixiv.AppContainer
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.model.SearchMode
@@ -87,7 +100,8 @@ import moe.huiguang.pixiv.nav.Route
 import moe.huiguang.pixiv.nav.toRoute
 import moe.huiguang.pixiv.notifications.AppUpdateCheckWorker
 import moe.huiguang.pixiv.notifications.PixivNotificationPollWorker
-import moe.huiguang.pixiv.ui.common.WelcomeConsentDialog
+import moe.huiguang.pixiv.ui.onboarding.FirstLaunchOnboardingScreen
+import moe.huiguang.pixiv.ui.onboarding.isReducedMotionEnabled
 import moe.huiguang.pixiv.ui.home.HomeScreen
 import moe.huiguang.pixiv.ui.home.HomeTopBar
 import moe.huiguang.pixiv.ui.home.rememberHomeTabState
@@ -106,31 +120,121 @@ import moe.huiguang.pixiv.ui.search.rememberSearchTabState
  * - secondary pages are real Activities ([PageActivity]), so this composable
  *   never keeps a back stack and never intercepts back.
  */
+private val OnboardingRevealEasing = CubicBezierEasing(0.32f, 0.08f, 0.17f, 1f)
+
 @Composable
 fun AppRoot(container: AppContainer) {
     val context = LocalContext.current
     val settingsState by container.settings.state.collectAsState()
 
-    // Defer composing tabs/HomeScreen until consent is granted so zero network
-    // requests fire before the user agrees to the privacy notice.
-    if (!settingsState.welcomeAccepted) {
-        val colors = CouiPageDefaults.themeColors()
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(colors.background),
+    var showOnboardingOverlay by remember { mutableStateOf(false) }
+    var revealOrigin by remember { mutableStateOf<Offset?>(null) }
+    var overlayWindowOffset by remember { mutableStateOf(Offset.Zero) }
+    val revealProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(showOnboardingOverlay) {
+        if (!showOnboardingOverlay) return@LaunchedEffect
+        revealProgress.snapTo(0f)
+        revealProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 620, easing = OnboardingRevealEasing),
         )
-        WelcomeConsentDialog(
-            onAgree = {
-                container.settings.setWelcomeAccepted(true)
-                val updated = container.settings.current
-                AppUpdateCheckWorker.syncSchedule(context, updated)
-                PixivNotificationPollWorker.syncSchedule(context, updated)
-            },
-            onDisagree = { (context as? Activity)?.finishAffinity() },
-        )
-        return
+        showOnboardingOverlay = false
+        revealOrigin = null
     }
+
+    Box(Modifier.fillMaxSize()) {
+        // Defer composing tabs/HomeScreen until consent is granted so zero network
+        // requests fire before the user agrees to the privacy notice.
+        if (settingsState.welcomeAccepted) {
+            val shellScale = if (showOnboardingOverlay) {
+                0.96f + 0.04f * revealProgress.value
+            } else {
+                1f
+            }
+            AppMainShell(container = container, revealScale = shellScale)
+        }
+
+        if (!settingsState.welcomeAccepted || showOnboardingOverlay) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { overlayWindowOffset = it.positionInWindow() }
+                    .then(
+                        if (showOnboardingOverlay) {
+                            Modifier
+                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                .drawWithContent {
+                                    drawContent()
+                                    val t = revealProgress.value.coerceIn(0f, 1f)
+                                    if (t > 0f) {
+                                        val rawOrigin = revealOrigin
+                                        val center = if (rawOrigin != null && rawOrigin.isSpecified) {
+                                            rawOrigin - overlayWindowOffset
+                                        } else {
+                                            Offset(size.width / 2f, size.height / 2f)
+                                        }
+                                        val edge = 48.dp.toPx()
+                                        val maxR = hypot(
+                                            maxOf(center.x, size.width - center.x),
+                                            maxOf(center.y, size.height - center.y),
+                                        ) + edge
+                                        val radius = t * maxR
+                                        val outer = (radius + edge).coerceAtLeast(1f)
+                                        val innerStop = ((radius - edge).coerceAtLeast(0f) / outer).coerceIn(0f, 0.99f)
+                                        drawRect(
+                                            brush = Brush.radialGradient(
+                                                colorStops = arrayOf(
+                                                    0f to Color.Black,
+                                                    innerStop to Color.Black,
+                                                    1f to Color.Transparent,
+                                                ),
+                                                center = center,
+                                                radius = outer,
+                                            ),
+                                            blendMode = BlendMode.DstOut,
+                                        )
+                                    }
+                                }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                FirstLaunchOnboardingScreen(
+                    settings = container.settings,
+                    directNetwork = container.directNetwork,
+                    apiClient = container.api.client,
+                    webDavSyncEngine = container.webDavSyncEngine,
+                    staticOverlay = showOnboardingOverlay,
+                    onFinish = { openLogin, origin ->
+                        val shouldReveal = !openLogin && origin.isSpecified && !isReducedMotionEnabled(context)
+                        if (shouldReveal) {
+                            revealOrigin = origin
+                            showOnboardingOverlay = true
+                        }
+                        container.settings.setWelcomeAccepted(true)
+                        val updated = container.settings.current
+                        AppUpdateCheckWorker.syncSchedule(context, updated)
+                        PixivNotificationPollWorker.syncSchedule(context, updated)
+                        if (openLogin) {
+                            PageActivity.open(context, Route.Login)
+                        }
+                    },
+                    onDisagree = { (context as? Activity)?.finishAffinity() },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppMainShell(
+    container: AppContainer,
+    revealScale: Float,
+) {
+    val context = LocalContext.current
+    val settingsState by container.settings.state.collectAsState()
 
     var page by rememberSaveable { mutableIntStateOf(0) }
     val scrollToTopTicks = remember { mutableStateListOf(0, 0, 0) }
@@ -245,6 +349,16 @@ fun AppRoot(container: AppContainer) {
     Box(
         Modifier
             .fillMaxSize()
+            .then(
+                if (revealScale < 0.999f) {
+                    Modifier.graphicsLayer {
+                        scaleX = revealScale
+                        scaleY = revealScale
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .background(colors.background)
             .windowInsetsPadding(horizontalInsets)
             .onGloballyPositioned { rootCoords = it }
@@ -369,6 +483,7 @@ fun AppRoot(container: AppContainer) {
                         onOpenBookmarks = { open(Route.Bookmarks) },
                         onOpenTagBookmarks = { open(Route.TagBookmarks(initialTab = 0)) },
                         onOpenContentFilter = { open(Route.ContentFilter) },
+                        onOpenFanbox = { open(Route.FanboxHome) },
                         onOpenProfileList = { uid, kind -> open(Route.ProfileList(uid, kind)) },
                         onOpenImagePreview = { url, tag -> open(Route.MediaPreview(url, tag)) },
                         onRefreshCover = { container.refreshActiveAccountCover(forceDownload = true) },

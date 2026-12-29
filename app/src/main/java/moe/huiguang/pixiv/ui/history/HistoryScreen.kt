@@ -416,7 +416,6 @@ fun HistoryScreen(
                         dark = dark,
                         blurRadius = 20f,
                     )
-                    val sortArrowTint = if (dark) Color.White else Color.Black
                     Menu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
@@ -428,9 +427,8 @@ fun HistoryScreen(
                         items = listOf(
                             CouiMenuItem(
                                 value = 0,
-                                text = stringResource(R.string.history_sort_by_time),
-                                icon = if (sortAscending) LucideThin.ArrowUp else LucideThin.ArrowDown,
-                                iconTint = sortArrowTint,
+                                text = stringResource(R.string.history_sort_by_time) +
+                                    if (sortAscending) " ↑" else " ↓",
                             ),
                             CouiMenuItem(
                                 value = 100,

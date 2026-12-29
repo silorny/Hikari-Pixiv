@@ -215,6 +215,8 @@ data class HistoryEntry(
         const val KIND_NOVEL = "novel"
         const val KIND_AUTHOR = "author"
         const val KIND_PIXIVISION = "pixivision"
+        const val KIND_FANBOX_POST = "fanbox_post"
+        const val KIND_FANBOX_CREATOR = "fanbox_creator"
     }
 }
 

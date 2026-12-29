@@ -9,6 +9,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -69,12 +70,14 @@ import com.itos.coui.shape.CouiCapsuleShape
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import moe.huiguang.pixiv.R
+import moe.huiguang.pixiv.data.model.FanboxCreator
 import moe.huiguang.pixiv.data.model.UserProfile
 import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.design.components.FollowChip
 import moe.huiguang.pixiv.design.components.GlowChip
+import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.StatCapsule
 import moe.huiguang.pixiv.design.components.GlowSurface
 import moe.huiguang.pixiv.design.components.ArtworkAnchor
@@ -89,6 +92,8 @@ import moe.huiguang.pixiv.ui.common.TranslationGlowChip
 import moe.huiguang.pixiv.ui.common.copyPlainText
 import moe.huiguang.pixiv.ui.common.rememberInlineTranslation
 import moe.huiguang.pixiv.ui.common.rememberTextHasOverflow
+import moe.huiguang.pixiv.ui.fanbox.FanboxBadgePill
+import moe.huiguang.pixiv.ui.fanbox.FanboxGoldChipColor
 
 private val AuthorCoverShape = RoundedCornerShape(20.dp)
 private val UidChipShape = RoundedCornerShape(6.dp)
@@ -120,6 +125,8 @@ internal fun ProfileHeader(
     onOpenImagePreview: (imageUrl: String, tag: String) -> Unit = { _, _ -> },
     translation: TranslationService? = null,
     translationConfig: TranslationConfig? = null,
+    fanboxCreator: FanboxCreator? = null,
+    onOpenFanboxCreator: (creatorId: String) -> Unit = {},
 ) {
     val colors = CouiPageDefaults.themeColors()
     val context = LocalContext.current
@@ -382,7 +389,128 @@ internal fun ProfileHeader(
                 backdrop = backdrop,
                 dark = dark,
             )
+            if (fanboxCreator != null) {
+                Spacer(Modifier.height(10.dp))
+                FanboxCreatorBannerCard(
+                    creator = fanboxCreator,
+                    dark = dark,
+                    colors = colors,
+                    onClick = { onOpenFanboxCreator(fanboxCreator.creatorId) },
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun FanboxCreatorBannerCard(
+    creator: FanboxCreator,
+    dark: Boolean,
+    colors: CouiPageColors,
+    onClick: () -> Unit,
+) {
+    val accentTextColor = if (dark) Color(0xFFFFB53D) else Color(0xFFC27800)
+    val tintOverlay = FanboxGoldChipColor.copy(alpha = if (dark) 0.14f else 0.08f)
+    val borderColor = FanboxGoldChipColor.copy(alpha = if (dark) 0.34f else 0.24f)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(BioCardShape)
+            .background(colors.card, BioCardShape)
+            .background(tintOverlay, BioCardShape)
+            .border(1.dp, borderColor, BioCardShape)
+            .softClickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (creator.avatarUrl.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .border(1.5.dp, FanboxGoldChipColor, CircleShape)
+                    .padding(1.5.dp),
+            ) {
+                RetryableImage(
+                    url = creator.avatarUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(colors.background),
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(FanboxGoldChipColor, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(
+                    text = "F",
+                    style = TextStyle(
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BasicText(
+                    text = stringResource(R.string.fanbox_title),
+                    style = TextStyle(
+                        color = accentTextColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                    maxLines = 1,
+                )
+                BasicText(
+                    text = "@${creator.creatorId}",
+                    style = TextStyle(
+                        color = colors.summary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Normal,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (creator.isSupported) {
+                    FanboxBadgePill(
+                        text = stringResource(R.string.fanbox_author_supported_badge),
+                        backgroundColor = FanboxGoldChipColor,
+                        contentColor = Color.White,
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.fanbox_author_banner_subtitle),
+                kind = CouiTextKind.ItemSummary,
+                color = colors.summary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        NextChevron()
     }
 }
 
@@ -600,13 +728,14 @@ internal fun AuthorLinkChip(
     backdrop: CouiBackdrop,
     dark: Boolean,
     accent: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val chipColor = platformChipColor(link.platform, dark = dark, fallbackAccent = accent)
     GlowSurface(
         backdrop = backdrop,
         dark = dark,
-        modifier = Modifier.height(34.dp),
+        modifier = modifier.height(34.dp),
         shape = CouiCapsuleShape,
         cornerWeight = 1f,
         preset = SpotlightPreset.ChipTab,

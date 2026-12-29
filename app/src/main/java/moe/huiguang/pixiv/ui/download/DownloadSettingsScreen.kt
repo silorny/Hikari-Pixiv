@@ -109,6 +109,48 @@ import moe.huiguang.pixiv.ui.common.workTypeLabel
 private val DownloadThumbShape = CachedCouiShape(12.dp, 3f)
 private val DownloadTypeBadgeShape = CachedCouiShape(8.dp, 3f)
 
+internal fun persistDownloadTreeUri(
+    context: Context,
+    settings: SettingsStore,
+    uri: Uri?,
+) {
+    if (uri == null) return
+    val state = settings.current
+    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    val raw = uri.toString()
+    val isDefault = ImageDownloader.isDefaultDownloadUri(raw)
+    val previousRaw = state.downloadTreeUri
+    if (previousRaw.isNotBlank() && previousRaw != raw) {
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(Uri.parse(previousRaw), flags)
+        }
+    }
+    val previousScanRaw = state.downloadScanTreeUri
+    if (previousScanRaw.isNotBlank() && previousScanRaw != raw && previousScanRaw != previousRaw) {
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(
+                Uri.parse(previousScanRaw),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+    }
+    if (isDefault) {
+        // Keep persisted read access so post-reinstall sync can scan Download/Hikari via SAF,
+        // while writes continue using MediaStore.
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        settings.setDownloadScanTreeUri(raw)
+        settings.setDownloadTreeUri("")
+    } else {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, flags)
+        }
+        settings.setDownloadTreeUri(raw)
+        settings.setDownloadScanTreeUri(raw)
+    }
+}
+
 /** Download center & storage/rule configuration secondary screen. */
 @Composable
 fun DownloadSettingsScreen(
@@ -138,40 +180,7 @@ fun DownloadSettingsScreen(
     val downloadDirPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        val raw = uri.toString()
-        val isDefault = ImageDownloader.isDefaultDownloadUri(raw)
-        val previousRaw = state.downloadTreeUri
-        if (previousRaw.isNotBlank() && previousRaw != raw) {
-            runCatching {
-                context.contentResolver.releasePersistableUriPermission(Uri.parse(previousRaw), flags)
-            }
-        }
-        val previousScanRaw = state.downloadScanTreeUri
-        if (previousScanRaw.isNotBlank() && previousScanRaw != raw && previousScanRaw != previousRaw) {
-            runCatching {
-                context.contentResolver.releasePersistableUriPermission(
-                    Uri.parse(previousScanRaw),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-        }
-        if (isDefault) {
-            // Keep persisted read access so post-reinstall sync can scan Download/Hikari via SAF,
-            // while writes continue using MediaStore.
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            settings.setDownloadScanTreeUri(raw)
-            settings.setDownloadTreeUri("")
-        } else {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, flags)
-            }
-            settings.setDownloadTreeUri(raw)
-            settings.setDownloadScanTreeUri(raw)
-        }
+        persistDownloadTreeUri(context, settings, uri)
     }
 
     Box(

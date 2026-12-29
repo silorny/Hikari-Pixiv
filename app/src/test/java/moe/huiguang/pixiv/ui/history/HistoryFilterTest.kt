@@ -1,5 +1,6 @@
 package moe.huiguang.pixiv.ui.history
 
+import androidx.compose.ui.unit.dp
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.SearchMode
 import moe.huiguang.pixiv.nav.Route
@@ -62,5 +63,12 @@ class HistoryFilterTest {
             assertEquals(true, matchesHistoryFilter(entry, 32 or 4, "#cat"))
             assertEquals(false, matchesHistoryFilter(entry, 31, ""))
         }
+    }
+
+    @Test
+    fun filterToolbarWidthScalesWithOptionCountAndClampsToAvailableSpace() {
+        assertEquals(296.dp, computeHistoryFilterToolbarWidth(6, 320.dp))
+        assertEquals(104.dp, computeHistoryFilterToolbarWidth(2, 320.dp))
+        assertEquals(80.dp, computeHistoryFilterToolbarWidth(6, 80.dp))
     }
 }

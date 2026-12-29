@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow user-configured HTTP endpoints for custom OpenAI-compatible LLM translation servers. -->
+    <base-config cleartextTrafficPermitted="true" />
+    <!-- Defense-in-depth: strictly enforce HTTPS on all built-in official and third-party domains. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">pixiv.net</domain>
+        <domain includeSubdomains="true">pximg.net</domain>
+        <domain includeSubdomains="true">fanbox.cc</domain>
+        <domain includeSubdomains="true">googleapis.com</domain>
+        <domain includeSubdomains="true">wikidata.org</domain>
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">open.er-api.com</domain>
+        <domain includeSubdomains="true">api.frankfurter.dev</domain>
+    </domain-config>
+</network-security-config>

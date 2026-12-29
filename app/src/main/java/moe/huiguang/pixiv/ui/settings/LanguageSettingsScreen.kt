@@ -6,6 +6,7 @@
 package moe.huiguang.pixiv.ui.settings
 
 import android.app.LocaleManager
+import android.content.Context
 import android.os.LocaleList
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.selection.selectableGroup
@@ -22,6 +23,22 @@ import moe.huiguang.pixiv.data.store.AppLanguage
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.components.RadioSettingItem
 
+internal fun applyAppLanguage(
+    context: Context,
+    settings: SettingsStore,
+    language: AppLanguage,
+) {
+    settings.setLanguage(language)
+    runCatching {
+        val manager = context.getSystemService(LocaleManager::class.java)
+        manager?.applicationLocales = if (language == AppLanguage.SYSTEM) {
+            LocaleList.getEmptyLocaleList()
+        } else {
+            LocaleList.forLanguageTags(language.tag)
+        }
+    }
+}
+
 /**
  * Secondary subpage (`设置 -> 应用语言`) allowing the user to pick the app's
  * display locale via platform [LocaleManager].
@@ -34,17 +51,7 @@ fun LanguageSettingsScreen(
     val context = LocalContext.current
     val state by settings.state.collectAsState()
 
-    fun applyLanguage(language: AppLanguage) {
-        settings.setLanguage(language)
-        runCatching {
-            val manager = context.getSystemService(LocaleManager::class.java)
-            manager?.applicationLocales = if (language == AppLanguage.SYSTEM) {
-                LocaleList.getEmptyLocaleList()
-            } else {
-                LocaleList.forLanguageTags(language.tag)
-            }
-        }
-    }
+    fun applyLanguage(language: AppLanguage) = applyAppLanguage(context, settings, language)
 
     SettingsSubpageScaffold(
         title = stringResource(R.string.settings_app_language),

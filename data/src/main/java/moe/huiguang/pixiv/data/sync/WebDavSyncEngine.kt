@@ -166,6 +166,13 @@ class WebDavSyncEngine(
                         searchHistory = decodeSearchHistoryList(json.optJSONArray("searchHistory")),
                         merge = false,
                     )
+                    if (json.has("fanboxHistory") || json.has("fanboxSearchHistory")) {
+                        settings.applySyncFanboxHistory(
+                            history = decodeHistoryList(json.optJSONArray("fanboxHistory")),
+                            searchHistory = stringList(json.optJSONArray("fanboxSearchHistory")),
+                            merge = false,
+                        )
+                    }
                     favorites.replaceFollowedSeries(stringList(json.optJSONArray("followedSeries")).toSet())
                     syncedModules.add("history")
                 }
@@ -208,6 +215,13 @@ class WebDavSyncEngine(
                         searchHistory = decodeSearchHistoryList(json.optJSONArray("searchHistory")),
                         merge = true,
                     )
+                    if (json.has("fanboxHistory") || json.has("fanboxSearchHistory")) {
+                        settings.applySyncFanboxHistory(
+                            history = decodeHistoryList(json.optJSONArray("fanboxHistory")),
+                            searchHistory = stringList(json.optJSONArray("fanboxSearchHistory")),
+                            merge = true,
+                        )
+                    }
                     favorites.mergeFollowedSeries(stringList(json.optJSONArray("followedSeries")).toSet())
                 }
                 decodedRemote[FILE_DOWNLOAD_MANIFEST]?.let { json ->
@@ -254,11 +268,14 @@ class WebDavSyncEngine(
         } else {
             settings.exportActiveAccountHistoryBucket()
         }
+        val (fanboxHistory, fanboxSearchHistory) = settings.exportSyncFanboxHistory()
         val historyPayload = JSONObject()
             .put("v", 2)
             .put("history", encodeHistoryList(history))
             .put("historyByAccount", encodeHistoryByAccount(historyByAccount))
             .put("searchHistory", encodeSearchHistoryList(searchHistory))
+            .put("fanboxHistory", encodeHistoryList(fanboxHistory))
+            .put("fanboxSearchHistory", JSONArray(fanboxSearchHistory))
             .put("followedSeries", JSONArray(favorites.followedSeries.value.toList()))
             .toString()
         val historyOut = encodeModule(historyPayload, config.passphrase, FILE_HISTORY, encryptRegular)
@@ -377,6 +394,13 @@ class WebDavSyncEngine(
                 searchHistory = decodeSearchHistoryList(json.optJSONArray("searchHistory")),
                 merge = false,
             )
+            if (json.has("fanboxHistory") || json.has("fanboxSearchHistory")) {
+                settings.applySyncFanboxHistory(
+                    history = decodeHistoryList(json.optJSONArray("fanboxHistory")),
+                    searchHistory = stringList(json.optJSONArray("fanboxSearchHistory")),
+                    merge = false,
+                )
+            }
             favorites.replaceFollowedSeries(stringList(json.optJSONArray("followedSeries")).toSet())
             syncedModules.add("history")
         }

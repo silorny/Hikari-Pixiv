@@ -14,10 +14,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import moe.huiguang.pixiv.data.model.FanboxCreator
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchItem
 import moe.huiguang.pixiv.data.model.UserProfile
+import moe.huiguang.pixiv.data.net.FanboxApi
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.repo.EngagementRepository
 import moe.huiguang.pixiv.data.store.SettingsStore
@@ -39,6 +41,7 @@ internal data class AuthorUiState(
     val profile: UserProfile? = null,
     val bookmarksCount: Int? = null,
     val profileError: String? = null,
+    val fanboxCreator: FanboxCreator? = null,
     val categories: List<AuthorCategoryState> = List(3) { AuthorCategoryState() },
 )
 
@@ -51,6 +54,7 @@ internal class AuthorViewModel(
     private val api: PixivApi,
     private val engagement: EngagementRepository,
     private val settings: SettingsStore,
+    private val fanboxApi: FanboxApi? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AuthorUiState())
@@ -178,6 +182,20 @@ internal class AuthorViewModel(
             val total = runCatching { api.userBookmarksTotal(userId) }.getOrNull()
             if (total != null) {
                 _uiState.update { it.copy(bookmarksCount = total) }
+            }
+        }
+        if (fanboxApi != null) {
+            viewModelScope.launch {
+                val creator = try {
+                    fanboxApi.creatorByUserId(userId)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    null
+                }
+                if (creator != null) {
+                    _uiState.update { it.copy(fanboxCreator = creator) }
+                }
             }
         }
     }

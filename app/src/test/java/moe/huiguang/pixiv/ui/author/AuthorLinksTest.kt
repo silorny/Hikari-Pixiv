@@ -112,8 +112,27 @@ class AuthorLinksTest {
 
         assertEquals(3, links.size)
         assertEquals(AuthorLinkPlatform.X, links[0].platform)
-        assertEquals(AuthorLinkPlatform.WEBSITE, links[1].platform)
-        assertEquals("pawoo.net", links[1].label)
+        assertEquals(AuthorLinkPlatform.MASTODON, links[1].platform)
+        assertEquals("Mastodon", links[1].label)
         assertEquals(AuthorLinkPlatform.FANBOX, links[2].platform)
+    }
+
+    @Test
+    fun deduplicatesDiscordAndPixivVariantsAndMatchesDiscordBrandColor() {
+        val links = extractProfileLinks(
+            comment = "Discord: https://discord.gg/abc123 https://discordapp.com/invite/xyz Pixiv: https://www.pixiv.net/en/users/42",
+            extraUrls = listOf(
+                "https://pixiv.net/users/42",
+                "https://www.pixiv.net/member.php?id=42",
+            ),
+        )
+
+        val discordLinks = links.filter { it.platform == AuthorLinkPlatform.DISCORD }
+        val pixivLinks = links.filter { it.platform == AuthorLinkPlatform.PIXIV }
+        assertEquals(1, discordLinks.size)
+        assertEquals(1, pixivLinks.size)
+
+        val discordColor = platformChipColor(AuthorLinkPlatform.DISCORD, dark = false, fallbackAccent = Color(0xFF0096FA))
+        assertEquals(Color(0xEB5865F2), discordColor)
     }
 }

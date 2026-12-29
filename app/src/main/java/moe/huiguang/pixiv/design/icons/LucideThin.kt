@@ -1,4 +1,10 @@
 /*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ * (Applies to Hikari's Kotlin wrapper code below; derived icon geometry remains
+ * subject to the Lucide ISC and Feather MIT licenses below.)
+ *
  * Contains modified vector path definitions derived from Lucide Icons and Feather Icons.
  *
  * ISC License (Lucide Icons)
@@ -39,27 +45,36 @@ import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronLeft
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.ChevronUp
+import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.ExternalLink
+import com.composables.icons.lucide.FileText
+import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Hash
 import com.composables.icons.lucide.Eye
 import com.composables.icons.lucide.EyeOff
 import com.composables.icons.lucide.FileOutput
 import com.composables.icons.lucide.Folder
+import com.composables.icons.lucide.GripVertical
+import com.composables.icons.lucide.Image
 import com.composables.icons.lucide.Keyboard
+import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Maximize2
 import com.composables.icons.lucide.MessageCircle
 import com.composables.icons.lucide.Minus
 import com.composables.icons.lucide.Moon
+import com.composables.icons.lucide.Paperclip
 import com.composables.icons.lucide.Pause
 import com.composables.icons.lucide.Play
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.SlidersHorizontal
 import com.composables.icons.lucide.Smile
 import com.composables.icons.lucide.Sun
 import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.Users
 import com.composables.icons.lucide.X
 
 /**
@@ -84,26 +99,35 @@ object LucideThin {
     val ChevronLeft: ImageVector = Lucide.ChevronLeft.withStrokeWidth(STROKE_WIDTH)
     val ChevronRight: ImageVector = Lucide.ChevronRight.withStrokeWidth(STROKE_WIDTH)
     val ChevronUp: ImageVector = Lucide.ChevronUp.withStrokeWidth(STROKE_WIDTH)
+    val Copy: ImageVector = Lucide.Copy.withStrokeWidth(STROKE_WIDTH)
     val Download: ImageVector = Lucide.Download.withStrokeWidth(STROKE_WIDTH)
     val ExternalLink: ImageVector = Lucide.ExternalLink.withStrokeWidth(STROKE_WIDTH, autoMirror = true)
     val Eye: ImageVector = Lucide.Eye.withStrokeWidth(STROKE_WIDTH)
     val EyeOff: ImageVector = Lucide.EyeOff.withStrokeWidth(STROKE_WIDTH)
     val FileOutput: ImageVector = Lucide.FileOutput.withStrokeWidth(STROKE_WIDTH, autoMirror = true)
+    val FileText: ImageVector = Lucide.FileText.withStrokeWidth(STROKE_WIDTH)
     val Folder: ImageVector = Lucide.Folder.withStrokeWidth(STROKE_WIDTH)
+    val Globe: ImageVector = Lucide.Globe.withStrokeWidth(STROKE_WIDTH)
+    val GripVertical: ImageVector = Lucide.GripVertical.withStrokeWidth(STROKE_WIDTH)
     val Hash: ImageVector = Lucide.Hash.withStrokeWidth(STROKE_WIDTH)
+    val Image: ImageVector = Lucide.Image.withStrokeWidth(STROKE_WIDTH)
     val Keyboard: ImageVector = Lucide.Keyboard.withStrokeWidth(STROKE_WIDTH)
+    val Layers: ImageVector = Lucide.Layers.withStrokeWidth(STROKE_WIDTH)
     val Maximize2: ImageVector = Lucide.Maximize2.withStrokeWidth(STROKE_WIDTH)
     val MessageCircle: ImageVector = Lucide.MessageCircle.withStrokeWidth(STROKE_WIDTH)
     val Minus: ImageVector = Lucide.Minus.withStrokeWidth(STROKE_WIDTH)
     val Moon: ImageVector = Lucide.Moon.withStrokeWidth(STROKE_WIDTH)
+    val Paperclip: ImageVector = Lucide.Paperclip.withStrokeWidth(STROKE_WIDTH)
     val Pause: ImageVector = Lucide.Pause.withStrokeWidth(STROKE_WIDTH)
     val Play: ImageVector = Lucide.Play.withStrokeWidth(STROKE_WIDTH)
     val Plus: ImageVector = Lucide.Plus.withStrokeWidth(STROKE_WIDTH)
     val RotateCcw: ImageVector = Lucide.RotateCcw.withStrokeWidth(STROKE_WIDTH)
     val Search: ImageVector = Lucide.Search.withStrokeWidth(STROKE_WIDTH)
+    val SlidersHorizontal: ImageVector = Lucide.SlidersHorizontal.withStrokeWidth(STROKE_WIDTH)
     val Smile: ImageVector = Lucide.Smile.withStrokeWidth(STROKE_WIDTH)
     val Sun: ImageVector = Lucide.Sun.withStrokeWidth(STROKE_WIDTH)
     val Trash2: ImageVector = Lucide.Trash2.withStrokeWidth(STROKE_WIDTH)
+    val Users: ImageVector = Lucide.Users.withStrokeWidth(STROKE_WIDTH)
     val X: ImageVector = Lucide.X.withStrokeWidth(STROKE_WIDTH)
 }
 

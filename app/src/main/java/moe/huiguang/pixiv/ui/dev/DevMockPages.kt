@@ -94,6 +94,7 @@ import com.itos.coui.topappbar.TopAppBarSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import moe.huiguang.pixiv.App
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.media.DiscoveredExternalFile
 import moe.huiguang.pixiv.data.media.DownloadHistoryRecord
@@ -137,7 +138,7 @@ import moe.huiguang.pixiv.ui.common.IntroCard
 import moe.huiguang.pixiv.ui.common.smoothScrollListToTop
 import moe.huiguang.pixiv.ui.common.smoothScrollStaggeredGridToTop
 import moe.huiguang.pixiv.ui.common.SecondaryTopBar
-import moe.huiguang.pixiv.ui.common.WelcomeConsentDialog
+import moe.huiguang.pixiv.ui.onboarding.FirstLaunchOnboardingScreen
 import moe.huiguang.pixiv.ui.common.WorkMetaHeader
 import moe.huiguang.pixiv.ui.common.workMeta
 import moe.huiguang.pixiv.ui.download.DownloadHistoryContent
@@ -354,13 +355,15 @@ fun DevMockPageScreen(
 
 @Composable
 private fun MockOnboardingScreen(onBack: () -> Unit) {
-    val colors = CouiPageDefaults.themeColors()
-    Box(Modifier.fillMaxSize().background(colors.background)) {
-        WelcomeConsentDialog(
-            onAgree = onBack,
-            onDisagree = onBack,
-        )
-    }
+    val container = (LocalContext.current.applicationContext as App).container
+    FirstLaunchOnboardingScreen(
+        settings = container.settings,
+        directNetwork = container.directNetwork,
+        apiClient = container.api.client,
+        webDavSyncEngine = container.webDavSyncEngine,
+        onFinish = { _, _ -> onBack() },
+        onDisagree = onBack,
+    )
 }
 
 @Composable

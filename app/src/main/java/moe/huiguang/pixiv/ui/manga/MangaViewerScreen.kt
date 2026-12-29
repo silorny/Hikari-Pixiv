@@ -140,7 +140,6 @@ import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.effect.SpotlightPreset
 import com.itos.coui.effect.rememberCouiSpotlight
 import com.itos.coui.floatingtoolbar.CouiFloatingToolbarItem
-import com.itos.coui.floatingtoolbar.FloatingToolbar
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.layout.CouiPageDefaults
 import com.itos.coui.layout.Divider
@@ -183,8 +182,11 @@ import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.data.store.MangaProgressStore
 import moe.huiguang.pixiv.data.store.MangaReadingMode
 import moe.huiguang.pixiv.data.store.SettingsStore
+import moe.huiguang.pixiv.data.store.ViewerToolbarAction
+import moe.huiguang.pixiv.data.store.ViewerToolbarPosition
 import moe.huiguang.pixiv.design.components.CircleTopBarButton
 import moe.huiguang.pixiv.design.components.GlowSurface
+import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.RetryErrorState
 import moe.huiguang.pixiv.design.components.RetryableImage
 import moe.huiguang.pixiv.design.components.SwitchSettingItem
@@ -203,11 +205,13 @@ import moe.huiguang.pixiv.ui.viewer.CheckerboardBackground
 import moe.huiguang.pixiv.ui.viewer.PullToDismissBackdropLayer
 import moe.huiguang.pixiv.ui.viewer.ViewerCanvasMode
 import moe.huiguang.pixiv.ui.viewer.ViewerBottomProgressBar
+import moe.huiguang.pixiv.ui.viewer.ViewerFloatingToolbarDock
 import moe.huiguang.pixiv.ui.viewer.ViewerImage
 import moe.huiguang.pixiv.ui.viewer.ViewerLoadingSpinner
 import moe.huiguang.pixiv.ui.viewer.ZoomableImage
 import moe.huiguang.pixiv.ui.viewer.activeImageSizeOrZero
 import moe.huiguang.pixiv.ui.viewer.clampZoomOffset
+import moe.huiguang.pixiv.ui.viewer.computeViewerToolbarLayoutInsets
 import moe.huiguang.pixiv.ui.viewer.detectFastViewerTapGestures
 import moe.huiguang.pixiv.ui.viewer.doubleTapTargetOffset
 import moe.huiguang.pixiv.ui.viewer.focalPinchOffset
@@ -217,17 +221,6 @@ import moe.huiguang.pixiv.ui.viewer.pullToDismissArtwork
 import moe.huiguang.pixiv.ui.viewer.rememberArtworkViewerController
 import moe.huiguang.pixiv.ui.viewer.rememberPullToDismissController
 import moe.huiguang.pixiv.ui.viewer.shouldGrabReboundingPull
-
-private enum class MangaToolbarAction {
-    FAVORITE,
-    PAGES,
-    MODE,
-    DOWNLOAD,
-    COMMENTS,
-    SETTINGS,
-    SHARE,
-    DETAIL,
-}
 
 private val MangaPageCardShape = CachedCouiShape(12.dp, 3f)
 
@@ -252,6 +245,7 @@ fun MangaViewerScreen(
     onOpenComments: ((resolvedKind: String, authorId: String?, commentsDisabled: Boolean) -> Unit)? = null,
     onOpenEpisode: ((String) -> Unit)? = null,
     onOpenDetail: ((resolvedKind: String) -> Unit)? = null,
+    onOpenToolbarSettings: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val controller = rememberArtworkViewerController(
@@ -274,6 +268,7 @@ fun MangaViewerScreen(
         onOpenComments = onOpenComments,
         onOpenEpisode = onOpenEpisode,
         onOpenDetail = onOpenDetail,
+        onOpenToolbarSettings = onOpenToolbarSettings,
         onBack = onBack,
     )
 }
@@ -296,6 +291,7 @@ fun MangaViewerContent(
     onOpenComments: ((resolvedKind: String, authorId: String?, commentsDisabled: Boolean) -> Unit)? = null,
     onOpenEpisode: ((String) -> Unit)? = null,
     onOpenDetail: ((resolvedKind: String) -> Unit)? = null,
+    onOpenToolbarSettings: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -379,7 +375,7 @@ fun MangaViewerContent(
     }
 
     val localPageUris = offlineRecord?.localPageUris.orEmpty()
-    val quality = settingsState?.viewerQuality ?: ImageQuality.ORIGINAL
+    val quality = settingsState?.mangaViewerQuality ?: ImageQuality.HIGH
     val effectivePages = remember(pages, localPageUris, quality) {
         pages.mapIndexed { idx, page ->
             val local = localPageUris[idx]
@@ -566,10 +562,15 @@ fun MangaViewerContent(
     }
 
     // Preload adjacent pages.
-    LaunchedEffect(currentPage, effectivePages, offlineChecked) {
+    LaunchedEffect(currentPage, effectivePages, offlineChecked, settingsState?.mangaPreloadPages) {
         if (!offlineChecked || effectivePages.isEmpty()) return@LaunchedEffect
+        val ahead = maxOf(3, settingsState?.mangaPreloadPages ?: 0)
         val loader = SingletonImageLoader.get(context)
-        listOf(currentPage - 1, currentPage + 1, currentPage + 2, currentPage + 3).forEach { idx ->
+        val targets = buildList {
+            add(currentPage - 1)
+            for (step in 1..ahead) add(currentPage + step)
+        }
+        targets.forEach { idx ->
             effectivePages.getOrNull(idx)?.originalUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 loader.enqueue(ImageRequest.Builder(context).data(url).build())
             }
@@ -959,6 +960,154 @@ fun MangaViewerContent(
         }
     }
 
+    val toolbarPosition = settingsState?.viewerToolbarPosition ?: ViewerToolbarPosition.BOTTOM
+    val allowNonImmersiveFullActions = immersive || settingsState?.viewerToolbarNonImmersive == true
+    val configuredToolbarActions = settingsState?.mangaToolbarActions ?: ViewerToolbarAction.DEFAULT_MANGA_ACTIONS
+    val toolbarEnabledSetting = Build.VERSION.SDK_INT >= 34
+    val toolbarItems: List<CouiFloatingToolbarItem<ViewerToolbarAction>> = if (toolbarEnabledSetting) {
+        buildList {
+            configuredToolbarActions.forEach { action ->
+                when (action) {
+                    ViewerToolbarAction.FAVORITE -> if (allowNonImmersiveFullActions && engagement != null && isNumericArtworkId) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.FAVORITE,
+                                label = stringResource(
+                                    when {
+                                        !isFavorite -> R.string.detail_favorite
+                                        isFavoritePrivate == true -> R.string.detail_favorited_private_short
+                                        else -> R.string.detail_favorited_short
+                                    },
+                                ),
+                                icon = if (isFavorite) CouiIcons.Filled.Favorite else CouiIcons.Outlined.Favorite,
+                                enabled = detail != null,
+                                iconTint = when {
+                                    !isFavorite -> null
+                                    isFavoritePrivate == true ->
+                                        if (effectiveDarkChrome) Color(0xFF9E66FF) else Color(0xFF8E44EC)
+                                    else -> favoriteColor
+                                },
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.MANGA_PAGES -> if (effectivePages.size > 1 || seriesEpisodes.isNotEmpty()) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.MANGA_PAGES,
+                                label = stringResource(R.string.manga_pages_title),
+                                icon = CouiIcons.Filled.Grid,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.VIEW_MODE -> if (effectivePages.size > 1) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.VIEW_MODE,
+                                label = modeShortLabel,
+                                icon = if (mode == MangaReadingMode.VERTICAL_STRIP) {
+                                    CouiIcons.Outlined.LayoutSpliced
+                                } else {
+                                    CouiIcons.Filled.FlipPhone
+                                },
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.DOWNLOAD -> add(
+                        CouiFloatingToolbarItem(
+                            value = ViewerToolbarAction.DOWNLOAD,
+                            label = stringResource(
+                                if (currentPageDownloaded) R.string.detail_action_downloaded else R.string.viewer_save,
+                            ),
+                            icon = if (currentPageDownloaded) LucideThin.Check else LucideThin.Download,
+                            iconTint = if (currentPageDownloaded) accent else null,
+                        ),
+                    )
+                    ViewerToolbarAction.DOWNLOAD_ALL -> if (effectivePages.size > 1) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.DOWNLOAD_ALL,
+                                label = stringResource(
+                                    if (allPagesDownloaded) R.string.detail_downloaded_all
+                                    else R.string.detail_download_all,
+                                    effectivePages.size,
+                                ),
+                                icon = if (allPagesDownloaded) LucideThin.Check else LucideThin.Folder,
+                                iconTint = if (allPagesDownloaded) accent else null,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.COMMENTS -> if (allowNonImmersiveFullActions && isNumericArtworkId && onOpenComments != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.COMMENTS,
+                                label = stringResource(R.string.viewer_comments),
+                                icon = LucideThin.MessageCircle,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.MANGA_SETTINGS -> add(
+                        CouiFloatingToolbarItem(
+                            value = ViewerToolbarAction.MANGA_SETTINGS,
+                            label = stringResource(R.string.manga_settings_title),
+                            icon = CouiIcons.Outlined.Setting,
+                        ),
+                    )
+                    ViewerToolbarAction.SHARE -> if (allowNonImmersiveFullActions && artworkUrl != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.SHARE,
+                                label = stringResource(R.string.detail_action_share),
+                                icon = CouiIcons.Outlined.Share,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.COPY_LINK -> if (allowNonImmersiveFullActions && artworkUrl != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.COPY_LINK,
+                                label = stringResource(R.string.detail_copy_link),
+                                icon = CouiIcons.Outlined.CloudLink,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.OPEN_BROWSER -> if (allowNonImmersiveFullActions && artworkUrl != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.OPEN_BROWSER,
+                                label = stringResource(R.string.detail_open_browser),
+                                icon = LucideThin.ExternalLink,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.CANVAS_BG -> add(
+                        CouiFloatingToolbarItem(
+                            value = ViewerToolbarAction.CANVAS_BG,
+                            label = stringResource(R.string.viewer_toolbar_action_canvas_bg),
+                            icon = CouiIcons.Outlined.DarkLight,
+                        ),
+                    )
+                    ViewerToolbarAction.DETAIL -> if (immersive && isNumericArtworkId && onOpenDetail != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.DETAIL,
+                                label = stringResource(R.string.viewer_open_detail),
+                                icon = CouiIcons.Outlined.Info,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        emptyList()
+    }
+    val hasActiveToolbar = toolbarEnabledSetting && toolbarItems.isNotEmpty()
+    val toolbarInsets = computeViewerToolbarLayoutInsets(
+        toolbarEnabled = hasActiveToolbar,
+        position = toolbarPosition,
+        navBottomDp = navBottom.value,
+    )
+
     Box(
         Modifier
             .fillMaxSize()
@@ -1123,8 +1272,8 @@ fun MangaViewerContent(
                                 }
                                 .overscroll(overscroll),
                             contentPadding = PaddingValues(
-                                top = statusTop + 52.dp + 8.dp,
-                                bottom = navBottom + 168.dp,
+                                top = statusTop + 52.dp + toolbarInsets.verticalListTopExtraDp.dp,
+                                bottom = navBottom + toolbarInsets.verticalListBottomExtraDp.dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(if (pageGap) 8.dp else 0.dp),
                         ) {
@@ -1336,7 +1485,6 @@ fun MangaViewerContent(
 
         // Floating next-episode chip on the final spread in paged mode (and single-page vertical mode)
         val hasProgressBar = effectivePages.size > 1 && (mode == MangaReadingMode.VERTICAL_STRIP || spreads.size > 1)
-        val hasFloatingToolbar = Build.VERSION.SDK_INT >= 34
         var progressBubbleVisible by remember { mutableStateOf(false) }
         LaunchedEffect(hasProgressBar, showChrome) {
             if (!hasProgressBar || !showChrome) progressBubbleVisible = false
@@ -1345,7 +1493,7 @@ fun MangaViewerContent(
             targetValue = resolveMangaNextEpisodeBottomPaddingDp(
                 showChrome = showChrome,
                 hasProgressBar = hasProgressBar,
-                hasFloatingToolbar = hasFloatingToolbar,
+                hasFloatingToolbar = toolbarInsets.occupiesBottomBar,
                 navBottomDp = navBottom.value,
                 indicatorBottomDp = indicatorBottomPadding.value,
                 showPageIndicator = showPageIndicator,
@@ -1672,139 +1820,59 @@ fun MangaViewerContent(
                     .padding(
                         start = 12.dp,
                         end = 12.dp,
-                        bottom = navBottom + if (Build.VERSION.SDK_INT >= 34) 84.dp else 14.dp,
+                        bottom = toolbarInsets.progressBarBottomPaddingDp.dp,
                     )
                     .widthIn(max = 680.dp)
                     .fillMaxWidth(),
             )
         }
 
-        // Official COUI FloatingToolbar (permanently composed, zero outer navigationBarsPadding)
-        if (Build.VERSION.SDK_INT >= 34) {
-            val toolbarItems = buildList {
-                if (immersive && engagement != null && isNumericArtworkId) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = MangaToolbarAction.FAVORITE,
-                            label = stringResource(
-                                when {
-                                    !isFavorite -> R.string.detail_favorite
-                                    isFavoritePrivate == true -> R.string.detail_favorited_private_short
-                                    else -> R.string.detail_favorited_short
-                                },
-                            ),
-                            icon = if (isFavorite) CouiIcons.Filled.Favorite else CouiIcons.Outlined.Favorite,
-                            enabled = detail != null,
-                            iconTint = when {
-                                !isFavorite -> null
-                                isFavoritePrivate == true ->
-                                    if (effectiveDarkChrome) Color(0xFF9E66FF) else Color(0xFF8E44EC)
-                                else -> favoriteColor
-                            },
-                        ),
-                    )
-                }
-                if (effectivePages.size > 1 || seriesEpisodes.isNotEmpty()) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = MangaToolbarAction.PAGES,
-                            label = stringResource(R.string.manga_pages_title),
-                            icon = CouiIcons.Filled.Grid,
-                        ),
-                    )
-                }
-                if (effectivePages.size > 1) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = MangaToolbarAction.MODE,
-                            label = modeShortLabel,
-                            icon = if (mode == MangaReadingMode.VERTICAL_STRIP) {
-                                CouiIcons.Outlined.LayoutSpliced
-                            } else {
-                                CouiIcons.Filled.FlipPhone
-                            },
-                        ),
-                    )
-                }
-                add(
-                    CouiFloatingToolbarItem(
-                        value = MangaToolbarAction.DOWNLOAD,
-                        label = stringResource(
-                            if (currentPageDownloaded) R.string.detail_action_downloaded else R.string.viewer_save,
-                        ),
-                        icon = if (currentPageDownloaded) LucideThin.Check else LucideThin.Download,
-                        iconTint = if (currentPageDownloaded) accent else null,
-                    ),
-                )
-                if (immersive && isNumericArtworkId && onOpenComments != null) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = MangaToolbarAction.COMMENTS,
-                            label = stringResource(R.string.viewer_comments),
-                            icon = LucideThin.MessageCircle,
-                        ),
-                    )
-                }
-                add(
-                    CouiFloatingToolbarItem(
-                        value = MangaToolbarAction.SETTINGS,
-                        label = stringResource(R.string.manga_settings_title),
-                        icon = CouiIcons.Outlined.Setting,
-                    ),
-                )
-                if (immersive && artworkUrl != null) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = MangaToolbarAction.SHARE,
-                            label = stringResource(R.string.detail_action_share),
-                            icon = CouiIcons.Outlined.Share,
-                        ),
-                    )
-                }
-                if (immersive && isNumericArtworkId && onOpenDetail != null) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = MangaToolbarAction.DETAIL,
-                            label = stringResource(R.string.viewer_open_detail),
-                            icon = CouiIcons.Outlined.Info,
-                        ),
-                    )
-                }
-            }
-            if (toolbarItems.isNotEmpty()) {
-                FloatingToolbar(
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    items = toolbarItems,
-                    visible = showChrome && !pull.active,
-                    backdrop = backdrop,
-                    dark = effectiveDarkChrome,
-                    onItemClick = { action ->
-                        when (action) {
-                            MangaToolbarAction.FAVORITE -> toggleFavorite()
-                            MangaToolbarAction.PAGES -> {
-                                pagesSheetTab = 0
-                                showPagesSheet.value = true
-                            }
-                            MangaToolbarAction.MODE -> cycleMode()
-                            MangaToolbarAction.DOWNLOAD -> saveCurrent()
-                            MangaToolbarAction.COMMENTS -> onOpenComments?.invoke(
-                                "manga",
-                                detail?.userId?.takeIf { it.isNotBlank() },
-                                detail?.commentsDisabled == true,
-                            )
-                            MangaToolbarAction.SETTINGS -> showSettingsSheet.value = true
-                            MangaToolbarAction.SHARE -> artworkUrl?.let { url ->
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, controller.shareText.ifBlank { url })
-                                }
-                                context.startActivity(Intent.createChooser(send, null))
-                            }
-                            MangaToolbarAction.DETAIL -> onOpenDetail?.invoke("manga")
+        // Configurable floating toolbar dock (permanently composed when active)
+        if (hasActiveToolbar && Build.VERSION.SDK_INT >= 34) {
+            ViewerFloatingToolbarDock(
+                items = toolbarItems,
+                position = toolbarPosition,
+                visible = showChrome && !pull.active,
+                backdrop = backdrop,
+                dark = effectiveDarkChrome,
+                onItemClick = { action ->
+                    when (action) {
+                        ViewerToolbarAction.FAVORITE -> toggleFavorite()
+                        ViewerToolbarAction.MANGA_PAGES -> {
+                            pagesSheetTab = 0
+                            showPagesSheet.value = true
                         }
-                    },
-                )
-            }
+                        ViewerToolbarAction.VIEW_MODE -> cycleMode()
+                        ViewerToolbarAction.DOWNLOAD -> saveCurrent()
+                        ViewerToolbarAction.DOWNLOAD_ALL -> saveAll()
+                        ViewerToolbarAction.COMMENTS -> onOpenComments?.invoke(
+                            "manga",
+                            detail?.userId?.takeIf { it.isNotBlank() },
+                            detail?.commentsDisabled == true,
+                        )
+                        ViewerToolbarAction.MANGA_SETTINGS -> showSettingsSheet.value = true
+                        ViewerToolbarAction.SHARE -> artworkUrl?.let { url ->
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, controller.shareText.ifBlank { url })
+                            }
+                            context.startActivity(Intent.createChooser(send, null))
+                        }
+                        ViewerToolbarAction.COPY_LINK -> artworkUrl?.let { url ->
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("pixiv", url))
+                            Toast.makeText(context, resources.getString(R.string.detail_link_copied), Toast.LENGTH_SHORT).show()
+                        }
+                        ViewerToolbarAction.OPEN_BROWSER -> artworkUrl?.let { openExternalUrl(context, it) }
+                        ViewerToolbarAction.CANVAS_BG -> canvasMode = when (canvasMode) {
+                            ViewerCanvasMode.THEME -> ViewerCanvasMode.BLACK
+                            ViewerCanvasMode.BLACK -> ViewerCanvasMode.CHECKERBOARD
+                            ViewerCanvasMode.CHECKERBOARD -> ViewerCanvasMode.THEME
+                        }
+                        ViewerToolbarAction.DETAIL -> onOpenDetail?.invoke("manga")
+                    }
+                },
+            )
         }
     }
 
@@ -1904,6 +1972,22 @@ fun MangaViewerContent(
                 checked = showPageIndicator,
                 onCheckedChange = { settings?.setMangaShowPageIndicator(it) },
             )
+            if (onOpenToolbarSettings != null) {
+                Divider()
+                Item(
+                    onClick = {
+                        showSettingsSheet.value = false
+                        onOpenToolbarSettings()
+                    },
+                    trailing = { NextChevron() },
+                ) {
+                    Text(
+                        text = stringResource(R.string.viewer_toolbar_customize_action),
+                        kind = CouiTextKind.ItemTitle,
+                        color = sheetColors.title,
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         val canvasModes = listOf(

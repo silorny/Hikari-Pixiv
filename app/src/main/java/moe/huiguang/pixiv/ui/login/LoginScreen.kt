@@ -100,6 +100,7 @@ fun LoginScreen(
     settingsStore: SettingsStore,
     onBack: () -> Unit,
     onLoggedIn: () -> Unit,
+    onOpenNetworkSettings: () -> Unit = {},
 ) {
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
@@ -111,6 +112,7 @@ fun LoginScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
+    val settingsState by settingsStore.state.collectAsState()
 
     var verifying by remember { mutableStateOf(false) }
     var loginSucceeded by remember { mutableStateOf(false) }
@@ -331,6 +333,36 @@ fun LoginScreen(
                     )
 
                     Spacer(Modifier.height(20.dp))
+
+                    if (settingsState.directAccessEnabled) {
+                        Group {
+                            Item(
+                                onClick = touchAction { onOpenNetworkSettings() },
+                                trailing = { NextChevron() },
+                                summary = {
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.login_direct_notice_summary),
+                                            kind = CouiTextKind.ItemSummary,
+                                            color = colors.summary,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = stringResource(R.string.login_direct_open_settings),
+                                            kind = CouiTextKind.ItemSummary,
+                                            color = colors.accent,
+                                        )
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.login_direct_notice_title),
+                                    kind = CouiTextKind.ItemTitle,
+                                    color = colors.title,
+                                )
+                            }
+                        }
+                    }
 
                     Group(title = stringResource(R.string.login_other_methods)) {
                         Item(

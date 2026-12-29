@@ -145,6 +145,7 @@ fun ProfileTab(
     onOpenBookmarks: () -> Unit,
     onOpenTagBookmarks: () -> Unit = {},
     onOpenContentFilter: () -> Unit = {},
+    onOpenFanbox: () -> Unit = {},
     onOpenProfileList: (uid: String, kind: String) -> Unit = { _, _ -> },
     onOpenImagePreview: (imageUrl: String, tag: String) -> Unit = { _, _ -> },
     onRefreshCover: () -> Unit = {},
@@ -342,6 +343,36 @@ fun ProfileTab(
                     kind = CouiTextKind.ItemTitle,
                     color = colors.title,
                 )
+            }
+        }
+
+        if (state.showFanboxEntry) {
+            Group(title = stringResource(R.string.fanbox_title)) {
+                val fanbox = rememberControlAnchor(R.string.fanbox_title, 20.dp)
+                Item(
+                    modifier = Modifier.controlSource(fanbox, colors.card),
+                    summary = {
+                        Text(
+                            text = stringResource(
+                                if (state.hasFanboxSession) {
+                                    R.string.fanbox_profile_entry_summary_bound
+                                } else {
+                                    R.string.fanbox_profile_entry_summary_unbound
+                                },
+                            ),
+                            kind = CouiTextKind.ItemSummary,
+                            color = colors.summary,
+                        )
+                    },
+                    trailing = { NextChevron() },
+                    onClick = touchAction { fanbox.withMotion(onOpenFanbox) },
+                ) {
+                    Text(
+                        text = stringResource(R.string.fanbox_title),
+                        kind = CouiTextKind.ItemTitle,
+                        color = colors.title,
+                    )
+                }
             }
         }
 

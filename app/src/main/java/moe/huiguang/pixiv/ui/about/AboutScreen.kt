@@ -720,7 +720,7 @@ private val OpenSourceComponents = listOf(
         copyright = "JetBrains s.r.o.",
     ),
     OpenSourceComponent(
-        name = "JetBrains Compose Multiplatform (Compose / Lifecycle / SavedState)",
+        name = "JetBrains Compose Multiplatform",
         licenseShort = "Apache-2.0",
         licenseAsset = "apache-2.0",
         homepageHost = "github.com",

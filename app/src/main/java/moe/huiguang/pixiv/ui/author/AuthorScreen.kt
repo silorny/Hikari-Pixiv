@@ -105,10 +105,14 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import moe.huiguang.pixiv.App
 import moe.huiguang.pixiv.R
+import moe.huiguang.pixiv.data.model.FanboxLinkTarget
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchItem
 import moe.huiguang.pixiv.data.model.ShareFormatter
+import moe.huiguang.pixiv.data.model.parseFanboxUrl
+import moe.huiguang.pixiv.data.net.FanboxApi
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementEvent
@@ -165,6 +169,9 @@ fun AuthorScreen(
     settings: SettingsStore,
     onLogin: () -> Unit = {},
     translation: TranslationService? = null,
+    fanboxApi: FanboxApi? = null,
+    onOpenFanboxCreator: (creatorId: String) -> Unit = {},
+    onOpenFanboxPost: (postId: String) -> Unit = {},
 ) {
     val colors = CouiPageDefaults.themeColors()
     val dark = CouiTheme.isDark
@@ -178,8 +185,9 @@ fun AuthorScreen(
     val bookmarkedNovels by engagement.bookmarkedNovels.collectAsState()
     val scope = rememberCoroutineScope()
 
+    val resolvedFanboxApi = fanboxApi ?: (context.applicationContext as? App)?.container?.fanboxApi
     val vm: AuthorViewModel = viewModel(key = "author-$userId") {
-        AuthorViewModel(userId, api, engagement, settings)
+        AuthorViewModel(userId, api, engagement, settings, resolvedFanboxApi)
     }
     val uiState by vm.uiState.collectAsState()
     val profile = uiState.profile
@@ -313,6 +321,17 @@ fun AuthorScreen(
 
     var pendingExternalLink by remember { mutableStateOf<AuthorLink?>(null) }
     var linkDialogVisible by remember { mutableStateOf(false) }
+
+    fun handleExternalLinkRequest(link: AuthorLink) {
+        when (val fanboxTarget = parseFanboxUrl(link.url)) {
+            is FanboxLinkTarget.Creator -> onOpenFanboxCreator(fanboxTarget.creatorId)
+            is FanboxLinkTarget.Post -> onOpenFanboxPost(fanboxTarget.postId)
+            null -> {
+                pendingExternalLink = link
+                linkDialogVisible = true
+            }
+        }
+    }
     var scrollTopActive by remember(userId) { mutableStateOf(false) }
     var autoScrollingToTop by remember(userId) { mutableStateOf(false) }
 
@@ -427,13 +446,12 @@ fun AuthorScreen(
                             dark = effectDark,
                             titleProgress = topBarTitleProgress,
                             onNameRowPositioned = { nameRowTopPx = it },
-                            onRequestExternalLink = { link ->
-                                pendingExternalLink = link
-                                linkDialogVisible = true
-                            },
+                            onRequestExternalLink = ::handleExternalLinkRequest,
                             onOpenImagePreview = onOpenImagePreview,
                             translation = translation,
                             translationConfig = settingsState.translationConfig,
+                            fanboxCreator = uiState.fanboxCreator,
+                            onOpenFanboxCreator = onOpenFanboxCreator,
                         )
                     }
                     HorizontalPager(
@@ -541,13 +559,12 @@ fun AuthorScreen(
                                         dark = effectDark,
                                         titleProgress = topBarTitleProgress,
                                         onNameRowPositioned = { nameRowTopPx = it },
-                                        onRequestExternalLink = { link ->
-                                            pendingExternalLink = link
-                                            linkDialogVisible = true
-                                        },
+                                        onRequestExternalLink = ::handleExternalLinkRequest,
                                         onOpenImagePreview = onOpenImagePreview,
                                         translation = translation,
                                         translationConfig = settingsState.translationConfig,
+                                        fanboxCreator = uiState.fanboxCreator,
+                                        onOpenFanboxCreator = onOpenFanboxCreator,
                                     )
                                 }
                                 Text(

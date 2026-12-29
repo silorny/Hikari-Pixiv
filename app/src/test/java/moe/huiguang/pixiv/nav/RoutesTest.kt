@@ -42,6 +42,13 @@ class RouteCodecTest {
             Route.Viewer("150930584", 2, immersive = true, kind = "manga"),
             Route.MediaPreview("https://i.pximg.net/user-profile/img/avatar.jpg", "user_avatar_1001"),
             Route.UserBookmarks("92806916"),
+            Route.FanboxHome,
+            Route.FanboxSettings,
+            Route.FanboxCreator("artist_01"),
+            Route.FanboxPost("12986267"),
+            Route.FanboxComments("12986267"),
+            Route.FanboxComments("12986267", "artist_01"),
+            Route.FanboxImageViewer("fanbox_12986267", 2),
         )
         routes.forEach { route ->
             assertEquals(route, RouteCodec.decode(RouteCodec.encode(route)))
@@ -87,6 +94,11 @@ class RouteCodecTest {
         assertNull(RouteCodec.decode("userbookmarks|1|2"))
         assertNull(RouteCodec.decode("tagbookmarks|2"))
         assertNull(RouteCodec.decode("tagbookmarks|1|2"))
+        assertNull(RouteCodec.decode("fanboxviewer|bad/id|0"))
+        assertNull(RouteCodec.decode("fanboxviewer|fanbox_123|-1"))
+        assertNull(RouteCodec.decode("fanboxviewer|fanbox_123"))
+        assertNull(RouteCodec.decode("fanboxcomments|abc"))
+        assertNull(RouteCodec.decode("fanboxcomments|123|bad!id"))
     }
 }
 

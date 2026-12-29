@@ -131,6 +131,7 @@ fun ExpandableText(
     translation: TranslationService? = null,
     translationConfig: TranslationConfig? = null,
     officialTranslation: OfficialTextTranslation? = null,
+    translationScope: TranslationScope = TranslationScope.CAPTION,
 ) {
     val linksEnabled = rawHtml != null || onInternalLink != null || onExternalLink != null
     val parsedCaption = remember(text, rawHtml, linksEnabled) {
@@ -147,7 +148,7 @@ fun ExpandableText(
         sourceText = originalText,
         service = translation,
         config = translationConfig,
-        translationScope = TranslationScope.CAPTION,
+        translationScope = translationScope,
         officialTranslation = parsedOfficial,
     )
     val displayText = if (translator.showingTranslated && !translator.translatedText.isNullOrBlank()) {
@@ -186,26 +187,35 @@ fun ExpandableText(
             maxWidthPx = maxWidthPx,
         )
         Column(Modifier.fillMaxWidth()) {
-            BasicText(
-                text = annotated,
-                style = textStyle,
-                maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            translator.errorMessage?.let { err ->
-                Spacer(Modifier.height(6.dp))
-                BasicText(
-                    text = stringResource(R.string.translation_inline_error, err),
-                    style = TextStyle(
-                        color = colors.summary,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
+            // Animate ONLY the text container with a critically damped spring so collapse is
+            // snappy (no tail stall) and the GlowChip shadow row below is never clipped.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(
+                        animationSpec = spring(dampingRatio = 1.0f, stiffness = 520f),
                     ),
+            ) {
+                BasicText(
+                    text = annotated,
+                    style = textStyle,
+                    maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
+                translator.errorMessage?.let { err ->
+                    Spacer(Modifier.height(6.dp))
+                    BasicText(
+                        text = stringResource(R.string.translation_inline_error, err),
+                        style = TextStyle(
+                            color = colors.summary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                        ),
+                    )
+                }
             }
             if (canExpand || translator.available) {
-                Spacer(Modifier.height(10.dp))
                 val chipBackdrop = backdrop ?: rememberCouiBackdrop()
                 val showAutoTranslatedNote =
                     translator.available &&
@@ -221,7 +231,7 @@ fun ExpandableText(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 4.dp),
+                        .padding(top = 10.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(
                         if (showAutoTranslatedNote || showAutoTranslatingNote) 12.dp else 8.dp,
                         Alignment.End,

@@ -91,6 +91,7 @@ fun SettingsScreen(
     onClearCaches: () -> Unit,
     onOpenStorageManagement: () -> Unit = {},
     onOpenWebDavSync: () -> Unit = {},
+    onOpenNetworkSettings: () -> Unit = {},
     onOpenLogin: () -> Unit = {},
     onOpenAccountManagement: () -> Unit = {},
     onOpenAccountInfo: () -> Unit = {},
@@ -104,6 +105,7 @@ fun SettingsScreen(
     onOpenTranslationSettings: () -> Unit = {},
     onOpenAppearanceSettings: () -> Unit = {},
     onOpenAutomationSettings: () -> Unit = {},
+    onOpenViewerToolbarSettings: () -> Unit = {},
 ) {
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
@@ -363,6 +365,13 @@ fun SettingsScreen(
 
                 Group(title = stringResource(R.string.settings_interface)) {
                     SettingsEntry(state.themeMode, onOpenAppearanceSettings)
+                    Divider()
+                    SwitchSettingItem(
+                        title = stringResource(R.string.settings_show_fanbox_entry),
+                        summary = stringResource(R.string.settings_show_fanbox_entry_summary),
+                        checked = state.showFanboxEntry,
+                        onCheckedChange = settings::setShowFanboxEntry,
+                    )
                 }
 
                 Group(title = stringResource(R.string.settings_interaction)) {
@@ -407,6 +416,24 @@ fun SettingsScreen(
                     ) {
                         Text(
                             text = stringResource(R.string.settings_automation),
+                            kind = CouiTextKind.ItemTitle,
+                            color = colors.title,
+                        )
+                    }
+                    Divider()
+                    NavigationItem(
+                        onClick = onOpenViewerToolbarSettings,
+                        trailing = { NextChevron() },
+                        summary = {
+                            Text(
+                                text = stringResource(R.string.settings_viewer_toolbar_summary),
+                                kind = CouiTextKind.ItemSummary,
+                                color = colors.summary,
+                            )
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_viewer_toolbar),
                             kind = CouiTextKind.ItemTitle,
                             color = colors.title,
                         )
@@ -516,6 +543,30 @@ fun SettingsScreen(
                 }
 
                 Group(title = stringResource(R.string.settings_storage)) {
+                    NavigationItem(
+                        onClick = onOpenNetworkSettings,
+                        trailing = { NextChevron() },
+                        summary = {
+                            Text(
+                                text = stringResource(
+                                    if (state.directAccessEnabled) {
+                                        R.string.settings_network_direct_summary_on
+                                    } else {
+                                        R.string.settings_network_direct_summary_off
+                                    },
+                                ),
+                                kind = CouiTextKind.ItemSummary,
+                                color = colors.summary,
+                            )
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_network_direct),
+                            kind = CouiTextKind.ItemTitle,
+                            color = colors.title,
+                        )
+                    }
+                    Divider()
                     NavigationItem(
                         onClick = onOpenQualitySettings,
                         trailing = { NextChevron() },

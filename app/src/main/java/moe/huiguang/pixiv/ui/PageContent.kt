@@ -19,7 +19,9 @@ import moe.huiguang.pixiv.data.model.IllustPage
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchItem
 import moe.huiguang.pixiv.data.model.SearchMode
+import moe.huiguang.pixiv.data.net.FanboxApi
 import moe.huiguang.pixiv.data.store.ImmersiveViewingMask
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import moe.huiguang.pixiv.nav.PageActivity
 import moe.huiguang.pixiv.nav.Route
 import moe.huiguang.pixiv.ui.about.AboutDocScreen
@@ -38,10 +40,17 @@ import moe.huiguang.pixiv.ui.download.DownloadFolderRuleScreen
 import moe.huiguang.pixiv.ui.download.DownloadHistoryScreen
 import moe.huiguang.pixiv.ui.download.DownloadNameFormatScreen
 import moe.huiguang.pixiv.ui.download.DownloadSettingsScreen
+import moe.huiguang.pixiv.ui.fanbox.FanboxCommentsScreen
+import moe.huiguang.pixiv.ui.fanbox.FanboxCreatorScreen
+import moe.huiguang.pixiv.ui.fanbox.FanboxHomeScreen
+import moe.huiguang.pixiv.ui.fanbox.FanboxPostScreen
+import moe.huiguang.pixiv.ui.fanbox.FanboxHistoryScreen
+import moe.huiguang.pixiv.ui.fanbox.FanboxSettingsScreen
 import moe.huiguang.pixiv.ui.history.HistoryScreen
 import moe.huiguang.pixiv.ui.login.LoginScreen
 import moe.huiguang.pixiv.ui.manga.MangaDetailScreen
 import moe.huiguang.pixiv.ui.novel.NovelDetailScreen
+import moe.huiguang.pixiv.ui.onboarding.FirstLaunchOnboardingScreen
 import moe.huiguang.pixiv.ui.pixivision.PixivisionScreen
 import moe.huiguang.pixiv.ui.profile.ProfileListScreen
 import moe.huiguang.pixiv.ui.reader.ReaderScreen
@@ -51,12 +60,14 @@ import moe.huiguang.pixiv.ui.settings.AppearanceSettingsScreen
 import moe.huiguang.pixiv.ui.settings.AutomationSettingsScreen
 import moe.huiguang.pixiv.ui.settings.ContentFilterScreen
 import moe.huiguang.pixiv.ui.settings.LanguageSettingsScreen
+import moe.huiguang.pixiv.ui.settings.NetworkSettingsScreen
 import moe.huiguang.pixiv.ui.settings.NotificationSettingsScreen
 import moe.huiguang.pixiv.ui.settings.QualitySettingsScreen
 import moe.huiguang.pixiv.ui.settings.SettingsScreen
 import moe.huiguang.pixiv.ui.settings.ShareFormatScreen
 import moe.huiguang.pixiv.ui.settings.StorageManagementScreen
 import moe.huiguang.pixiv.ui.settings.TranslationSettingsScreen
+import moe.huiguang.pixiv.ui.settings.ViewerToolbarSettingsScreen
 import moe.huiguang.pixiv.ui.settings.WebDavSyncScreen
 import moe.huiguang.pixiv.ui.tags.TagManagerScreen
 import moe.huiguang.pixiv.ui.manga.MangaViewerScreen
@@ -145,6 +156,8 @@ fun PageContent(
                     onOpenLinked = { kind, id -> onOpen(Route.Detail(kind, id)) },
                     onSearchTag = { tag -> onOpen(Route.SearchResults(tag, "tag")) },
                     onOpenAsIllust = { id -> onOpen(Route.Detail("illust", id)) },
+                    onOpenFanboxCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
+                    onOpenFanboxPost = { postId -> onOpen(Route.FanboxPost(postId)) },
                     settings = container.settings,
                     translation = container.translation,
                 )
@@ -179,6 +192,8 @@ fun PageContent(
                     onOpenLinked = { kind, id -> onOpen(Route.Detail(kind, id)) },
                     onSearchTag = { tag -> onOpen(Route.SearchResults(tag, "tag")) },
                     onOpenAsNovel = { id -> onOpen(Route.Detail("novel", id)) },
+                    onOpenFanboxCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
+                    onOpenFanboxPost = { postId -> onOpen(Route.FanboxPost(postId)) },
                     translation = container.translation,
                 )
 
@@ -212,6 +227,8 @@ fun PageContent(
                     onOpenLinked = { kind, id -> onOpen(Route.Detail(kind, id)) },
                     onSearchTag = { tag -> onOpen(Route.SearchResults(tag, "tag")) },
                     onOpenAsNovel = { id -> onOpen(Route.Detail("novel", id)) },
+                    onOpenFanboxCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
+                    onOpenFanboxPost = { postId -> onOpen(Route.FanboxPost(postId)) },
                     translation = container.translation,
                 )
             }
@@ -258,6 +275,7 @@ fun PageContent(
                         onOpenComments = openComments,
                         onOpenEpisode = openEpisode,
                         onOpenDetail = openDetail,
+                        onOpenToolbarSettings = { onOpen(Route.ViewerToolbarSettings) },
                         onBack = onBack,
                     )
                 } else {
@@ -276,6 +294,7 @@ fun PageContent(
                         onOpenComments = openComments,
                         onOpenEpisode = openEpisode,
                         onOpenDetail = openDetail,
+                        onOpenToolbarSettings = { onOpen(Route.ViewerToolbarSettings) },
                         onBack = onBack,
                     )
                 }
@@ -287,6 +306,7 @@ fun PageContent(
                 } else {
                     null
                 }
+                val isFanboxHost = route.imageUrl.toHttpUrlOrNull()?.host?.let(FanboxApi::isFanboxMediaHost) == true
                 ImageViewerContent(
                     pages = listOf(
                         IllustPage(
@@ -300,10 +320,31 @@ fun PageContent(
                     initialPage = 0,
                     loading = false,
                     workId = route.tag,
-                    downloads = container.downloads,
+                    downloads = if (isFanboxHost) container.fanboxDownloads else container.downloads,
                     settings = container.settings,
                     onBack = onBack,
                 )
+            }
+
+            is Route.FanboxImageViewer -> {
+                val pages = container.fanboxGalleryCache.get(route.galleryId)
+                if (pages.isNullOrEmpty()) {
+                    PlaceholderScreen(
+                        title = stringResource(R.string.fanbox_title),
+                        hint = stringResource(R.string.fanbox_gallery_expired),
+                        onBack = onBack,
+                    )
+                } else {
+                    ImageViewerContent(
+                        pages = pages,
+                        initialPage = route.page.coerceIn(0, pages.lastIndex),
+                        loading = false,
+                        workId = route.galleryId,
+                        downloads = container.fanboxDownloads,
+                        settings = container.settings,
+                        onBack = onBack,
+                    )
+                }
             }
 
             is Route.NovelImageViewer -> NovelImageViewerScreen(
@@ -335,6 +376,8 @@ fun PageContent(
                 },
                 onOpenWork = { kind, id -> onOpen(Route.Detail(kind, id)) },
                 onOpenAuthor = { uid -> onOpen(Route.Author(uid)) },
+                onOpenFanboxCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
+                onOpenFanboxPost = { postId -> onOpen(Route.FanboxPost(postId)) },
                 onOpenNovelImages = { novelId, page -> onOpen(Route.NovelImageViewer(novelId, page)) },
             )
 
@@ -374,6 +417,8 @@ fun PageContent(
                 onOpenProfileList = { uid, kind -> onOpen(Route.ProfileList(uid, kind)) },
                 onOpenBookmarks = { uid -> onOpen(Route.UserBookmarks(uid)) },
                 onOpenImagePreview = { imageUrl, tag -> onOpen(Route.MediaPreview(imageUrl, tag)) },
+                onOpenFanboxCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
+                onOpenFanboxPost = { postId -> onOpen(Route.FanboxPost(postId)) },
                 settings = container.settings,
                 onLogin = { onOpen(Route.Login) },
                 translation = container.translation,
@@ -412,6 +457,7 @@ fun PageContent(
                 oauthCallbackRelay = container.oauthCallbackRelay,
                 settingsStore = container.settings,
                 onBack = onBack,
+                onOpenNetworkSettings = { onOpen(Route.NetworkSettings) },
                 onLoggedIn = {
                     container.onAccountSessionChanged()
                     onBack()
@@ -434,6 +480,7 @@ fun PageContent(
                 api = container.api,
                 profileCache = container.selfProfileCache,
                 coverCache = container.accountCoverCache,
+                fanboxApi = container.fanboxApi,
                 onBack = onBack,
                 onOpenLogin = { onOpen(Route.Login) },
             )
@@ -447,6 +494,7 @@ fun PageContent(
                 onClearCaches = { container.clearCaches() },
                 onOpenStorageManagement = { onOpen(Route.StorageManagement) },
                 onOpenWebDavSync = { onOpen(Route.WebDavSync) },
+                onOpenNetworkSettings = { onOpen(Route.NetworkSettings) },
                 onOpenLogin = { onOpen(Route.Login) },
                 onOpenAccountManagement = { onOpen(Route.AccountManagement) },
                 onOpenAccountInfo = { onOpen(Route.AccountInfo) },
@@ -460,6 +508,7 @@ fun PageContent(
                 onOpenTranslationSettings = { onOpen(Route.TranslationSettings) },
                 onOpenAppearanceSettings = { onOpen(Route.AppearanceSettings) },
                 onOpenAutomationSettings = { onOpen(Route.AutomationSettings) },
+                onOpenViewerToolbarSettings = { onOpen(Route.ViewerToolbarSettings) },
             )
 
             Route.AppearanceSettings -> AppearanceSettingsScreen(
@@ -485,6 +534,12 @@ fun PageContent(
             Route.AutomationSettings -> AutomationSettingsScreen(
                 settings = container.settings,
                 onBack = onBack,
+                onOpenViewerToolbarSettings = { onOpen(Route.ViewerToolbarSettings) },
+            )
+
+            Route.ViewerToolbarSettings -> ViewerToolbarSettingsScreen(
+                settings = container.settings,
+                onBack = onBack,
             )
 
             Route.NotificationSettings -> NotificationSettingsScreen(
@@ -504,9 +559,17 @@ fun PageContent(
                 onBack = onBack,
             )
 
+            Route.NetworkSettings -> NetworkSettingsScreen(
+                settings = container.settings,
+                directNetwork = container.directNetwork,
+                apiClient = container.api.client,
+                onBack = onBack,
+            )
+
             Route.ContentFilter -> ContentFilterScreen(
                 settings = container.settings,
                 api = container.api,
+                fanboxApi = container.fanboxApi,
                 onBack = onBack,
             )
 
@@ -624,17 +687,98 @@ fun PageContent(
                 onOpenMockPage = { page -> onOpen(Route.DevMockPage(page)) },
             )
 
-            is Route.DevMockPage -> DevMockPageScreen(
-                page = route.page,
-                settings = container.settings,
-                onBack = onBack,
-                onOpenMockPage = { page -> onOpen(Route.DevMockPage(page)) },
-            )
+            is Route.DevMockPage -> if (route.page == "onboarding") {
+                FirstLaunchOnboardingScreen(
+                    settings = container.settings,
+                    directNetwork = container.directNetwork,
+                    apiClient = container.api.client,
+                    webDavSyncEngine = container.webDavSyncEngine,
+                    onFinish = { openLogin, _ ->
+                        if (openLogin) {
+                            onOpen(Route.Login)
+                        }
+                        onBack()
+                    },
+                    onDisagree = onBack,
+                )
+            } else {
+                DevMockPageScreen(
+                    page = route.page,
+                    settings = container.settings,
+                    onBack = onBack,
+                    onOpenMockPage = { page -> onOpen(Route.DevMockPage(page)) },
+                )
+            }
 
             is Route.AboutDoc -> AboutDocScreen(
                 doc = route.doc,
                 onBack = onBack,
                 onOpenDoc = { nextDoc -> onOpen(Route.AboutDoc(nextDoc)) },
+            )
+
+            Route.FanboxHome -> FanboxHomeScreen(
+                api = container.fanboxApi,
+                settings = container.settings,
+                pixivApi = container.api,
+                onBack = onBack,
+                onOpenCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
+                onOpenPost = { postId -> onOpen(Route.FanboxPost(postId)) },
+                onOpenSettings = { onOpen(Route.FanboxSettings) },
+            )
+
+            Route.FanboxSettings -> FanboxSettingsScreen(
+                api = container.fanboxApi,
+                settings = container.settings,
+                onRefreshExchangeRates = { force -> container.refreshFanboxExchangeRates(force) },
+                onBack = onBack,
+                onOpenHistory = { onOpen(Route.FanboxHistory) },
+                pixivApi = container.api,
+            )
+
+            Route.FanboxHistory -> FanboxHistoryScreen(
+                settings = container.settings,
+                onBack = onBack,
+                onOpenPost = { postId -> onOpen(Route.FanboxPost(postId)) },
+                onOpenCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
+            )
+
+            is Route.FanboxCreator -> FanboxCreatorScreen(
+                creatorId = route.creatorId,
+                api = container.fanboxApi,
+                settings = container.settings,
+                onBack = onBack,
+                onOpenPost = { postId -> onOpen(Route.FanboxPost(postId)) },
+                onOpenAuthor = { uid -> onOpen(Route.Author(uid)) },
+                onOpenImagePreview = { urls, index ->
+                    openFanboxImagePreview(urls, index, "fanbox_creator_${route.creatorId}", container.fanboxGalleryCache, onOpen)
+                },
+                translation = container.translation,
+                pixivApi = container.api,
+            )
+
+            is Route.FanboxPost -> FanboxPostScreen(
+                postId = route.postId,
+                api = container.fanboxApi,
+                settings = container.settings,
+                onBack = onBack,
+                onOpenCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
+                onOpenPost = { nextId -> onOpen(Route.FanboxPost(nextId)) },
+                onOpenComments = { postId, creatorId -> onOpen(Route.FanboxComments(postId, creatorId)) },
+                onOpenImagePreview = { urls, index ->
+                    openFanboxImagePreview(urls, index, "fanbox_${route.postId}", container.fanboxGalleryCache, onOpen)
+                },
+                translation = container.translation,
+                pixivApi = container.api,
+            )
+
+            is Route.FanboxComments -> FanboxCommentsScreen(
+                postId = route.postId,
+                creatorId = route.creatorId,
+                api = container.fanboxApi,
+                settings = container.settings,
+                onBack = onBack,
+                translation = container.translation,
+                pixivApi = container.api,
             )
 
             else -> PlaceholderScreen(
@@ -644,6 +788,39 @@ fun PageContent(
             )
         }
     }
+}
+
+/**
+ * Opens FANBOX images in the full swipeable [Route.FanboxImageViewer] gallery backed by
+ * [container.fanboxDownloads] so multi-image posts support paging and isolated downloads.
+ */
+private fun openFanboxImagePreview(
+    urls: List<String>,
+    index: Int,
+    tagPrefix: String,
+    galleryCache: moe.huiguang.pixiv.ui.fanbox.FanboxGalleryCache,
+    onOpen: (Route) -> Unit,
+) {
+    val safeUrls = urls.filter { it.startsWith("https://") || it.startsWith("http://") }
+    if (safeUrls.isEmpty()) return
+    val requestedOriginal = urls.getOrNull(index)
+    val safeIndex = requestedOriginal?.let { safeUrls.indexOf(it) }?.takeIf { it >= 0 }
+        ?: index.coerceIn(0, safeUrls.lastIndex)
+    val safePrefix = tagPrefix
+        .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+        .take(64)
+        .ifEmpty { "fanbox" }
+    val pages = safeUrls.map { url ->
+        IllustPage(
+            regularUrl = url,
+            originalUrl = url,
+            width = 0,
+            height = 0,
+            smallUrl = url,
+        )
+    }
+    galleryCache.put(safePrefix, pages)
+    onOpen(Route.FanboxImageViewer(safePrefix, safeIndex))
 }
 
 /** Maps a search hit to the detail route for its work type. */

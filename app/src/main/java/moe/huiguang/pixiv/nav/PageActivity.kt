@@ -42,6 +42,8 @@ class PageActivity : HikariActivity() {
     private fun matchesViewer(workId: String): Boolean = when (val current = route) {
         is Route.Viewer -> current.illustId == workId
         is Route.NovelImageViewer -> "novel_${current.novelId}" == workId
+        is Route.FanboxImageViewer -> current.galleryId == workId
+        is Route.MediaPreview -> current.tag == workId
         else -> false
     }
 
@@ -133,7 +135,13 @@ class PageActivity : HikariActivity() {
                 context.clearPullDismissLanding()
             }
             val intent = intent(context, route)
-            val returnKey = if (context is Activity && (route is Route.Viewer || route is Route.NovelImageViewer)) {
+            val returnKey = if (context is Activity && (
+                    route is Route.Viewer ||
+                        route is Route.NovelImageViewer ||
+                        route is Route.FanboxImageViewer ||
+                        route is Route.MediaPreview
+                    )
+            ) {
                 ViewerReturnRegistry.capture(context, route)
             } else {
                 0L

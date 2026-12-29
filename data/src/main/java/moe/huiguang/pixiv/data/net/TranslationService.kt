@@ -221,7 +221,8 @@ data class TranslationCacheStats(
  * or a user-configured OpenAI-compatible `/chat/completions` endpoint.
  *
  * Completely decoupled from `PixivApi.client`: carries zero Pixiv cookies, Referer,
- * or OAuth tokens, and refuses non-HTTPS endpoints outside loopback unit tests.
+ * or OAuth tokens. Google Translate and Wikidata enforce HTTPS outside loopback unit
+ * tests, while user-configured custom LLM endpoints allow HTTP and HTTPS (with redirects disabled).
  */
 class TranslationService internal constructor(
     private val googleEndpoint: String = DEFAULT_GOOGLE_ENDPOINT,
@@ -273,6 +274,8 @@ class TranslationService internal constructor(
     private val googleRouteCooldownUntil = HashMap<String, Long>()
     private val googleRouteLock = Any()
 
+    private object LlmEndpointTag
+
     private val http: OkHttpClient by lazy {
         customClient ?: OkHttpClient.Builder()
             .cookieJar(CookieJar.NO_COOKIES)
@@ -281,10 +284,22 @@ class TranslationService internal constructor(
             .addNetworkInterceptor { chain ->
                 val req = chain.request()
                 val url = req.url
+                val isLlmRequest = req.tag(LlmEndpointTag::class.java) != null
                 try {
-                    ensureAllowedScheme(url.scheme, url.host)
+                    if (isLlmRequest) {
+                        ensureAllowedLlmScheme(url.scheme)
+                    } else {
+                        ensureAllowedScheme(url.scheme, url.host)
+                    }
                 } catch (e: TranslationException) {
-                    throw IOException(e.message ?: "Only HTTPS endpoints are supported", e)
+                    throw IOException(
+                        e.message ?: if (isLlmRequest) {
+                            "Only HTTP and HTTPS endpoints are supported"
+                        } else {
+                            "Only HTTPS endpoints are supported"
+                        },
+                        e,
+                    )
                 }
                 val cleaned = req.newBuilder()
                     .removeHeader("Cookie")
@@ -557,14 +572,16 @@ class TranslationService internal constructor(
         val (endpoint, payload) = TagWebSearch.request(config, tag, target)
         val validatedBase = validateLlmBaseUrl(config.llmBaseUrl, allowLoopbackForTest)
         val url = endpoint.toHttpUrlOrNull() ?: throw TranslationException("Invalid endpoint")
-        ensureAllowedScheme(url.scheme, url.host)
+        ensureAllowedLlmScheme(url.scheme)
         if (url.host != validatedBase.host || url.username.isNotEmpty() || url.password.isNotEmpty() ||
             url.query != null || url.fragment != null
         ) {
             throw TranslationException("Invalid endpoint")
         }
         val key = config.llmApiKey.trim()
-        val request = Request.Builder().url(url).header("Authorization", "Bearer $key")
+        val request = Request.Builder().url(url)
+            .tag(LlmEndpointTag::class.java, LlmEndpointTag)
+            .header("Authorization", "Bearer $key")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
         val (code, body) = executeRequest(request, key)
         if (code != 200) throw TranslationException("HTTP $code", code)
@@ -701,10 +718,11 @@ class TranslationService internal constructor(
         val endpoint = normalizeModelsUrl(config.llmBaseUrl)
         val parsedUrl = endpoint.toHttpUrlOrNull()
             ?: throw TranslationException("Invalid API Base URL")
-        ensureAllowedScheme(parsedUrl.scheme, parsedUrl.host)
+        ensureAllowedLlmScheme(parsedUrl.scheme)
         val apiKey = config.llmApiKey.trim()
         val reqBuilder = Request.Builder()
             .url(parsedUrl)
+            .tag(LlmEndpointTag::class.java, LlmEndpointTag)
             .get()
         if (apiKey.isNotEmpty()) {
             reqBuilder.header("Authorization", "Bearer $apiKey")
@@ -1394,7 +1412,7 @@ class TranslationService internal constructor(
         val endpoint = normalizeChatCompletionsUrl(config.llmBaseUrl)
         val parsedUrl = endpoint.toHttpUrlOrNull()
             ?: throw TranslationException("Invalid API Base URL")
-        ensureAllowedScheme(parsedUrl.scheme, parsedUrl.host)
+        ensureAllowedLlmScheme(parsedUrl.scheme)
         val model = config.llmModel.trim()
         if (model.isEmpty()) {
             throw TranslationException("Model name is required")
@@ -1421,6 +1439,7 @@ class TranslationService internal constructor(
 
         val reqBuilder = Request.Builder()
             .url(parsedUrl)
+            .tag(LlmEndpointTag::class.java, LlmEndpointTag)
             .header("Content-Type", "application/json")
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
         if (stream) {
@@ -1943,16 +1962,19 @@ class TranslationService internal constructor(
             }
         }
 
+        internal fun ensureAllowedLlmScheme(scheme: String) {
+            val isAllowed = scheme.equals("https", ignoreCase = true) ||
+                scheme.equals("http", ignoreCase = true)
+            if (!isAllowed) {
+                throw TranslationException("Only HTTP and HTTPS endpoints are supported")
+            }
+        }
+
         internal fun validateLlmBaseUrl(rawBaseUrl: String, allowLoopbackForTest: Boolean = false): HttpUrl {
             val trimmed = rawBaseUrl.trim()
             val parsed = trimmed.toHttpUrlOrNull()
                 ?: throw TranslationException("Invalid API Base URL")
-            val isHttps = parsed.scheme.equals("https", ignoreCase = true)
-            val host = parsed.host.lowercase()
-            val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
-            if (!isHttps && !(allowLoopbackForTest && isLoopback)) {
-                throw TranslationException("Only HTTPS endpoints are supported")
-            }
+            ensureAllowedLlmScheme(parsed.scheme)
             if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
                 throw TranslationException("API Base URL must not contain embedded credentials")
             }
@@ -1967,6 +1989,19 @@ class TranslationService internal constructor(
             if (trimmed.isEmpty()) return false
             val parsed = trimmed.toHttpUrlOrNull() ?: return false
             return parsed.isHttps &&
+                parsed.username.isEmpty() &&
+                parsed.password.isEmpty() &&
+                parsed.query == null &&
+                parsed.fragment == null
+        }
+
+        internal fun isSafeExportLlmBaseUrl(rawBaseUrl: String): Boolean {
+            val trimmed = rawBaseUrl.trim()
+            if (trimmed.isEmpty()) return false
+            val parsed = trimmed.toHttpUrlOrNull() ?: return false
+            val allowedScheme = parsed.scheme.equals("https", ignoreCase = true) ||
+                parsed.scheme.equals("http", ignoreCase = true)
+            return allowedScheme &&
                 parsed.username.isEmpty() &&
                 parsed.password.isEmpty() &&
                 parsed.query == null &&

@@ -126,7 +126,6 @@ import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.effect.SpotlightPreset
 import com.itos.coui.floatingtoolbar.CouiFloatingToolbarItem
-import com.itos.coui.floatingtoolbar.FloatingToolbar
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.menu.CouiMenuDefaults
 import com.itos.coui.menu.CouiMenuItem
@@ -161,6 +160,8 @@ import moe.huiguang.pixiv.data.repo.EngagementRepository
 import moe.huiguang.pixiv.data.store.FavoriteEntry
 import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.data.store.SettingsStore
+import moe.huiguang.pixiv.data.store.ViewerToolbarAction
+import moe.huiguang.pixiv.data.store.ViewerToolbarPosition
 import moe.huiguang.pixiv.design.components.resolveDetailImageUrl
 import moe.huiguang.pixiv.design.components.CircleTopBarButton
 import moe.huiguang.pixiv.design.components.FloatingArcLoadingSpinner
@@ -188,14 +189,6 @@ private const val DOUBLE_TAP_STAGE2_THRESHOLD = 2.9f
 private const val ZOOM_ACTIVE_EPSILON = 1.01f
 private const val MICRO_ZOOM_RESET_THRESHOLD = 1.05f
 
-private enum class ImmersiveToolbarAction {
-    FAVORITE,
-    DOWNLOAD,
-    COMMENTS,
-    SHARE,
-    DETAIL,
-}
-
 /**
  * Full-screen original-image viewer.
  *
@@ -220,6 +213,7 @@ fun ViewerScreen(
     onOpenComments: ((resolvedKind: String, authorId: String?, commentsDisabled: Boolean) -> Unit)? = null,
     onOpenEpisode: ((String) -> Unit)? = null,
     onOpenDetail: ((resolvedKind: String) -> Unit)? = null,
+    onOpenToolbarSettings: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val controller = rememberArtworkViewerController(
@@ -243,6 +237,7 @@ fun ViewerScreen(
             onOpenComments = onOpenComments,
             onOpenEpisode = onOpenEpisode,
             onOpenDetail = onOpenDetail,
+            onOpenToolbarSettings = onOpenToolbarSettings,
             onBack = onBack,
         )
         return
@@ -273,6 +268,7 @@ fun ViewerScreen(
                 openDetail(resolvedKind)
             }
         },
+        onOpenToolbarSettings = onOpenToolbarSettings,
         onBack = onBack,
     )
 }
@@ -405,6 +401,7 @@ fun ImageViewerContent(
     onVerticalChange: ((Boolean) -> Unit)? = null,
     onOpenComments: ((resolvedKind: String, authorId: String?, commentsDisabled: Boolean) -> Unit)? = null,
     onOpenDetail: (() -> Unit)? = null,
+    onOpenToolbarSettings: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -519,7 +516,7 @@ fun ImageViewerContent(
         remember(workId, downloads) { UgoiraPlayback(workId, downloads.ugoira, offlineRecord?.localGifUri) }
     } else null
     // Keep downloads on the source pages. Display and adjacent prefetch share one quality policy.
-    val quality = settingsState?.viewerQuality ?: ImageQuality.ORIGINAL
+    val quality = settingsState?.illustViewerQuality ?: ImageQuality.HIGH
     val effectivePages = remember(pages, localPageUris, quality) {
         pages.mapIndexed { idx, page ->
             val local = localPageUris[idx]
@@ -937,6 +934,143 @@ fun ImageViewerContent(
         }
     }
 
+    val toolbarPosition = settingsState?.viewerToolbarPosition ?: ViewerToolbarPosition.BOTTOM
+    val configuredToolbarActions = settingsState?.viewerToolbarActions ?: ViewerToolbarAction.DEFAULT_ILLUST_ACTIONS
+    val toolbarEnabledSetting = (immersive || (settingsState?.viewerToolbarNonImmersive == true && isNumericArtworkId)) &&
+        Build.VERSION.SDK_INT >= 34
+    val toolbarItems: List<CouiFloatingToolbarItem<ViewerToolbarAction>> = if (toolbarEnabledSetting) {
+        buildList {
+            configuredToolbarActions.forEach { action ->
+                when (action) {
+                    ViewerToolbarAction.FAVORITE -> if (engagement != null && isNumericArtworkId) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.FAVORITE,
+                                label = stringResource(
+                                    when {
+                                        !isFavorite -> R.string.detail_favorite
+                                        isFavoritePrivate == true -> R.string.detail_favorited_private_short
+                                        else -> R.string.detail_favorited_short
+                                    },
+                                ),
+                                icon = if (isFavorite) CouiIcons.Filled.Favorite else CouiIcons.Outlined.Favorite,
+                                enabled = detail != null,
+                                iconTint = when {
+                                    !isFavorite -> null
+                                    isFavoritePrivate == true ->
+                                        if (effectiveDarkChrome) Color(0xFF9E66FF) else Color(0xFF8E44EC)
+                                    else -> favoriteColor
+                                },
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.DOWNLOAD -> add(
+                        CouiFloatingToolbarItem(
+                            value = ViewerToolbarAction.DOWNLOAD,
+                            label = stringResource(
+                                if (currentPageDownloaded) R.string.detail_action_downloaded
+                                else if (player != null) R.string.ugoira_save else R.string.viewer_save,
+                            ),
+                            icon = if (currentPageDownloaded) LucideThin.Check else LucideThin.Download,
+                            iconTint = if (currentPageDownloaded) accent else null,
+                        ),
+                    )
+                    ViewerToolbarAction.DOWNLOAD_ALL -> if (effectivePages.size > 1 && activeSinglePage == null && player == null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.DOWNLOAD_ALL,
+                                label = stringResource(
+                                    if (allPagesDownloaded) R.string.detail_downloaded_all
+                                    else R.string.detail_download_all,
+                                    effectivePages.size,
+                                ),
+                                icon = if (allPagesDownloaded) LucideThin.Check else LucideThin.Folder,
+                                iconTint = if (allPagesDownloaded) accent else null,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.COMMENTS -> if (isNumericArtworkId && onOpenComments != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.COMMENTS,
+                                label = stringResource(R.string.viewer_comments),
+                                icon = LucideThin.MessageCircle,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.SHARE -> if (artworkUrl != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.SHARE,
+                                label = stringResource(R.string.detail_action_share),
+                                icon = CouiIcons.Outlined.Share,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.COPY_LINK -> if (artworkUrl != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.COPY_LINK,
+                                label = stringResource(R.string.detail_copy_link),
+                                icon = CouiIcons.Outlined.CloudLink,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.OPEN_BROWSER -> if (artworkUrl != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.OPEN_BROWSER,
+                                label = stringResource(R.string.detail_open_browser),
+                                icon = LucideThin.ExternalLink,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.VIEW_MODE -> if (effectivePages.size > 1 && activeSinglePage == null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.VIEW_MODE,
+                                label = stringResource(
+                                    if (vertical) R.string.viewer_mode_horizontal
+                                    else R.string.viewer_mode_vertical,
+                                ),
+                                icon = if (vertical) CouiIcons.Outlined.LayoutSpliced else CouiIcons.Filled.FlipPhone,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.CANVAS_BG -> add(
+                        CouiFloatingToolbarItem(
+                            value = ViewerToolbarAction.CANVAS_BG,
+                            label = stringResource(R.string.viewer_toolbar_action_canvas_bg),
+                            icon = CouiIcons.Outlined.DarkLight,
+                        ),
+                    )
+                    ViewerToolbarAction.DETAIL -> if (immersive && isNumericArtworkId && onOpenDetail != null) {
+                        add(
+                            CouiFloatingToolbarItem(
+                                value = ViewerToolbarAction.DETAIL,
+                                label = stringResource(R.string.viewer_open_detail),
+                                icon = CouiIcons.Outlined.Info,
+                            ),
+                        )
+                    }
+                    ViewerToolbarAction.MANGA_PAGES,
+                    ViewerToolbarAction.MANGA_SETTINGS,
+                    -> Unit
+                }
+            }
+        }
+    } else {
+        emptyList()
+    }
+    val activeToolbarVisible = toolbarEnabledSetting && toolbarItems.isNotEmpty()
+    val toolbarInsets = computeViewerToolbarLayoutInsets(
+        toolbarEnabled = activeToolbarVisible,
+        position = toolbarPosition,
+        navBottomDp = navBottom.value,
+    )
+    val toolbarHasDownload = activeToolbarVisible && toolbarItems.any { it.value == ViewerToolbarAction.DOWNLOAD }
+    val toolbarHasViewMode = activeToolbarVisible && toolbarItems.any { it.value == ViewerToolbarAction.VIEW_MODE }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -1097,8 +1231,8 @@ fun ImageViewerContent(
                             .fillMaxSize()
                             .overscroll(overscroll),
                         contentPadding = PaddingValues(
-                            top = statusTop + 52.dp + 12.dp,
-                            bottom = navBottom + if (immersive) 168.dp else 96.dp,
+                            top = statusTop + 52.dp + toolbarInsets.verticalListTopExtraDp.dp,
+                            bottom = navBottom + toolbarInsets.verticalListBottomExtraDp.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1254,7 +1388,7 @@ fun ImageViewerContent(
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                if (!immersive) {
+                if (!immersive && !toolbarHasDownload) {
                     CircleTopBarButton(
                         icon = if (currentPageDownloaded) LucideThin.Check else LucideThin.Download,
                         contentDescription = stringResource(
@@ -1270,7 +1404,7 @@ fun ImageViewerContent(
                         iconTint = if (currentPageDownloaded) accent else inkColor,
                     )
                 }
-                if (effectivePages.size > 1 && activeSinglePage == null) {
+                if (effectivePages.size > 1 && activeSinglePage == null && !toolbarHasViewMode) {
                     Spacer(Modifier.width(8.dp))
                     CircleTopBarButton(
                         icon = if (vertical) CouiIcons.Outlined.LayoutSpliced else CouiIcons.Filled.FlipPhone,
@@ -1286,7 +1420,7 @@ fun ImageViewerContent(
                         toolbarMaterial = true,
                     )
                 }
-                if (effectivePages.size > 1 || artworkUrl != null) {
+                if (effectivePages.size > 1 || artworkUrl != null || onOpenToolbarSettings != null) {
                     Spacer(Modifier.width(8.dp))
                     Box {
                         CircleTopBarButton(
@@ -1382,6 +1516,15 @@ fun ImageViewerContent(
                                     selected = canvasMode == ViewerCanvasMode.CHECKERBOARD,
                                 ),
                             )
+                            if (onOpenToolbarSettings != null) {
+                                add(
+                                    CouiMenuItem(
+                                        value = 20,
+                                        text = stringResource(R.string.viewer_toolbar_customize_action),
+                                        dividerBefore = true,
+                                    ),
+                                )
+                            }
                         }
                         Menu(
                             expanded = menuExpanded,
@@ -1418,6 +1561,7 @@ fun ImageViewerContent(
                                     10 -> canvasMode = ViewerCanvasMode.THEME
                                     11 -> canvasMode = ViewerCanvasMode.BLACK
                                     12 -> canvasMode = ViewerCanvasMode.CHECKERBOARD
+                                    20 -> onOpenToolbarSettings?.invoke()
                                 }
                             },
                         )
@@ -1450,105 +1594,61 @@ fun ImageViewerContent(
                     .padding(
                         start = 12.dp,
                         end = 12.dp,
-                        bottom = navBottom + if (immersive && Build.VERSION.SDK_INT >= 34) 84.dp else 14.dp,
+                        bottom = toolbarInsets.progressBarBottomPaddingDp.dp,
                     )
                     .widthIn(max = 680.dp)
                     .fillMaxWidth(),
             )
         }
 
-        if (immersive && Build.VERSION.SDK_INT >= 34) {
-            val toolbarItems = buildList {
-                if (engagement != null && isNumericArtworkId) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = ImmersiveToolbarAction.FAVORITE,
-                            label = stringResource(
-                                when {
-                                    !isFavorite -> R.string.detail_favorite
-                                    isFavoritePrivate == true -> R.string.detail_favorited_private_short
-                                    else -> R.string.detail_favorited_short
-                                },
-                            ),
-                            icon = if (isFavorite) CouiIcons.Filled.Favorite else CouiIcons.Outlined.Favorite,
-                            enabled = detail != null,
-                            iconTint = when {
-                                !isFavorite -> null
-                                isFavoritePrivate == true ->
-                                    if (effectiveDarkChrome) Color(0xFF9E66FF) else Color(0xFF8E44EC)
-                                else -> favoriteColor
-                            },
-                        ),
-                    )
-                }
-                add(
-                    CouiFloatingToolbarItem(
-                        value = ImmersiveToolbarAction.DOWNLOAD,
-                        label = stringResource(
-                            if (currentPageDownloaded) R.string.detail_action_downloaded
-                            else if (player != null) R.string.ugoira_save else R.string.viewer_save,
-                        ),
-                        icon = if (currentPageDownloaded) LucideThin.Check else LucideThin.Download,
-                        iconTint = if (currentPageDownloaded) accent else null,
-                    ),
-                )
-                if (isNumericArtworkId && onOpenComments != null) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = ImmersiveToolbarAction.COMMENTS,
-                            label = stringResource(R.string.viewer_comments),
-                            icon = LucideThin.MessageCircle,
-                        ),
-                    )
-                }
-                if (artworkUrl != null) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = ImmersiveToolbarAction.SHARE,
-                            label = stringResource(R.string.detail_action_share),
-                            icon = CouiIcons.Outlined.Share,
-                        ),
-                    )
-                }
-                if (isNumericArtworkId && onOpenDetail != null) {
-                    add(
-                        CouiFloatingToolbarItem(
-                            value = ImmersiveToolbarAction.DETAIL,
-                            label = stringResource(R.string.viewer_open_detail),
-                            icon = CouiIcons.Outlined.Info,
-                        ),
-                    )
-                }
-            }
-            if (toolbarItems.isNotEmpty()) {
-                FloatingToolbar(
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    items = toolbarItems,
-                    visible = showChrome && !pull.active,
-                    backdrop = backdrop,
-                    dark = effectiveDarkChrome,
-                    onItemClick = { action ->
-                        when (action) {
-                            ImmersiveToolbarAction.FAVORITE -> toggleFavorite()
-                            ImmersiveToolbarAction.DOWNLOAD -> saveCurrent()
-                            ImmersiveToolbarAction.COMMENTS -> onOpenComments?.invoke(
-                                if (detail?.illustType == 1) "manga" else "illust",
-                                detail?.userId?.takeIf { it.isNotBlank() },
-                                detail?.commentsDisabled == true,
-                            )
-                            ImmersiveToolbarAction.SHARE -> artworkUrl?.let { url ->
-                                val text = shareText ?: url
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, text)
-                                }
-                                context.startActivity(Intent.createChooser(send, null))
+        if (activeToolbarVisible && Build.VERSION.SDK_INT >= 34) {
+            ViewerFloatingToolbarDock(
+                items = toolbarItems,
+                position = toolbarPosition,
+                visible = showChrome && !pull.active,
+                backdrop = backdrop,
+                dark = effectiveDarkChrome,
+                onItemClick = { action ->
+                    when (action) {
+                        ViewerToolbarAction.FAVORITE -> toggleFavorite()
+                        ViewerToolbarAction.DOWNLOAD -> saveCurrent()
+                        ViewerToolbarAction.DOWNLOAD_ALL -> saveAll()
+                        ViewerToolbarAction.COMMENTS -> onOpenComments?.invoke(
+                            if (detail?.illustType == 1) "manga" else "illust",
+                            detail?.userId?.takeIf { it.isNotBlank() },
+                            detail?.commentsDisabled == true,
+                        )
+                        ViewerToolbarAction.SHARE -> artworkUrl?.let { url ->
+                            val text = shareText ?: url
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
                             }
-                            ImmersiveToolbarAction.DETAIL -> onOpenDetail?.invoke()
+                            context.startActivity(Intent.createChooser(send, null))
                         }
-                    },
-                )
-            }
+                        ViewerToolbarAction.COPY_LINK -> artworkUrl?.let { url ->
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("pixiv", url))
+                            Toast.makeText(
+                                context,
+                                resources.getString(R.string.detail_link_copied),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                        ViewerToolbarAction.OPEN_BROWSER -> artworkUrl?.let { openExternalUrl(context, it) }
+                        ViewerToolbarAction.VIEW_MODE -> switchMode()
+                        ViewerToolbarAction.CANVAS_BG -> canvasMode = when (canvasMode) {
+                            ViewerCanvasMode.THEME -> ViewerCanvasMode.BLACK
+                            ViewerCanvasMode.BLACK -> ViewerCanvasMode.CHECKERBOARD
+                            ViewerCanvasMode.CHECKERBOARD -> ViewerCanvasMode.THEME
+                        }
+                        ViewerToolbarAction.DETAIL -> onOpenDetail?.invoke()
+                        ViewerToolbarAction.MANGA_PAGES,
+                        ViewerToolbarAction.MANGA_SETTINGS,
+                        -> Unit
+                    }
+                },
+            )
         }
     }
 }

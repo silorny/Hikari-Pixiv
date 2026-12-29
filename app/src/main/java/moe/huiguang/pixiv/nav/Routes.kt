@@ -30,6 +30,7 @@ sealed interface Route {
     data object TranslationProfiles : Route
     data class TranslationEditor(val profileId: String = "") : Route
     data object AutomationSettings : Route
+    data object ViewerToolbarSettings : Route
     data object ContentFilter : Route
     data object QualitySettings : Route
     data object ShareFormat : Route
@@ -40,6 +41,7 @@ sealed interface Route {
     data object NotificationSettings : Route
     data object StorageManagement : Route
     data object WebDavSync : Route
+    data object NetworkSettings : Route
     data object History : Route
     data object Bookmarks : Route
     data class TagBookmarks(val initialTab: Int = 0) : Route
@@ -76,6 +78,15 @@ sealed interface Route {
     data class ProfileList(val uid: String, val kind: String) : Route
     data class UserBookmarks(val uid: String) : Route
 
+    // FANBOX pages.
+    data object FanboxHome : Route
+    data object FanboxSettings : Route
+    data object FanboxHistory : Route
+    data class FanboxCreator(val creatorId: String) : Route
+    data class FanboxPost(val postId: String) : Route
+    data class FanboxComments(val postId: String, val creatorId: String = "") : Route
+    data class FanboxImageViewer(val galleryId: String, val page: Int) : Route
+
     companion object {
         val tabs: List<Route> = listOf(Home, Search, Profile)
 
@@ -107,6 +118,7 @@ object RouteCodec {
         Route.TranslationProfiles -> "translationprofiles"
         is Route.TranslationEditor -> "translationeditor|${encodeComponent(route.profileId)}"
         Route.AutomationSettings -> "automationsettings"
+        Route.ViewerToolbarSettings -> "viewertoolbarsettings"
         Route.ContentFilter -> "contentfilter"
         Route.QualitySettings -> "qualitysettings"
         Route.ShareFormat -> "shareformat"
@@ -117,6 +129,7 @@ object RouteCodec {
         Route.NotificationSettings -> "notificationsettings"
         Route.StorageManagement -> "storagemanagement"
         Route.WebDavSync -> "webdavsync"
+        Route.NetworkSettings -> "networksettings"
         Route.History -> "history"
         Route.Bookmarks -> "bookmarks"
         is Route.TagBookmarks -> "tagbookmarks|${route.initialTab.coerceIn(0, 1)}"
@@ -149,6 +162,17 @@ object RouteCodec {
         is Route.Pixivision -> "pixivision|${encodeComponent(route.id)}"
         is Route.ProfileList -> "profilelist|${encodeComponent(route.uid)}|${encodeComponent(route.kind)}"
         is Route.UserBookmarks -> "userbookmarks|${encodeComponent(route.uid)}"
+        Route.FanboxHome -> "fanboxhome"
+        Route.FanboxSettings -> "fanboxsettings"
+        Route.FanboxHistory -> "fanboxhistory"
+        is Route.FanboxCreator -> "fanboxcreator|${encodeComponent(route.creatorId)}"
+        is Route.FanboxPost -> "fanboxpost|${encodeComponent(route.postId)}"
+        is Route.FanboxComments -> if (route.creatorId.isNotBlank()) {
+            "fanboxcomments|${encodeComponent(route.postId)}|${encodeComponent(route.creatorId)}"
+        } else {
+            "fanboxcomments|${encodeComponent(route.postId)}"
+        }
+        is Route.FanboxImageViewer -> "fanboxviewer|${encodeComponent(route.galleryId)}|${route.page.coerceAtLeast(0)}"
     }
 
     fun decode(raw: String): Route? {
@@ -169,6 +193,7 @@ object RouteCodec {
                 Route.TranslationEditor(decodeComponent(it))
             }
             "automationsettings" -> Route.AutomationSettings
+            "viewertoolbarsettings" -> Route.ViewerToolbarSettings
             "contentfilter" -> Route.ContentFilter
             "qualitysettings" -> Route.QualitySettings
             "shareformat" -> Route.ShareFormat
@@ -179,6 +204,7 @@ object RouteCodec {
             "notificationsettings" -> Route.NotificationSettings
             "storagemanagement" -> Route.StorageManagement
             "webdavsync" -> Route.WebDavSync
+            "networksettings" -> Route.NetworkSettings
             "history" -> Route.History
             "bookmarks" -> Route.Bookmarks
             "tagbookmarks" -> when (parts.size) {
@@ -321,6 +347,46 @@ object RouteCodec {
             } else {
                 null
             }
+            "fanboxhome" -> if (parts.size == 1) Route.FanboxHome else null
+            "fanboxsettings" -> if (parts.size == 1) Route.FanboxSettings else null
+            "fanboxhistory" -> if (parts.size == 1) Route.FanboxHistory else null
+            "fanboxcreator" -> if (parts.size == 2) {
+                val creatorId = decodeComponent(parts[1])
+                if (isValidFanboxCreatorId(creatorId)) Route.FanboxCreator(creatorId) else null
+            } else {
+                null
+            }
+            "fanboxpost" -> if (parts.size == 2) {
+                val postId = decodeComponent(parts[1])
+                if (isNumericId(postId)) Route.FanboxPost(postId) else null
+            } else {
+                null
+            }
+            "fanboxcomments" -> when (parts.size) {
+                2 -> {
+                    val postId = decodeComponent(parts[1])
+                    if (isNumericId(postId)) Route.FanboxComments(postId) else null
+                }
+                3 -> {
+                    val postId = decodeComponent(parts[1])
+                    val creatorId = decodeComponent(parts[2])
+                    if (isNumericId(postId) && isValidFanboxCreatorId(creatorId)) {
+                        Route.FanboxComments(postId, creatorId)
+                    } else {
+                        null
+                    }
+                }
+                else -> null
+            }
+            "fanboxviewer" -> if (parts.size == 3) {
+                val galleryId = decodeComponent(parts[1])
+                val page = parts[2].toIntOrNull()?.takeIf { it >= 0 }
+                val validId = galleryId.isNotEmpty() && galleryId.length <= 80 &&
+                    galleryId.all { it.isLetterOrDigit() || it == '_' || it == '-' }
+                if (validId && page != null) Route.FanboxImageViewer(galleryId, page) else null
+            } else {
+                null
+            }
             else -> null
         }
     }
@@ -366,6 +432,10 @@ object RouteCodec {
         value.isNotEmpty() && value.length <= 64 &&
             value.all { it.isLetterOrDigit() || it == ':' || it == '-' || it == '_' || it == '.' }
 
+    private fun isValidFanboxCreatorId(value: String): Boolean =
+        value.isNotEmpty() && value.length <= 64 &&
+            value.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' }
+
     private fun encodeComponent(value: String): String =
         java.net.URLEncoder.encode(value, "UTF-8")
 
@@ -392,6 +462,10 @@ internal fun SearchIntent.toRoute(
     is SearchIntent.Series -> Route.Series(kind, seriesId, "")
 
     is SearchIntent.Pixivision -> Route.Pixivision(id)
+
+    is SearchIntent.FanboxCreator -> Route.FanboxCreator(creatorId)
+
+    is SearchIntent.FanboxPost -> Route.FanboxPost(postId)
 
     is SearchIntent.Text -> {
         recordHistory?.invoke(query, mode)

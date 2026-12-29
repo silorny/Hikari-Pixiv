@@ -42,6 +42,8 @@ import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.store.ImmersiveViewingMask
 import moe.huiguang.pixiv.data.store.SettingsStore
+import moe.huiguang.pixiv.design.components.NavigationItem
+import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.SwitchSettingItem
 import moe.huiguang.pixiv.design.components.touchAction
 
@@ -53,6 +55,7 @@ import moe.huiguang.pixiv.design.components.touchAction
 fun AutomationSettingsScreen(
     settings: SettingsStore,
     onBack: () -> Unit,
+    onOpenViewerToolbarSettings: () -> Unit = {},
 ) {
     val state by settings.state.collectAsState()
 
@@ -212,6 +215,24 @@ fun AutomationSettingsScreen(
                         )
                         settings.setImmersiveViewingMask(next)
                     },
+                )
+            }
+            Divider()
+            NavigationItem(
+                onClick = onOpenViewerToolbarSettings,
+                trailing = { NextChevron() },
+                summary = {
+                    Text(
+                        text = stringResource(R.string.settings_viewer_toolbar_summary),
+                        kind = CouiTextKind.ItemSummary,
+                        color = colors.summary,
+                    )
+                },
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_viewer_toolbar),
+                    kind = CouiTextKind.ItemTitle,
+                    color = colors.title,
                 )
             }
         }

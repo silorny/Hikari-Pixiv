@@ -439,6 +439,17 @@ private fun floorMod(value: Int, modulus: Int): Int {
     return if (rem < 0) rem + modulus else rem
 }
 
+/** Use the generated lower scene, not the application's theme, for floating chrome. */
+internal fun artworkDockIsDark(seed: Int): Boolean {
+    val scene = buildSceneSpec(seed)
+    val color = when (scene.archetype) {
+        CompositionArchetype.LAKESIDE_REFLECTION, CompositionArchetype.COASTAL_HORIZON -> scene.palette.waterBottom
+        CompositionArchetype.CLOUD_SEA_PEAKS -> scene.palette.cloudBody
+        CompositionArchetype.ROLLING_HILLS_BEAMS -> scene.palette.mountainNear
+    }
+    return isDarkBackdrop(color)
+}
+
 private fun buildSceneSpec(seed: Int): ArtworkSceneSpec {
     val palette = ANIME_PALETTES[floorMod(seed, ANIME_PALETTES.size)]
     val rng = Random(mixSeed(seed))

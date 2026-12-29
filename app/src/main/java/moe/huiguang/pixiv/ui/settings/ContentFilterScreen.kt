@@ -71,6 +71,7 @@ import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.model.RecommendQualityLevel
+import moe.huiguang.pixiv.data.net.FanboxApi
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.store.ContentFilterPolicy
 import moe.huiguang.pixiv.data.store.HomeRecommendSource
@@ -109,6 +110,7 @@ internal class PendingUnblocks(private val commit: (Set<String>) -> Unit) : View
 fun ContentFilterScreen(
     settings: SettingsStore,
     api: PixivApi,
+    fanboxApi: FanboxApi? = null,
     onBack: () -> Unit,
 ) {
     val state by settings.state.collectAsState()
@@ -333,6 +335,7 @@ fun ContentFilterScreen(
         activeUserId = session?.userId,
         api = api,
         settings = settings,
+        fanboxApi = fanboxApi,
         autoEnableR18Recommend = pendingWebBindAction == PendingWebBindAction.ENABLE_R18_RECOMMEND,
         onBoundSuccess = {
             if (pendingWebBindAction == PendingWebBindAction.SELECT_WEB_SOURCE) {

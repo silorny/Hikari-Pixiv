@@ -5,6 +5,9 @@
  */
 package moe.huiguang.pixiv.data.search
 
+import moe.huiguang.pixiv.data.model.FanboxLinkTarget
+import moe.huiguang.pixiv.data.model.parseFanboxUrl
+
 /**
  * What the single search box should do with its input.
  *
@@ -28,17 +31,24 @@ sealed interface SearchIntent {
     /** A Pixivision article URL. */
     data class Pixivision(val id: String) : SearchIntent
 
+    /** A FANBOX creator URL (`https://artist.fanbox.cc` or `https://www.fanbox.cc/@artist`). */
+    data class FanboxCreator(val creatorId: String) : SearchIntent
+
+    /** A FANBOX post URL (`https://artist.fanbox.cc/posts/123`). */
+    data class FanboxPost(val postId: String, val creatorId: String? = null) : SearchIntent
+
     /** Free text: title / caption / tag search. */
     data class Text(val query: String) : SearchIntent
 }
 
 /**
  * Parses the lookup box by delegating Pixiv URL, custom scheme, and shorthand
- * recognition to [ExternalPixivLinkParser].
+ * recognition to [ExternalPixivLinkParser], and official FANBOX URLs to [parseFanboxUrl].
  */
 object SearchIntentParser {
 
     private val digits = Regex("^\\d{1,12}$")
+    private val urlTokenRegex = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
 
     fun parse(raw: String?): SearchIntent? {
         val text = raw?.trim().orEmpty()
@@ -46,6 +56,23 @@ object SearchIntentParser {
         if (digits.matches(text)) return SearchIntent.Direct(SearchIntent.Kind.AUTO, text)
 
         val lower = text.lowercase()
+        if (lower.contains("fanbox.cc")) {
+            val fanboxTarget = parseFanboxUrl(text)
+                ?: urlTokenRegex.findAll(text)
+                    .mapNotNull { match ->
+                        parseFanboxUrl(match.value.trimEnd('.', ',', ';', '!', '?', '"', '\'', ')', ']', '>'))
+                    }
+                    .firstOrNull()
+            if (fanboxTarget != null) {
+                return when (fanboxTarget) {
+                    is FanboxLinkTarget.Creator -> SearchIntent.FanboxCreator(fanboxTarget.creatorId)
+                    is FanboxLinkTarget.Post -> SearchIntent.FanboxPost(
+                        postId = fanboxTarget.postId,
+                        creatorId = fanboxTarget.creatorId,
+                    )
+                }
+            }
+        }
         val hasDirectHint = lower.startsWith("pixiv://") ||
             lower.contains("pixiv.net") ||
             lower.contains("pixiv.me") ||

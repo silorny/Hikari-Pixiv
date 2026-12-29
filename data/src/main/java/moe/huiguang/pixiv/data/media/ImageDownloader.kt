@@ -45,6 +45,7 @@ class ImageDownloader(
     private val client: OkHttpClient = PixivApi().client,
     val ugoira: UgoiraSource = UgoiraSource(PixivApi()),
     private val downloadTreeUriProvider: () -> String = { "" },
+    private val allowMediaUrl: (String) -> Boolean = Companion::isAllowedMediaUrl,
 ) {
     suspend fun saveGif(
         context: Context,
@@ -127,7 +128,11 @@ class ImageDownloader(
         onProgress: (deltaBytes: Long, bytesRead: Long, contentLength: Long) -> Unit = { _, _, _ -> },
     ): DownloadSavedFile = withContext(Dispatchers.IO) {
         val job = currentCoroutineContext()
-        ResumableTransfer(partsDir, url, DownloadSecurity.MAX_IMAGE_FILE_BYTES).publish(client, onProgress) { file ->
+        ResumableTransfer(partsDir, url, DownloadSecurity.MAX_IMAGE_FILE_BYTES).publish(
+            client = client,
+            progress = onProgress,
+            allowMediaUrl = allowMediaUrl,
+        ) { file ->
             job.ensureActive()
             val mime = mimeOf(fileName)
             val digest = MessageDigest.getInstance("SHA-256")

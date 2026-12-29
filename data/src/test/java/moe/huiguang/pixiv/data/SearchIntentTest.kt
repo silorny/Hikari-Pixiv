@@ -123,6 +123,23 @@ class SearchIntentTest {
     }
 
     @Test
+    fun `fanbox creator and post urls resolve directly`() {
+        assertEquals(
+            SearchIntent.FanboxCreator("artist_01"),
+            SearchIntentParser.parse("https://artist_01.fanbox.cc/"),
+        )
+        assertEquals(
+            SearchIntent.FanboxCreator("artist"),
+            SearchIntentParser.parse("https://www.fanbox.cc/@artist"),
+        )
+        assertEquals(
+            SearchIntent.FanboxPost("12986267", "reoenl"),
+            SearchIntentParser.parse("Check https://reoenl.fanbox.cc/posts/12986267!"),
+        )
+        assertTrue(SearchIntentParser.parse("https://www.fanbox.cc/") is SearchIntent.Text)
+    }
+
+    @Test
     fun `explicit uid shorthands resolve to author`() {
         assertEquals(SearchIntent.Direct(SearchIntent.Kind.AUTHOR, "3215185"), SearchIntentParser.parse("uid:3215185"))
         assertEquals(SearchIntent.Direct(SearchIntent.Kind.AUTHOR, "3215185"), SearchIntentParser.parse("UID 3215185"))

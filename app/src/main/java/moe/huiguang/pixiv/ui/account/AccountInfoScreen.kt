@@ -127,6 +127,7 @@ fun AccountInfoScreen(
     api: PixivApi,
     profileCache: SelfProfileCache,
     coverCache: AccountCoverCache? = null,
+    fanboxApi: moe.huiguang.pixiv.data.net.FanboxApi? = null,
     onBack: () -> Unit,
     onOpenLogin: () -> Unit,
 ) {
@@ -681,6 +682,7 @@ fun AccountInfoScreen(
         activeUserId = account?.userId,
         api = api,
         settings = settings,
+        fanboxApi = fanboxApi,
         autoEnableR18Recommend = false,
         onBoundSuccess = {
             Toast.makeText(

@@ -427,7 +427,9 @@ fun SearchResultsScreen(
 
             is SearchIntent.Direct,
             is SearchIntent.Series,
-            is SearchIntent.Pixivision -> {
+            is SearchIntent.Pixivision,
+            is SearchIntent.FanboxCreator,
+            is SearchIntent.FanboxPost -> {
                 tokenizedState.initFromExisting(activeQuery, activeMode)
                 onOpenRoute(intent.toRoute(resolvedMode))
             }

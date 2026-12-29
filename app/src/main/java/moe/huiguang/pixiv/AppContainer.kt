@@ -37,10 +37,14 @@ import moe.huiguang.pixiv.data.media.DownloadWorkRequest
 import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.NovelBlocks
+import moe.huiguang.pixiv.data.net.DirectNetworkSupport
+import moe.huiguang.pixiv.data.net.FanboxApi
+import moe.huiguang.pixiv.data.net.FanboxExchangeRateClient
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.PixivOAuthClient
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.net.WebDavClient
+import okhttp3.Call
 import moe.huiguang.pixiv.data.sync.WebDavSyncEngine
 import moe.huiguang.pixiv.data.repo.EngagementEvent
 import moe.huiguang.pixiv.data.repo.EngagementKind
@@ -62,6 +66,9 @@ import moe.huiguang.pixiv.notifications.PixivNotificationPollWorker
 import moe.huiguang.pixiv.storage.StorageUsageInspector
 import moe.huiguang.pixiv.ui.bookmarks.BookmarksCache
 import moe.huiguang.pixiv.ui.detail.ArtworkCache
+import moe.huiguang.pixiv.ui.fanbox.FanboxGalleryCache
+import moe.huiguang.pixiv.ui.fanbox.FanboxPostWebBridge
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import moe.huiguang.pixiv.ui.novel.NovelCache
 import moe.huiguang.pixiv.ui.profile.AccountCoverCache
 import moe.huiguang.pixiv.ui.profile.SelfProfileCache
@@ -83,10 +90,11 @@ class AppContainer(context: Context) {
     private val mainStore = CookieEncryptingKeyValueStore(SharedPreferencesStore(mainPrefs))
 
     val settings: SettingsStore = SettingsStore(mainStore)
+    val directNetwork: DirectNetworkSupport = DirectNetworkSupport { settings.current.directNetworkConfig }
     val reading: ReadingStore = ReadingStore(SharedPreferencesStore(readingPrefs))
     val mangaProgress: MangaProgressStore = MangaProgressStore(SharedPreferencesStore(readingPrefs))
 
-    val oauthClient: PixivOAuthClient = PixivOAuthClient()
+    val oauthClient: PixivOAuthClient = PixivOAuthClient(directNetwork = directNetwork)
     val api: PixivApi = PixivApi(
         debugLogging = BuildConfig.DEBUG,
         oauthClient = oauthClient,
@@ -96,6 +104,17 @@ class AppContainer(context: Context) {
         },
         includeWebR18InRecommendProvider = { settings.current.showR18InRecommend },
         homeRecommendSourceProvider = { settings.current.homeRecommendSource },
+        directNetwork = directNetwork,
+    )
+    val fanboxApi: FanboxApi = FanboxApi(
+        sessionCookieProvider = { settings.peekFanboxCookie() },
+        directNetwork = directNetwork,
+    )
+    /** Strictly isolated zero-cookie FX client for optional daily JPY price conversion. */
+    val fanboxExchangeRates: FanboxExchangeRateClient = FanboxExchangeRateClient()
+    val fanboxPostWebBridge: FanboxPostWebBridge = FanboxPostWebBridge(
+        context = app,
+        sessionCookieProvider = { settings.peekFanboxCookie() },
     )
     val translation: TranslationService = TranslationService(
         tagEdits = TagNameEdits(SharedPreferencesStore(app.getSharedPreferences("tag_name_edits", Context.MODE_PRIVATE))),
@@ -109,6 +128,28 @@ class AppContainer(context: Context) {
         appScope.launch { runCatching { translation.flushCache() } }
     }
 
+    suspend fun refreshFanboxExchangeRates(force: Boolean = false): moe.huiguang.pixiv.data.model.FanboxExchangeRates? {
+        val current = settings.current
+        if (!force && current.fanboxFxRatesJson.isNotBlank() &&
+            System.currentTimeMillis() - current.fanboxFxFetchedAtMs < FanboxExchangeRateClient.CACHE_TTL_MS
+        ) {
+            return FanboxExchangeRateClient.decodeRatesJson(
+                rawJson = current.fanboxFxRatesJson,
+                dateLabel = current.fanboxFxDate,
+                fetchedAtMs = current.fanboxFxFetchedAtMs,
+                source = current.fanboxFxSource,
+            )
+        }
+        val fetched = runCatching { fanboxExchangeRates.fetchLatestJpyRates() }.getOrNull() ?: return null
+        settings.saveFanboxFxCache(
+            dateLabel = fetched.dateLabel,
+            fetchedAtMs = fetched.fetchedAtMs,
+            ratesJson = FanboxExchangeRateClient.encodeRatesJson(fetched),
+            source = fetched.source,
+        )
+        return fetched
+    }
+
     val downloads: ImageDownloader = ImageDownloader(
         client = api.client,
         ugoira = moe.huiguang.pixiv.data.media.UgoiraSource(api) {
@@ -116,6 +157,18 @@ class AppContainer(context: Context) {
         },
         downloadTreeUriProvider = { settings.current.downloadTreeUri },
     )
+    /** Strictly isolated downloader for FANBOX media using [fanboxApi]'s client and host allowlist. */
+    val fanboxDownloads: ImageDownloader = ImageDownloader(
+        client = fanboxApi.client,
+        ugoira = moe.huiguang.pixiv.data.media.UgoiraSource(api),
+        downloadTreeUriProvider = { settings.current.downloadTreeUri },
+        allowMediaUrl = { rawUrl ->
+            val parsed = rawUrl.toHttpUrlOrNull()
+            parsed != null && FanboxApi.isAllowedOutboundHost(parsed.host, parsed.isHttps)
+        },
+    )
+    /** Bounded in-memory LRU cache for multi-image FANBOX gallery viewer sessions. */
+    val fanboxGalleryCache: FanboxGalleryCache = FanboxGalleryCache()
     val downloadManager: DownloadManager
 
     /** Keeps the last few search result pages so rotation never refetches them. */
@@ -164,10 +217,22 @@ class AppContainer(context: Context) {
     /** Coordinates OAuth2 `pixiv://account/login` callbacks back to [moe.huiguang.pixiv.ui.login.LoginScreen]. */
     val oauthCallbackRelay: OAuthCallbackRelay = OAuthCallbackRelay()
 
-    /** Coil shares the API client, which is what makes `i.pximg.net` accept us. */
+    private val imageCallFactory: Call.Factory = Call.Factory { request ->
+        val targetClient = if (FanboxApi.isFanboxMediaHost(request.url.host)) {
+            fanboxApi.client
+        } else {
+            api.client
+        }
+        targetClient.newCall(request)
+    }
+
+    /**
+     * Coil routes `fanbox.cc` / `*.fanbox.cc` media through [fanboxApi] and all other hosts
+     * (including `i.pximg.net`) through [api] for strict Cookie isolation.
+     */
     val imageLoader: ImageLoader = ImageLoader.Builder(app)
         .components {
-            add(OkHttpNetworkFetcherFactory(callFactory = { api.client }))
+            add(OkHttpNetworkFetcherFactory(callFactory = { imageCallFactory }))
         }
         .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(6))
         .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(2))
@@ -210,6 +275,10 @@ class AppContainer(context: Context) {
     )
 
     init {
+        fanboxApi.postInfoWebFallback = { postId -> fanboxPostWebBridge.fetchPostInfo(postId) }
+        if (BuildConfig.DEBUG) {
+            fanboxApi.debugLogger = { msg -> android.util.Log.d("FanboxApi", msg) }
+        }
         settings.onSessionInvalidated = { invalidatedUid ->
             if (!invalidatedUid.isNullOrBlank()) {
                 accountCoverCache.clear(invalidatedUid)
@@ -273,6 +342,44 @@ class AppContainer(context: Context) {
                     api.clearPaginationCaches()
                     artworkCache.clear()
                     novelCache.clear()
+                }
+        }
+        appScope.launch {
+            settings.state
+                .map { it.directNetworkConfig }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    directNetwork.clearDnsCache()
+                    api.evictConnections()
+                    oauthClient.evictConnections()
+                    fanboxApi.evictConnections()
+                }
+        }
+        appScope.launch {
+            settings.state
+                .map { it.hasFanboxSession }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    fanboxApi.clearCaches()
+                    fanboxApi.evictConnections()
+                    fanboxPostWebBridge.resetSession()
+                }
+        }
+        appScope.launch {
+            settings.state
+                .map { it.fanboxCurrencyConvertEnabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    if (enabled) {
+                        val s = settings.current
+                        val stale = System.currentTimeMillis() - s.fanboxFxFetchedAtMs >= FanboxExchangeRateClient.CACHE_TTL_MS ||
+                            s.fanboxFxRatesJson.isBlank()
+                        if (stale) {
+                            refreshFanboxExchangeRates()
+                        }
+                    }
                 }
         }
         appScope.launch {
@@ -394,6 +501,8 @@ class AppContainer(context: Context) {
 
     private fun clearFeedAndMemoryCaches() {
         api.clearSeriesCache()
+        fanboxApi.clearCaches()
+        fanboxGalleryCache.clear()
         selfProfileCache.clear()
         bookmarksCache.clear()
         pendingCover.clear()
@@ -420,6 +529,10 @@ class AppContainer(context: Context) {
         api.clearSeriesCache()
         api.clearPaginationCaches()
         api.clearWebR18SessionExpired()
+        fanboxApi.clearCaches()
+        fanboxApi.evictConnections()
+        fanboxPostWebBridge.resetSession()
+        fanboxGalleryCache.clear()
         selfProfileCache.clear()
         bookmarksCache.clear()
         pendingCover.clear()
@@ -495,6 +608,10 @@ class AppContainer(context: Context) {
         api.clearSeriesCache()
         api.clearPaginationCaches()
         api.clearWebR18SessionExpired()
+        fanboxApi.clearCaches()
+        fanboxApi.evictConnections()
+        fanboxPostWebBridge.resetSession()
+        fanboxGalleryCache.clear()
         selfProfileCache.clear()
         accountCoverCache.clearAll()
         bookmarksCache.clear()

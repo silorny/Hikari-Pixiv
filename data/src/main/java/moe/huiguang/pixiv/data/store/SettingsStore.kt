@@ -12,6 +12,7 @@ import moe.huiguang.pixiv.data.media.DownloadFolderRule
 import moe.huiguang.pixiv.data.media.DownloadHistoryRecord
 import moe.huiguang.pixiv.data.media.TrustedDownloadManifestEntry
 import moe.huiguang.pixiv.data.media.VerifiedFileFingerprint
+import moe.huiguang.pixiv.data.model.FanboxCurrency
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.NovelDetail
 import moe.huiguang.pixiv.data.model.RecommendFilterConfig
@@ -23,6 +24,9 @@ import moe.huiguang.pixiv.data.model.SearchMode
 import moe.huiguang.pixiv.data.model.SearchRatingFilter
 import moe.huiguang.pixiv.data.model.SearchSortOrder
 import moe.huiguang.pixiv.data.model.normalizeHistoryTimestamp
+import moe.huiguang.pixiv.data.net.DirectDohProvider
+import moe.huiguang.pixiv.data.net.DirectNetworkConfig
+import moe.huiguang.pixiv.data.net.FanboxApi
 import moe.huiguang.pixiv.data.net.OAuthTokenResponse
 import moe.huiguang.pixiv.data.net.Session
 import moe.huiguang.pixiv.data.net.SessionHolder
@@ -301,7 +305,10 @@ data class SettingsState(
     val waterfallQuality: ImageQuality = ImageQuality.LOW,
     val listQuality: ImageQuality = ImageQuality.MEDIUM,
     val detailQuality: ImageQuality = ImageQuality.MEDIUM,
-    val viewerQuality: ImageQuality = ImageQuality.ORIGINAL,
+    val illustViewerQuality: ImageQuality = ImageQuality.HIGH,
+    val mangaViewerQuality: ImageQuality = ImageQuality.HIGH,
+    val mangaPreloadPages: Int = 0,
+    val showFanboxEntry: Boolean = true,
     val touchHaptics: Boolean = true,
     val bottomBarScrollToTop: Boolean = true,
     val language: AppLanguage = AppLanguage.SYSTEM,
@@ -345,6 +352,7 @@ data class SettingsState(
     val notifFollowingWorks: Boolean = true,
     val notifSeriesUpdates: Boolean = true,
     val notifPixivision: Boolean = true,
+    val notifFanboxFollowingPosts: Boolean = true,
     val notifDownload: Boolean = true,
     val notifAppUpdate: Boolean = true,
     val notifPollIntervalMinutes: Int = SettingsStore.DEFAULT_NOTIF_POLL_INTERVAL_MINUTES,
@@ -391,6 +399,12 @@ data class SettingsState(
     val preferPixivOfficialTranslation: Boolean = true,
     val translationFallback: TranslationProvider = TranslationProvider.OFF,
     val immersiveViewingMask: Int = ImmersiveViewingMask.NONE,
+    val viewerToolbarNonImmersive: Boolean = false,
+    val viewerToolbarPosition: ViewerToolbarPosition = ViewerToolbarPosition.BOTTOM,
+    val viewerTrayOrder: List<ViewerToolbarAction> = emptyList(),
+    val viewerToolbarActions: List<ViewerToolbarAction> = ViewerToolbarAction.DEFAULT_ILLUST_ACTIONS,
+    val mangaTrayOrder: List<ViewerToolbarAction> = emptyList(),
+    val mangaToolbarActions: List<ViewerToolbarAction> = ViewerToolbarAction.DEFAULT_MANGA_ACTIONS,
     val webdavServerUrl: String = "",
     val webdavUsername: String = "",
     val webdavPassword: String = "",
@@ -401,6 +415,25 @@ data class SettingsState(
     val webdavLastSyncAt: Long = 0L,
     val webdavLastSyncSummary: String = "",
     val tagHeaderStyle: TagHeaderStyle = TagHeaderStyle.MAGAZINE_HERO,
+    val directAccessEnabled: Boolean = false,
+    val directSniBypass: Boolean = true,
+    val directDohProvider: DirectDohProvider = DirectDohProvider.DNSPOD,
+    val directCustomDohUrl: String = "",
+    val directImageMirrorHost: String = "",
+    val directCustomHostsRaw: String = "",
+    val hasFanboxSession: Boolean = false,
+    val fanboxMergePixivFollowing: Boolean = true,
+    val fanboxShowRecommended: Boolean = true,
+    val fanboxHideR18: Boolean = false,
+    val fanboxShowPostComments: Boolean = true,
+    val fanboxCurrencyConvertEnabled: Boolean = false,
+    val fanboxTargetCurrency: FanboxCurrency = FanboxCurrency.CNY,
+    val fanboxFxDate: String = "",
+    val fanboxFxFetchedAtMs: Long = 0L,
+    val fanboxFxRatesJson: String = "",
+    val fanboxFxSource: String = "",
+    val fanboxSearchHistory: List<String> = emptyList(),
+    val fanboxHistory: List<HistoryEntry> = emptyList(),
     val reader: ReaderStyle = ReaderStyle(),
 ) {
     val immersiveViewing: Boolean
@@ -445,9 +478,20 @@ data class SettingsState(
     val recommendFilter: RecommendFilterConfig
         get() = RecommendFilterConfig(level = recommendQuality, hideBookmarked = hideBookmarkedInRecommend)
     val anyPixivNotificationEnabled: Boolean
-        get() = notifFollowedYou || notifMyPixivApproved || notifFollowingWorks || notifSeriesUpdates || notifPixivision
+        get() = notifFollowedYou || notifMyPixivApproved || notifFollowingWorks || notifSeriesUpdates || notifPixivision || notifFanboxFollowingPosts
     val requiresSignedInNotificationPoll: Boolean
         get() = notifFollowedYou || notifMyPixivApproved || notifFollowingWorks || notifSeriesUpdates
+    val requiresFanboxNotificationPoll: Boolean
+        get() = notifFanboxFollowingPosts
+    val directNetworkConfig: DirectNetworkConfig
+        get() = DirectNetworkConfig(
+            enabled = directAccessEnabled,
+            sniBypassEnabled = directSniBypass,
+            dohProvider = directDohProvider,
+            customDohUrl = directCustomDohUrl,
+            imageMirrorHost = directImageMirrorHost,
+            customHostsRaw = directCustomHostsRaw,
+        )
 }
 
 /**
@@ -742,7 +786,11 @@ class SettingsStore(private val store: KeyValueStore) {
                 history = loadHistoryFor(nextSession.userId),
             )
         } else {
+            if (_state.value.hasFanboxSession) {
+                clearFanboxHistory()
+            }
             clearActiveSessionKeys()
+            clearFanboxCookie()
             publishSession(null)
             _state.value = _state.value.copy(
                 session = null,
@@ -768,6 +816,12 @@ class SettingsStore(private val store: KeyValueStore) {
         }
         persistAccounts(nextAccounts)
         clearActiveSessionKeys()
+        if (nextAccounts.isEmpty()) {
+            if (_state.value.hasFanboxSession) {
+                clearFanboxHistory()
+            }
+            clearFanboxCookie()
+        }
         clearNotificationBaselines()
         publishSession(null)
         _state.value = _state.value.copy(
@@ -791,8 +845,12 @@ class SettingsStore(private val store: KeyValueStore) {
             }
         }
         uidsToClear.forEach(::removeHistoryFor)
+        if (_state.value.hasFanboxSession) {
+            clearFanboxHistory()
+        }
         store.remove(KEY_ACCOUNTS)
         clearActiveSessionKeys()
+        clearFanboxCookie()
         clearNotificationBaselines()
         publishSession(null)
         _state.value = _state.value.copy(
@@ -867,6 +925,184 @@ class SettingsStore(private val store: KeyValueStore) {
     fun setHomeRecommendSource(source: HomeRecommendSource) {
         store.putString(KEY_HOME_RECOMMEND_SOURCE, source.key)
         updatePreference("homeRecommendSource", _state.value.copy(homeRecommendSource = source))
+    }
+
+    // ---------------------------------------------------------------- fanbox
+
+    fun peekFanboxCookie(): String? =
+        store.getString(KEY_FANBOX_SESSION_COOKIE)?.takeIf { it.isNotBlank() }
+
+    @Synchronized
+    fun saveFanboxCookie(raw: String): Boolean {
+        val normalized = FanboxApi.normalizeSessionCookieInput(raw)
+        if (normalized.isBlank()) return false
+        store.putString(KEY_FANBOX_SESSION_COOKIE, normalized)
+        val saved = store.getString(KEY_FANBOX_SESSION_COOKIE) == normalized
+        if (saved) {
+            _state.value = _state.value.copy(hasFanboxSession = true)
+        }
+        return saved
+    }
+
+    @Synchronized
+    fun clearFanboxCookie() {
+        store.remove(KEY_FANBOX_SESSION_COOKIE)
+        _state.value = _state.value.copy(hasFanboxSession = false)
+    }
+
+    fun setFanboxMergePixivFollowing(enabled: Boolean) {
+        store.putBoolean(KEY_FANBOX_MERGE_PIXIV_FOLLOWING, enabled)
+        updatePreference("fanboxMergePixivFollowing", _state.value.copy(fanboxMergePixivFollowing = enabled))
+    }
+
+    fun setFanboxShowRecommended(enabled: Boolean) {
+        store.putBoolean(KEY_FANBOX_SHOW_RECOMMENDED, enabled)
+        updatePreference("fanboxShowRecommended", _state.value.copy(fanboxShowRecommended = enabled))
+    }
+
+    fun setFanboxHideR18(enabled: Boolean) {
+        store.putBoolean(KEY_FANBOX_HIDE_R18, enabled)
+        updatePreference("fanboxHideR18", _state.value.copy(fanboxHideR18 = enabled))
+    }
+
+    fun setFanboxShowPostComments(enabled: Boolean) {
+        store.putBoolean(KEY_FANBOX_SHOW_POST_COMMENTS, enabled)
+        updatePreference("fanboxShowPostComments", _state.value.copy(fanboxShowPostComments = enabled))
+    }
+
+    fun setFanboxCurrencyConvertEnabled(enabled: Boolean) {
+        store.putBoolean(KEY_FANBOX_CURRENCY_CONVERT_ENABLED, enabled)
+        updatePreference("fanboxCurrencyConvertEnabled", _state.value.copy(fanboxCurrencyConvertEnabled = enabled))
+    }
+
+    fun setFanboxTargetCurrency(currency: FanboxCurrency) {
+        store.putString(KEY_FANBOX_TARGET_CURRENCY, currency.code)
+        updatePreference("fanboxTargetCurrency", _state.value.copy(fanboxTargetCurrency = currency))
+    }
+
+    fun saveFanboxFxCache(
+        dateLabel: String,
+        fetchedAtMs: Long,
+        ratesJson: String,
+        source: String,
+    ) {
+        store.putString(KEY_FANBOX_FX_DATE, dateLabel)
+        store.putString(KEY_FANBOX_FX_FETCHED_AT_MS, fetchedAtMs.toString())
+        store.putString(KEY_FANBOX_FX_RATES_JSON, ratesJson)
+        store.putString(KEY_FANBOX_FX_SOURCE, source)
+        _state.value = _state.value.copy(
+            fanboxFxDate = dateLabel,
+            fanboxFxFetchedAtMs = fetchedAtMs,
+            fanboxFxRatesJson = ratesJson,
+            fanboxFxSource = source,
+        )
+    }
+
+    fun clearFanboxFxCache() {
+        store.remove(KEY_FANBOX_FX_DATE)
+        store.remove(KEY_FANBOX_FX_FETCHED_AT_MS)
+        store.remove(KEY_FANBOX_FX_RATES_JSON)
+        store.remove(KEY_FANBOX_FX_SOURCE)
+        _state.value = _state.value.copy(
+            fanboxFxDate = "",
+            fanboxFxFetchedAtMs = 0L,
+            fanboxFxRatesJson = "",
+            fanboxFxSource = "",
+        )
+    }
+
+    fun addFanboxSearchHistory(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        val next = (listOf(clean) + _state.value.fanboxSearchHistory.filterNot { it.equals(clean, ignoreCase = true) })
+            .take(MAX_FANBOX_SEARCH_HISTORY)
+        persistFanboxSearchHistory(next)
+        _state.value = _state.value.copy(fanboxSearchHistory = next)
+    }
+
+    fun removeFanboxSearchHistory(query: String) {
+        val next = _state.value.fanboxSearchHistory.filterNot { it == query }
+        persistFanboxSearchHistory(next)
+        _state.value = _state.value.copy(fanboxSearchHistory = next)
+    }
+
+    fun clearFanboxSearchHistory() {
+        store.remove(KEY_FANBOX_SEARCH_HISTORY)
+        _state.value = _state.value.copy(fanboxSearchHistory = emptyList())
+    }
+
+    /** Newest first, de-duplicated by (pid, kind), isolated from Pixiv browsing history. */
+    fun addFanboxHistory(entry: HistoryEntry) {
+        if (entry.pid.isBlank() || entry.title.isBlank()) return
+        val resolvedAt = normalizeHistoryTimestamp(entry.at).let {
+            if (it > 0L) it else System.currentTimeMillis()
+        }
+        val normalized = entry.copy(at = resolvedAt)
+        val next = (listOf(normalized) + _state.value.fanboxHistory.filterNot {
+            it.pid == normalized.pid && it.kind == normalized.kind
+        }).take(MAX_HISTORY)
+        store.putString(KEY_FANBOX_HISTORY, encodeHistory(next))
+        _state.value = _state.value.copy(fanboxHistory = next)
+    }
+
+    fun removeFanboxHistory(pid: String, kind: String) {
+        val next = _state.value.fanboxHistory.filterNot { it.pid == pid && it.kind == kind }
+        if (next.isEmpty()) store.remove(KEY_FANBOX_HISTORY)
+        else store.putString(KEY_FANBOX_HISTORY, encodeHistory(next))
+        _state.value = _state.value.copy(fanboxHistory = next)
+    }
+
+    fun clearFanboxHistory() {
+        store.remove(KEY_FANBOX_HISTORY)
+        _state.value = _state.value.copy(fanboxHistory = emptyList())
+    }
+
+    fun exportSyncFanboxHistory(): Pair<List<HistoryEntry>, List<String>> =
+        _state.value.fanboxHistory to _state.value.fanboxSearchHistory
+
+    fun applySyncFanboxHistory(
+        history: List<HistoryEntry>,
+        searchHistory: List<String>,
+        merge: Boolean,
+    ) {
+        val nextHistory = mergeHistoryEntries(
+            incoming = history,
+            existing = _state.value.fanboxHistory,
+            merge = merge,
+        )
+        val nextSearch = (if (merge) searchHistory + _state.value.fanboxSearchHistory else searchHistory)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .take(MAX_FANBOX_SEARCH_HISTORY)
+        if (nextHistory.isEmpty()) store.remove(KEY_FANBOX_HISTORY)
+        else store.putString(KEY_FANBOX_HISTORY, encodeHistory(nextHistory))
+        if (nextSearch.isEmpty()) store.remove(KEY_FANBOX_SEARCH_HISTORY)
+        else persistFanboxSearchHistory(nextSearch)
+        _state.value = _state.value.copy(
+            fanboxHistory = nextHistory,
+            fanboxSearchHistory = nextSearch,
+        )
+    }
+
+    private fun persistFanboxSearchHistory(list: List<String>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        store.putString(KEY_FANBOX_SEARCH_HISTORY, arr.toString())
+    }
+
+    private fun loadFanboxSearchHistory(): List<String> {
+        val raw = store.getString(KEY_FANBOX_SEARCH_HISTORY).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i, "").trim()
+                    if (item.isNotEmpty()) add(item)
+                }
+            }.take(MAX_FANBOX_SEARCH_HISTORY)
+        }.getOrElse { emptyList() }
     }
 
     private fun upsertAccount(list: List<StoredAccount>, account: StoredAccount): List<StoredAccount> {
@@ -990,9 +1226,39 @@ class SettingsStore(private val store: KeyValueStore) {
     }
 
     @Synchronized
+    fun setIllustViewerQuality(quality: ImageQuality) {
+        store.putString(KEY_ILLUST_VIEWER_QUALITY, quality.key)
+        updatePreference("illustViewerQuality", _state.value.copy(illustViewerQuality = quality))
+    }
+
+    @Synchronized
+    fun setMangaViewerQuality(quality: ImageQuality) {
+        store.putString(KEY_MANGA_VIEWER_QUALITY, quality.key)
+        updatePreference("mangaViewerQuality", _state.value.copy(mangaViewerQuality = quality))
+    }
+
+    @Synchronized
     fun setViewerQuality(quality: ImageQuality) {
         store.putString(KEY_VIEWER_QUALITY, quality.key)
-        updatePreference("viewerQuality", _state.value.copy(viewerQuality = quality))
+        store.putString(KEY_ILLUST_VIEWER_QUALITY, quality.key)
+        store.putString(KEY_MANGA_VIEWER_QUALITY, quality.key)
+        updatePreference(
+            "viewerQuality",
+            _state.value.copy(illustViewerQuality = quality, mangaViewerQuality = quality),
+        )
+    }
+
+    @Synchronized
+    fun setMangaPreloadPages(pages: Int) {
+        val safe = pages.coerceIn(0, MAX_MANGA_PRELOAD_PAGES)
+        store.putString(KEY_MANGA_PRELOAD_PAGES, safe.toString())
+        updatePreference("mangaPreloadPages", _state.value.copy(mangaPreloadPages = safe))
+    }
+
+    @Synchronized
+    fun setShowFanboxEntry(enabled: Boolean) {
+        store.putBoolean(KEY_SHOW_FANBOX_ENTRY, enabled)
+        updatePreference("showFanboxEntry", _state.value.copy(showFanboxEntry = enabled))
     }
 
     fun setDeveloperModeEnabled(enabled: Boolean) {
@@ -1029,6 +1295,11 @@ class SettingsStore(private val store: KeyValueStore) {
     fun setNotifPixivision(enabled: Boolean) {
         store.putBoolean(KEY_NOTIF_PIXIVISION, enabled)
         _state.value = _state.value.copy(notifPixivision = enabled)
+    }
+
+    fun setNotifFanboxFollowingPosts(enabled: Boolean) {
+        store.putBoolean(KEY_NOTIF_FANBOX_FOLLOWING_POSTS, enabled)
+        _state.value = _state.value.copy(notifFanboxFollowingPosts = enabled)
     }
 
     fun setNotifDownload(enabled: Boolean) {
@@ -1235,6 +1506,7 @@ class SettingsStore(private val store: KeyValueStore) {
         store.remove(KEY_NOTIF_SEEN_FOLLOW_WORKS)
         store.remove(KEY_NOTIF_SEEN_SERIES_EPISODES)
         store.remove(KEY_NOTIF_SEEN_PIXIVISION)
+        store.remove(KEY_NOTIF_SEEN_FANBOX_POSTS)
         store.remove(KEY_NOTIF_LAST_PIXIVISION_AT)
         store.remove(KEY_NOTIF_LAST_LOCAL_SERIES_AT)
         store.remove(KEY_NOTIF_LAST_FOREGROUND_FOLLOW_AT)
@@ -1662,6 +1934,84 @@ class SettingsStore(private val store: KeyValueStore) {
     }
 
     @Synchronized
+    fun setViewerToolbarNonImmersive(enabled: Boolean) {
+        store.putBoolean(KEY_VIEWER_TOOLBAR_NON_IMMERSIVE, enabled)
+        updatePreference("viewerToolbarNonImmersive", _state.value.copy(viewerToolbarNonImmersive = enabled))
+    }
+
+    @Synchronized
+    fun setViewerToolbarPosition(position: ViewerToolbarPosition) {
+        store.putString(KEY_VIEWER_TOOLBAR_POSITION, position.key)
+        updatePreference("viewerToolbarPosition", _state.value.copy(viewerToolbarPosition = position))
+    }
+
+    @Synchronized
+    fun setViewerToolbarActions(
+        actions: List<ViewerToolbarAction>,
+        tray: List<ViewerToolbarAction> = current.viewerTrayOrder,
+    ) {
+        val allowed = ViewerToolbarAction.ILLUST_AVAILABLE_ACTIONS
+        val valid = actions.filter { it in allowed }.distinct()
+        val filtered = valid.take(ViewerToolbarAction.MAX_ACTIONS)
+        val order = ViewerToolbarAction.trayOrder(allowed, filtered, valid.drop(ViewerToolbarAction.MAX_ACTIONS) + tray)
+        store.putString(KEY_VIEWER_TOOLBAR_ACTIONS, ViewerToolbarAction.encodeList(filtered))
+        store.putString(KEY_VIEWER_TRAY_ORDER, ViewerToolbarAction.encodeList(order))
+        val next = _state.value.copy(viewerToolbarActions = filtered, viewerTrayOrder = order)
+        if (!importingPreferences) {
+            preferenceTimes.touch("viewerToolbarActions")
+            preferenceTimes.touch("viewerTrayOrder")
+        }
+        _state.value = next
+    }
+
+    @Synchronized
+    fun setMangaToolbarActions(
+        actions: List<ViewerToolbarAction>,
+        tray: List<ViewerToolbarAction> = current.mangaTrayOrder,
+    ) {
+        val allowed = ViewerToolbarAction.MANGA_AVAILABLE_ACTIONS
+        val valid = actions.filter { it in allowed }.distinct()
+        val filtered = valid.take(ViewerToolbarAction.MAX_ACTIONS)
+        val order = ViewerToolbarAction.trayOrder(allowed, filtered, valid.drop(ViewerToolbarAction.MAX_ACTIONS) + tray)
+        store.putString(KEY_MANGA_TOOLBAR_ACTIONS, ViewerToolbarAction.encodeList(filtered))
+        store.putString(KEY_MANGA_TRAY_ORDER, ViewerToolbarAction.encodeList(order))
+        val next = _state.value.copy(mangaToolbarActions = filtered, mangaTrayOrder = order)
+        if (!importingPreferences) {
+            preferenceTimes.touch("mangaToolbarActions")
+            preferenceTimes.touch("mangaTrayOrder")
+        }
+        _state.value = next
+    }
+
+    @Synchronized
+    fun resetViewerToolbarConfig() {
+        store.remove(KEY_VIEWER_TOOLBAR_NON_IMMERSIVE)
+        store.remove(KEY_VIEWER_TOOLBAR_POSITION)
+        store.remove(KEY_VIEWER_TRAY_ORDER)
+        store.remove(KEY_VIEWER_TOOLBAR_ACTIONS)
+        store.remove(KEY_MANGA_TRAY_ORDER)
+        store.remove(KEY_MANGA_TOOLBAR_ACTIONS)
+        if (!importingPreferences) {
+            listOf(
+                "viewerToolbarNonImmersive",
+                "viewerToolbarPosition",
+                "viewerTrayOrder",
+                "viewerToolbarActions",
+                "mangaTrayOrder",
+                "mangaToolbarActions",
+            ).forEach(preferenceTimes::touch)
+        }
+        _state.value = _state.value.copy(
+            viewerToolbarNonImmersive = false,
+            viewerToolbarPosition = ViewerToolbarPosition.BOTTOM,
+            viewerTrayOrder = emptyList(),
+            viewerToolbarActions = ViewerToolbarAction.DEFAULT_ILLUST_ACTIONS,
+            mangaTrayOrder = emptyList(),
+            mangaToolbarActions = ViewerToolbarAction.DEFAULT_MANGA_ACTIONS,
+        )
+    }
+
+    @Synchronized
     fun setTranslationEngine(scope: TranslationScope, provider: TranslationProvider) {
         when (scope) {
             TranslationScope.NOVEL_BODY -> {
@@ -1757,6 +2107,71 @@ class SettingsStore(private val store: KeyValueStore) {
         )
     }
 
+    // -------------------------------------------------------- direct network
+
+    fun setDirectAccessEnabled(enabled: Boolean) {
+        store.putBoolean(KEY_DIRECT_ACCESS_ENABLED, enabled)
+        updatePreference("directAccessEnabled", _state.value.copy(directAccessEnabled = enabled))
+    }
+
+    fun setDirectSniBypass(enabled: Boolean) {
+        store.putBoolean(KEY_DIRECT_SNI_BYPASS, enabled)
+        updatePreference("directSniBypass", _state.value.copy(directSniBypass = enabled))
+    }
+
+    fun setDirectDohProvider(provider: DirectDohProvider) {
+        store.putString(KEY_DIRECT_DOH_PROVIDER, provider.key)
+        updatePreference("directDohProvider", _state.value.copy(directDohProvider = provider))
+    }
+
+    fun setDirectCustomDohUrl(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) store.remove(KEY_DIRECT_CUSTOM_DOH_URL)
+        else store.putString(KEY_DIRECT_CUSTOM_DOH_URL, trimmed)
+        updatePreference("directCustomDohUrl", _state.value.copy(directCustomDohUrl = trimmed))
+    }
+
+    fun setDirectImageMirrorHost(host: String) {
+        val trimmed = host.trim()
+        if (trimmed.isEmpty()) store.remove(KEY_DIRECT_IMAGE_MIRROR_HOST)
+        else store.putString(KEY_DIRECT_IMAGE_MIRROR_HOST, trimmed)
+        updatePreference("directImageMirrorHost", _state.value.copy(directImageMirrorHost = trimmed))
+    }
+
+    fun setDirectCustomHostsRaw(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) store.remove(KEY_DIRECT_CUSTOM_HOSTS_RAW)
+        else store.putString(KEY_DIRECT_CUSTOM_HOSTS_RAW, trimmed)
+        updatePreference("directCustomHostsRaw", _state.value.copy(directCustomHostsRaw = trimmed))
+    }
+
+    fun resetDirectNetworkConfig() {
+        store.remove(KEY_DIRECT_ACCESS_ENABLED)
+        store.remove(KEY_DIRECT_SNI_BYPASS)
+        store.remove(KEY_DIRECT_DOH_PROVIDER)
+        store.remove(KEY_DIRECT_CUSTOM_DOH_URL)
+        store.remove(KEY_DIRECT_IMAGE_MIRROR_HOST)
+        store.remove(KEY_DIRECT_CUSTOM_HOSTS_RAW)
+        if (!importingPreferences) {
+            listOf(
+                "directAccessEnabled",
+                "directSniBypass",
+                "directDohProvider",
+                "directCustomDohUrl",
+                "directImageMirrorHost",
+                "directCustomHostsRaw",
+            ).forEach(preferenceTimes::touch)
+        }
+        _state.value = _state.value.copy(
+            directAccessEnabled = false,
+            directSniBypass = true,
+            directDohProvider = DirectDohProvider.DNSPOD,
+            directCustomDohUrl = "",
+            directImageMirrorHost = "",
+            directCustomHostsRaw = "",
+        )
+    }
+
     private val preferenceTimes = SyncTimes(store, "sync_preference_times")
     private val favoriteTimes = SyncTimes(store, "sync_favorite_times")
     private val blockedTimes = SyncTimes(store, "sync_blocked_times")
@@ -1784,7 +2199,28 @@ class SettingsStore(private val store: KeyValueStore) {
             put("waterfallQuality", s.waterfallQuality.key)
             put("listQuality", s.listQuality.key)
             put("detailQuality", s.detailQuality.key)
-            put("viewerQuality", s.viewerQuality.key)
+            put("illustViewerQuality", s.illustViewerQuality.key)
+            put("mangaViewerQuality", s.mangaViewerQuality.key)
+            put("mangaPreloadPages", s.mangaPreloadPages)
+            put("showFanboxEntry", s.showFanboxEntry)
+            put("fanboxMergePixivFollowing", s.fanboxMergePixivFollowing)
+            put("fanboxShowRecommended", s.fanboxShowRecommended)
+            put("fanboxHideR18", s.fanboxHideR18)
+            put("fanboxShowPostComments", s.fanboxShowPostComments)
+            put("fanboxCurrencyConvertEnabled", s.fanboxCurrencyConvertEnabled)
+            put("fanboxTargetCurrency", s.fanboxTargetCurrency.code)
+            put("directAccessEnabled", s.directAccessEnabled)
+            put("directSniBypass", s.directSniBypass)
+            put("directDohProvider", s.directDohProvider.key)
+            put("directCustomDohUrl", s.directCustomDohUrl.takeIf(moe.huiguang.pixiv.data.net.TranslationService::isSafeExportBaseUrl).orEmpty())
+            put("directImageMirrorHost", s.directImageMirrorHost)
+            put("directCustomHostsRaw", s.directCustomHostsRaw)
+            put("viewerToolbarNonImmersive", s.viewerToolbarNonImmersive)
+            put("viewerToolbarPosition", s.viewerToolbarPosition.key)
+            put("viewerToolbarActions", ViewerToolbarAction.encodeList(s.viewerToolbarActions))
+            put("viewerTrayOrder", ViewerToolbarAction.encodeList(s.viewerTrayOrder))
+            put("mangaToolbarActions", ViewerToolbarAction.encodeList(s.mangaToolbarActions))
+            put("mangaTrayOrder", ViewerToolbarAction.encodeList(s.mangaTrayOrder))
             put("touchHaptics", s.touchHaptics)
             put("bottomBarScrollToTop", s.bottomBarScrollToTop)
             put("language", s.language.tag)
@@ -1820,7 +2256,7 @@ class SettingsStore(private val store: KeyValueStore) {
             put("immersiveViewingMask", s.immersiveViewingMask)
             put("translationProvider", s.translationProvider.key)
             put("translationTargetLanguage", s.translationTargetLanguage.key)
-            put("translationLlmBaseUrl", s.translationLlmBaseUrl.takeIf(moe.huiguang.pixiv.data.net.TranslationService::isSafeExportBaseUrl).orEmpty())
+            put("translationLlmBaseUrl", s.translationLlmBaseUrl.takeIf(moe.huiguang.pixiv.data.net.TranslationService::isSafeExportLlmBaseUrl).orEmpty())
             put("translationLlmModel", s.translationLlmModel)
             put("translationLlmPrompt", s.translationLlmPrompt)
             put("translationNovelEngine", s.translationNovelEngine.key)
@@ -1894,7 +2330,66 @@ class SettingsStore(private val store: KeyValueStore) {
         if (json.has("waterfallQuality")) setWaterfallQuality(ImageQuality.fromKey(json.optString("waterfallQuality"), ImageQuality.LOW))
         if (json.has("listQuality")) setListQuality(ImageQuality.fromKey(json.optString("listQuality"), ImageQuality.MEDIUM))
         if (json.has("detailQuality")) setDetailQuality(ImageQuality.fromKey(json.optString("detailQuality"), ImageQuality.MEDIUM))
-        if (json.has("viewerQuality")) setViewerQuality(ImageQuality.fromKey(json.optString("viewerQuality"), ImageQuality.ORIGINAL))
+        if (json.has("illustViewerQuality")) setIllustViewerQuality(ImageQuality.fromKey(json.optString("illustViewerQuality"), ImageQuality.HIGH))
+        if (json.has("mangaViewerQuality")) setMangaViewerQuality(ImageQuality.fromKey(json.optString("mangaViewerQuality"), ImageQuality.HIGH))
+        if (json.has("viewerQuality") && !json.has("illustViewerQuality") && !json.has("mangaViewerQuality")) {
+            setViewerQuality(ImageQuality.fromKey(json.optString("viewerQuality"), ImageQuality.HIGH))
+        }
+        if (json.has("mangaPreloadPages")) setMangaPreloadPages(json.optInt("mangaPreloadPages", 0))
+        if (json.has("showFanboxEntry")) setShowFanboxEntry(json.optBoolean("showFanboxEntry", true))
+        if (json.has("fanboxMergePixivFollowing")) setFanboxMergePixivFollowing(json.optBoolean("fanboxMergePixivFollowing", true))
+        if (json.has("fanboxShowRecommended")) setFanboxShowRecommended(json.optBoolean("fanboxShowRecommended", true))
+        if (json.has("fanboxHideR18")) setFanboxHideR18(json.optBoolean("fanboxHideR18", false))
+        if (json.has("fanboxShowPostComments")) setFanboxShowPostComments(json.optBoolean("fanboxShowPostComments", true))
+        if (json.has("fanboxCurrencyConvertEnabled")) setFanboxCurrencyConvertEnabled(json.optBoolean("fanboxCurrencyConvertEnabled", false))
+        if (json.has("fanboxTargetCurrency")) setFanboxTargetCurrency(FanboxCurrency.fromCode(json.optString("fanboxTargetCurrency")))
+        if (json.has("directAccessEnabled")) setDirectAccessEnabled(json.optBoolean("directAccessEnabled", false))
+        if (json.has("directSniBypass")) setDirectSniBypass(json.optBoolean("directSniBypass", true))
+        if (json.has("directDohProvider")) setDirectDohProvider(DirectDohProvider.fromKey(json.optString("directDohProvider")))
+        if (json.has("directCustomDohUrl")) {
+            val rawDoh = json.optString("directCustomDohUrl")
+            if (rawDoh.isBlank() || moe.huiguang.pixiv.data.net.TranslationService.isSafeExportBaseUrl(rawDoh)) {
+                setDirectCustomDohUrl(rawDoh)
+            }
+        }
+        if (json.has("directImageMirrorHost")) setDirectImageMirrorHost(json.optString("directImageMirrorHost"))
+        if (json.has("directCustomHostsRaw")) setDirectCustomHostsRaw(json.optString("directCustomHostsRaw"))
+        if (json.has("viewerToolbarNonImmersive")) setViewerToolbarNonImmersive(json.optBoolean("viewerToolbarNonImmersive", false))
+        if (json.has("viewerToolbarPosition")) setViewerToolbarPosition(ViewerToolbarPosition.fromKey(json.optString("viewerToolbarPosition")))
+        if (json.has("viewerToolbarActions") || json.has("viewerTrayOrder")) {
+            val actions = if (json.has("viewerToolbarActions")) {
+                ViewerToolbarAction.decodeList(
+                    json.optString("viewerToolbarActions"),
+                    ViewerToolbarAction.ILLUST_AVAILABLE_ACTIONS,
+                    ViewerToolbarAction.DEFAULT_ILLUST_ACTIONS,
+                )
+            } else current.viewerToolbarActions
+            val tray = if (json.has("viewerTrayOrder")) {
+                ViewerToolbarAction.decodeList(
+                    json.optString("viewerTrayOrder"),
+                    ViewerToolbarAction.ILLUST_AVAILABLE_ACTIONS,
+                    emptyList(),
+                )
+            } else current.viewerTrayOrder
+            setViewerToolbarActions(actions, tray)
+        }
+        if (json.has("mangaToolbarActions") || json.has("mangaTrayOrder")) {
+            val actions = if (json.has("mangaToolbarActions")) {
+                ViewerToolbarAction.decodeList(
+                    json.optString("mangaToolbarActions"),
+                    ViewerToolbarAction.MANGA_AVAILABLE_ACTIONS,
+                    ViewerToolbarAction.DEFAULT_MANGA_ACTIONS,
+                )
+            } else current.mangaToolbarActions
+            val tray = if (json.has("mangaTrayOrder")) {
+                ViewerToolbarAction.decodeList(
+                    json.optString("mangaTrayOrder"),
+                    ViewerToolbarAction.MANGA_AVAILABLE_ACTIONS,
+                    emptyList(),
+                )
+            } else current.mangaTrayOrder
+            setMangaToolbarActions(actions, tray)
+        }
         if (json.has("touchHaptics")) setTouchHaptics(json.optBoolean("touchHaptics", true))
         if (json.has("bottomBarScrollToTop")) setBottomBarScrollToTop(json.optBoolean("bottomBarScrollToTop"))
         if (json.has("language")) setLanguage(AppLanguage.fromTag(json.optString("language")))
@@ -1996,7 +2491,12 @@ class SettingsStore(private val store: KeyValueStore) {
     fun exportSyncHistory(): Pair<List<HistoryEntry>, List<SearchHistoryEntry>> =
         _state.value.history to _state.value.searchHistory
 
-    /** Exports non-empty browsing history buckets across all stored accounts and guest mode. */
+    internal fun syncHistoryBucketFor(userId: String?): String =
+        userId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { "$SYNC_HISTORY_HASHED_PREFIX${hashAccountId(it)}" }
+            ?: SYNC_HISTORY_GUEST_BUCKET
+
+    /** Exports non-empty browsing history buckets across all stored accounts and guest mode using hashed bucket keys. */
     fun exportAllAccountHistories(): Map<String, List<HistoryEntry>> {
         val activeUid = _state.value.session?.userId?.trim()?.takeIf { it.isNotEmpty() }
         val result = LinkedHashMap<String, List<HistoryEntry>>()
@@ -2012,7 +2512,7 @@ class SettingsStore(private val store: KeyValueStore) {
             } else {
                 loadHistoryFor(uid)
             }
-            if (list.isNotEmpty()) result[uid] = list
+            if (list.isNotEmpty()) result[syncHistoryBucketFor(uid)] = list
         }
         val guestList = if (activeUid == null) {
             _state.value.history
@@ -2023,12 +2523,12 @@ class SettingsStore(private val store: KeyValueStore) {
         return result
     }
 
-    /** Exports only the active account (or guest) browsing history bucket for non-account-sync plaintext backups. */
+    /** Exports only the active account (or guest) browsing history bucket using a hashed bucket key for plaintext backups. */
     fun exportActiveAccountHistoryBucket(): Map<String, List<HistoryEntry>> {
         val activeUid = _state.value.session?.userId?.trim()?.takeIf { it.isNotEmpty() }
         val activeHistory = _state.value.history
         if (activeHistory.isEmpty()) return emptyMap()
-        val bucketKey = activeUid ?: SYNC_HISTORY_GUEST_BUCKET
+        val bucketKey = syncHistoryBucketFor(activeUid)
         return linkedMapOf(bucketKey to activeHistory)
     }
 
@@ -2050,8 +2550,9 @@ class SettingsStore(private val store: KeyValueStore) {
     }
 
     /**
-     * Applies per-account browsing history buckets from WebDAV v2 backups, falling back
-     * seamlessly to [applySyncHistory] when syncing with older v1 backups without buckets.
+     * Applies per-account browsing history buckets from WebDAV v2+ backups.
+     * Supports both hashed bucket keys (`h:<24-hex>`) and legacy raw UID bucket keys,
+     * falling back seamlessly to [applySyncHistory] for v1 backups without buckets.
      */
     fun applySyncHistoryByAccount(
         byAccount: Map<String, List<HistoryEntry>>,
@@ -2064,15 +2565,35 @@ class SettingsStore(private val store: KeyValueStore) {
             return
         }
         val activeUid = _state.value.session?.userId?.trim()?.takeIf { it.isNotEmpty() }
-        val activeBucket = activeUid ?: SYNC_HISTORY_GUEST_BUCKET
+        val activeHashedBucket = syncHistoryBucketFor(activeUid)
+        val activeLegacyBucket = activeUid ?: SYNC_HISTORY_GUEST_BUCKET
+        val touchedKeys = HashSet<String>()
         byAccount.forEach { (bucket, incomingList) ->
-            val bucketUid = if (bucket == SYNC_HISTORY_GUEST_BUCKET) null else bucket
-            val key = historyKeyFor(bucketUid)
-            val existingList = loadHistoryFor(bucketUid)
-            val nextList = mergeHistoryEntries(incoming = incomingList, existing = existingList, merge = merge)
+            val key: String
+            val existingList: List<HistoryEntry>
+            when {
+                bucket == SYNC_HISTORY_GUEST_BUCKET -> {
+                    key = KEY_HISTORY_GUEST
+                    existingList = loadHistoryFor(null)
+                }
+                bucket.startsWith(SYNC_HISTORY_HASHED_PREFIX) -> {
+                    val hash = bucket.removePrefix(SYNC_HISTORY_HASHED_PREFIX).trim().lowercase(Locale.ROOT)
+                    if (!SYNC_HASHED_BUCKET_REGEX.matches(hash)) return@forEach
+                    key = "$KEY_HISTORY_HASHED_PREFIX$hash"
+                    existingList = store.getString(key)?.let(::decodeHistory).orEmpty()
+                }
+                else -> {
+                    // Legacy backup keyed by raw Pixiv UID; map transparently to the hashed local bucket.
+                    key = historyKeyFor(bucket)
+                    existingList = loadHistoryFor(bucket)
+                }
+            }
+            val effectiveMerge = merge || (key in touchedKeys)
+            val nextList = mergeHistoryEntries(incoming = incomingList, existing = existingList, merge = effectiveMerge)
             if (nextList.isEmpty()) store.remove(key) else store.putString(key, encodeHistory(nextList))
+            touchedKeys += key
         }
-        if (activeBucket !in byAccount && fallbackHistory.isNotEmpty()) {
+        if (activeHashedBucket !in byAccount && activeLegacyBucket !in byAccount && fallbackHistory.isNotEmpty()) {
             val activeKey = historyKeyFor(activeUid)
             val existingActive = loadHistoryFor(activeUid)
             val nextActive = mergeHistoryEntries(incoming = fallbackHistory, existing = existingActive, merge = merge)
@@ -2156,6 +2677,7 @@ class SettingsStore(private val store: KeyValueStore) {
             put("accounts", JSONArray(encodeAccounts(s.accounts)))
             put("translationLlmApiKey", s.translationLlmApiKey)
             put("translationKeyEndpoint", s.translationLlmBaseUrl)
+            put("fanboxCookie", peekFanboxCookie().orEmpty())
         }
     }
 
@@ -2227,6 +2749,14 @@ class SettingsStore(private val store: KeyValueStore) {
         }
         if (current.translationProfiles.isEmpty() && nextApiKey != _state.value.translationLlmApiKey) {
             setTranslationLlmApiKey(nextApiKey)
+        }
+        if (json.has("fanboxCookie")) {
+            val remoteFanboxCookie = FanboxApi.normalizeSessionCookieInput(json.optString("fanboxCookie"))
+            if (remoteFanboxCookie.isNotEmpty()) {
+                saveFanboxCookie(remoteFanboxCookie)
+            } else if (!merge) {
+                clearFanboxCookie()
+            }
         }
 
         val sessionChanged = prevActiveUid != nextSession?.userId
@@ -2563,6 +3093,20 @@ class SettingsStore(private val store: KeyValueStore) {
         val hideBookmarkedInRecommend = store.getBoolean(KEY_HIDE_BOOKMARKED_IN_RECOMMEND, false)
         val showR18InRecommend = store.getBoolean(KEY_SHOW_R18_IN_RECOMMEND, false)
         val homeRecommendSource = HomeRecommendSource.fromKey(store.getString(KEY_HOME_RECOMMEND_SOURCE))
+        // Old toolbars could have an arbitrary number of actions behind More. Recover
+        // the tail before the saved tray, without rewriting preferences on a read.
+        fun toolbar(actionsKey: String, trayKey: String, allowed: List<ViewerToolbarAction>,
+                    defaults: List<ViewerToolbarAction>): Pair<List<ViewerToolbarAction>, List<ViewerToolbarAction>> {
+            val actions = ViewerToolbarAction.decodeList(store.getString(actionsKey), allowed, defaults)
+            val tray = ViewerToolbarAction.decodeList(store.getString(trayKey), allowed, emptyList())
+            val active = actions.take(ViewerToolbarAction.MAX_ACTIONS)
+            val remaining = (actions.drop(ViewerToolbarAction.MAX_ACTIONS) + tray).distinct() - active.toSet()
+            return active to remaining
+        }
+        val (viewerActions, viewerTray) = toolbar(KEY_VIEWER_TOOLBAR_ACTIONS, KEY_VIEWER_TRAY_ORDER,
+            ViewerToolbarAction.ILLUST_AVAILABLE_ACTIONS, ViewerToolbarAction.DEFAULT_ILLUST_ACTIONS)
+        val (mangaActions, mangaTray) = toolbar(KEY_MANGA_TOOLBAR_ACTIONS, KEY_MANGA_TRAY_ORDER,
+            ViewerToolbarAction.MANGA_AVAILABLE_ACTIONS, ViewerToolbarAction.DEFAULT_MANGA_ACTIONS)
         return SettingsState(
             session = session,
             sessionUserName = resolvedUserName,
@@ -2581,7 +3125,16 @@ class SettingsStore(private val store: KeyValueStore) {
                 ImageQuality.fromKey(store.getString(KEY_LIST_QUALITY), ImageQuality.MEDIUM),
             ),
             detailQuality = ImageQuality.fromKey(store.getString(KEY_DETAIL_QUALITY), ImageQuality.MEDIUM),
-            viewerQuality = ImageQuality.fromKey(store.getString(KEY_VIEWER_QUALITY), ImageQuality.ORIGINAL),
+            illustViewerQuality = ImageQuality.fromKey(
+                store.getString(KEY_ILLUST_VIEWER_QUALITY) ?: store.getString(KEY_VIEWER_QUALITY),
+                ImageQuality.HIGH,
+            ),
+            mangaViewerQuality = ImageQuality.fromKey(
+                store.getString(KEY_MANGA_VIEWER_QUALITY) ?: store.getString(KEY_VIEWER_QUALITY),
+                ImageQuality.HIGH,
+            ),
+            mangaPreloadPages = readInt(KEY_MANGA_PRELOAD_PAGES, 0).coerceIn(0, MAX_MANGA_PRELOAD_PAGES),
+            showFanboxEntry = store.getBoolean(KEY_SHOW_FANBOX_ENTRY, true),
             touchHaptics = store.getBoolean(KEY_TOUCH_HAPTICS, true),
             bottomBarScrollToTop = store.getBoolean(KEY_BOTTOM_BAR_SCROLL_TO_TOP, true),
             language = AppLanguage.fromTag(store.getString(KEY_LANGUAGE)),
@@ -2642,6 +3195,7 @@ class SettingsStore(private val store: KeyValueStore) {
             notifFollowingWorks = store.getBoolean(KEY_NOTIF_FOLLOWING_WORKS, true),
             notifSeriesUpdates = store.getBoolean(KEY_NOTIF_SERIES_UPDATES, true),
             notifPixivision = store.getBoolean(KEY_NOTIF_PIXIVISION, true),
+            notifFanboxFollowingPosts = store.getBoolean(KEY_NOTIF_FANBOX_FOLLOWING_POSTS, true),
             notifDownload = store.getBoolean(KEY_NOTIF_DOWNLOAD, true),
             notifAppUpdate = store.getBoolean(KEY_NOTIF_APP_UPDATE, true),
             notifPollIntervalMinutes = coerceNotifPollInterval(
@@ -2715,6 +3269,12 @@ class SettingsStore(private val store: KeyValueStore) {
                 else if (store.getBoolean(KEY_IMMERSIVE_VIEWING, false)) ImmersiveViewingMask.ALL
                 else ImmersiveViewingMask.NONE
             },
+            viewerToolbarNonImmersive = store.getBoolean(KEY_VIEWER_TOOLBAR_NON_IMMERSIVE, false),
+            viewerToolbarPosition = ViewerToolbarPosition.fromKey(store.getString(KEY_VIEWER_TOOLBAR_POSITION)),
+            viewerTrayOrder = viewerTray,
+            viewerToolbarActions = viewerActions,
+            mangaTrayOrder = mangaTray,
+            mangaToolbarActions = mangaActions,
             webdavServerUrl = store.getString(KEY_WEBDAV_SERVER_URL).orEmpty(),
             webdavUsername = store.getString(KEY_WEBDAV_USERNAME).orEmpty(),
             webdavPassword = store.getString(KEY_WEBDAV_PASSWORD).orEmpty(),
@@ -2725,6 +3285,25 @@ class SettingsStore(private val store: KeyValueStore) {
             webdavLastSyncAt = readLong(KEY_WEBDAV_LAST_SYNC_AT),
             webdavLastSyncSummary = store.getString(KEY_WEBDAV_LAST_SYNC_SUMMARY).orEmpty(),
             tagHeaderStyle = TagHeaderStyle.fromKey(store.getString(KEY_TAG_HEADER_STYLE)),
+            directAccessEnabled = store.getBoolean(KEY_DIRECT_ACCESS_ENABLED, false),
+            directSniBypass = store.getBoolean(KEY_DIRECT_SNI_BYPASS, true),
+            directDohProvider = DirectDohProvider.fromKey(store.getString(KEY_DIRECT_DOH_PROVIDER)),
+            directCustomDohUrl = store.getString(KEY_DIRECT_CUSTOM_DOH_URL).orEmpty(),
+            directImageMirrorHost = store.getString(KEY_DIRECT_IMAGE_MIRROR_HOST).orEmpty(),
+            directCustomHostsRaw = store.getString(KEY_DIRECT_CUSTOM_HOSTS_RAW).orEmpty(),
+            hasFanboxSession = !peekFanboxCookie().isNullOrBlank(),
+            fanboxMergePixivFollowing = store.getBoolean(KEY_FANBOX_MERGE_PIXIV_FOLLOWING, true),
+            fanboxShowRecommended = store.getBoolean(KEY_FANBOX_SHOW_RECOMMENDED, true),
+            fanboxHideR18 = store.getBoolean(KEY_FANBOX_HIDE_R18, false),
+            fanboxShowPostComments = store.getBoolean(KEY_FANBOX_SHOW_POST_COMMENTS, true),
+            fanboxCurrencyConvertEnabled = store.getBoolean(KEY_FANBOX_CURRENCY_CONVERT_ENABLED, false),
+            fanboxTargetCurrency = FanboxCurrency.fromCode(store.getString(KEY_FANBOX_TARGET_CURRENCY)),
+            fanboxFxDate = store.getString(KEY_FANBOX_FX_DATE).orEmpty(),
+            fanboxFxFetchedAtMs = readLong(KEY_FANBOX_FX_FETCHED_AT_MS),
+            fanboxFxRatesJson = store.getString(KEY_FANBOX_FX_RATES_JSON).orEmpty(),
+            fanboxFxSource = store.getString(KEY_FANBOX_FX_SOURCE).orEmpty(),
+            fanboxSearchHistory = loadFanboxSearchHistory(),
+            fanboxHistory = store.getString(KEY_FANBOX_HISTORY)?.let(::decodeHistory).orEmpty(),
             reader = ReaderStyle(
                 fontSize = store.getString(KEY_READER_FONT)?.toIntOrNull()?.coerceIn(MIN_FONT, MAX_FONT) ?: 17,
                 weight = store.getString(KEY_READER_WEIGHT)?.toIntOrNull() ?: 400,
@@ -3169,6 +3748,11 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_LIST_QUALITY = "list_quality"
         private const val KEY_DETAIL_QUALITY = "detail_quality"
         private const val KEY_VIEWER_QUALITY = "viewer_quality"
+        private const val KEY_ILLUST_VIEWER_QUALITY = "illust_viewer_quality"
+        private const val KEY_MANGA_VIEWER_QUALITY = "manga_viewer_quality"
+        private const val KEY_MANGA_PRELOAD_PAGES = "manga_preload_pages"
+        private const val MAX_MANGA_PRELOAD_PAGES = 6
+        private const val KEY_SHOW_FANBOX_ENTRY = "show_fanbox_entry"
         private const val KEY_TOUCH_HAPTICS = "touch_haptics"
         private const val KEY_BOTTOM_BAR_SCROLL_TO_TOP = "bottom_bar_scroll_to_top"
         private const val KEY_LANGUAGE = "language"
@@ -3183,6 +3767,8 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val HEX_CHARS = "0123456789abcdef"
         private const val KEY_HISTORY_GUEST = "history_guest"
         const val SYNC_HISTORY_GUEST_BUCKET = "__guest__"
+        const val SYNC_HISTORY_HASHED_PREFIX = "h:"
+        private val SYNC_HASHED_BUCKET_REGEX = Regex("^[0-9a-f]{24}$")
         private const val KEY_SEARCH_HISTORY = "search_history"
         private const val KEY_FAVORITE_TAGS = "favorite_tags"
         private const val KEY_BLOCKED_TAGS = "blocked_tags"
@@ -3282,6 +3868,12 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_TRANSLATION_PREFER_OFFICIAL = "translation_prefer_official"
         private const val KEY_IMMERSIVE_VIEWING = "immersive_viewing"
         private const val KEY_IMMERSIVE_VIEWING_MASK = "immersive_viewing_mask"
+        private const val KEY_VIEWER_TOOLBAR_NON_IMMERSIVE = "viewer_toolbar_non_immersive"
+        private const val KEY_VIEWER_TOOLBAR_POSITION = "viewer_toolbar_position"
+        private const val KEY_VIEWER_TRAY_ORDER = "viewer_tray_order"
+        private const val KEY_VIEWER_TOOLBAR_ACTIONS = "viewer_toolbar_actions"
+        private const val KEY_MANGA_TRAY_ORDER = "manga_tray_order"
+        private const val KEY_MANGA_TOOLBAR_ACTIONS = "manga_toolbar_actions"
         private const val KEY_WEBDAV_SERVER_URL = "webdav_server_url"
         private const val KEY_WEBDAV_USERNAME = "webdav_username"
         private const val KEY_WEBDAV_PASSWORD = "webdav_password"
@@ -3292,12 +3884,34 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_WEBDAV_LAST_SYNC_AT = "webdav_last_sync_at"
         private const val KEY_WEBDAV_LAST_SYNC_SUMMARY = "webdav_last_sync_summary"
         private const val KEY_TAG_HEADER_STYLE = "tag_header_style"
+        private const val KEY_DIRECT_ACCESS_ENABLED = "direct_access_enabled"
+        private const val KEY_DIRECT_SNI_BYPASS = "direct_sni_bypass"
+        private const val KEY_DIRECT_DOH_PROVIDER = "direct_doh_provider"
+        private const val KEY_DIRECT_CUSTOM_DOH_URL = "direct_custom_doh_url"
+        private const val KEY_DIRECT_IMAGE_MIRROR_HOST = "direct_image_mirror_host"
+        private const val KEY_DIRECT_CUSTOM_HOSTS_RAW = "direct_custom_hosts_raw"
         const val DEFAULT_WEBDAV_REMOTE_DIR = "huiguang"
         const val KEY_NOTIF_SEEN_FOLLOWERS = "notif_seen_followers"
         const val KEY_NOTIF_SEEN_MYPIXIV = "notif_seen_mypixiv"
         const val KEY_NOTIF_SEEN_FOLLOW_WORKS = "notif_seen_follow_works"
         const val KEY_NOTIF_SEEN_SERIES_EPISODES = "notif_seen_series_episodes"
         const val KEY_NOTIF_SEEN_PIXIVISION = "notif_seen_pixivision"
+        const val KEY_NOTIF_SEEN_FANBOX_POSTS = "notif_seen_fanbox_posts"
+        private const val KEY_NOTIF_FANBOX_FOLLOWING_POSTS = "notif_fanbox_following_posts"
+        const val KEY_FANBOX_SESSION_COOKIE = "fanbox_session_cookie"
+        private const val KEY_FANBOX_MERGE_PIXIV_FOLLOWING = "fanbox_merge_pixiv_following"
+        private const val KEY_FANBOX_SHOW_RECOMMENDED = "fanbox_show_recommended"
+        private const val KEY_FANBOX_HIDE_R18 = "fanbox_hide_r18"
+        private const val KEY_FANBOX_SHOW_POST_COMMENTS = "fanbox_show_post_comments"
+        private const val KEY_FANBOX_CURRENCY_CONVERT_ENABLED = "fanbox_currency_convert_enabled"
+        private const val KEY_FANBOX_TARGET_CURRENCY = "fanbox_target_currency"
+        private const val KEY_FANBOX_FX_DATE = "fanbox_fx_date"
+        private const val KEY_FANBOX_FX_FETCHED_AT_MS = "fanbox_fx_fetched_at_ms"
+        private const val KEY_FANBOX_FX_RATES_JSON = "fanbox_fx_rates_json"
+        private const val KEY_FANBOX_FX_SOURCE = "fanbox_fx_source"
+        private const val KEY_FANBOX_SEARCH_HISTORY = "fanbox_search_history"
+        private const val KEY_FANBOX_HISTORY = "fanbox_history"
+        private const val MAX_FANBOX_SEARCH_HISTORY = 20
         private const val MAX_HISTORY = 60
         private const val MAX_SEARCH_HISTORY = 40
         private const val MAX_DOWNLOAD_HISTORY = 200

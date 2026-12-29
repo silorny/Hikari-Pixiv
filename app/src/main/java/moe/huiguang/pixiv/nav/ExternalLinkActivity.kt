@@ -24,6 +24,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import moe.huiguang.pixiv.App
 import moe.huiguang.pixiv.MainActivity
 import moe.huiguang.pixiv.R
+import moe.huiguang.pixiv.data.model.FanboxLinkTarget
+import moe.huiguang.pixiv.data.model.parseFanboxUrl
 import moe.huiguang.pixiv.data.search.ExternalPixivLinkParser
 import moe.huiguang.pixiv.data.search.ExternalPixivTarget
 import moe.huiguang.pixiv.data.search.OAuthCallbackResult
@@ -97,6 +99,11 @@ open class ExternalLinkActivity : ComponentActivity() {
 
         val target = parseIncomingIntent(incoming)
         if (target == null) {
+            val fanboxRoute = parseFanboxRouteFromIntent(incoming)
+            if (fanboxRoute != null) {
+                openResolvedRoute(fanboxRoute)
+                return
+            }
             if (incoming?.action == Intent.ACTION_VIEW &&
                 ExternalPixivLinkParser.isOfficialLandingUrl(incoming.dataString)
             ) {
@@ -148,6 +155,27 @@ open class ExternalLinkActivity : ComponentActivity() {
             }
 
             else -> null
+        }
+    }
+
+    private fun parseFanboxRouteFromIntent(incoming: Intent?): Route? {
+        if (incoming == null) return null
+        val raw = when (incoming.action) {
+            Intent.ACTION_VIEW -> incoming.dataString
+            Intent.ACTION_PROCESS_TEXT -> incoming.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+                ?: incoming.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            else -> null
+        } ?: return null
+        val direct = parseFanboxUrl(raw)
+            ?: FANBOX_URL_TOKEN_REGEX.findAll(raw)
+                .mapNotNull { m ->
+                    parseFanboxUrl(m.value.trimEnd('.', ',', ';', '!', '?', '"', '\'', ')', ']', '>'))
+                }
+                .firstOrNull()
+            ?: return null
+        return when (direct) {
+            is FanboxLinkTarget.Creator -> Route.FanboxCreator(direct.creatorId)
+            is FanboxLinkTarget.Post -> Route.FanboxPost(direct.postId)
         }
     }
 
@@ -238,6 +266,7 @@ open class ExternalLinkActivity : ComponentActivity() {
 
     companion object {
         private const val SHORT_LINK_TIMEOUT_MS = 10_000L
+        private val FANBOX_URL_TOKEN_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
 
         internal fun canAcceptOAuthCallback(
             welcomeAccepted: Boolean,

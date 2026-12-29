@@ -164,6 +164,14 @@ class PixivNotificationPollWorker(
             } else {
                 null
             }
+            val fanboxJob = if (state.hasFanboxSession && state.notifFanboxFollowingPosts) {
+                async {
+                    runCatching { container.fanboxApi.followingPosts(limit = 12).items }
+                        .getOrDefault(emptyList())
+                }
+            } else {
+                null
+            }
 
             val latestWorks = worksJob?.await().orEmpty()
             if (latestWorks.isNotEmpty()) {
@@ -320,6 +328,39 @@ class PixivNotificationPollWorker(
                         )
                     }
             }
+
+            val latestFanboxPosts = fanboxJob?.await().orEmpty()
+            if (latestFanboxPosts.isNotEmpty()) {
+                val unseenFanboxIds = settings.collectUnseenIdsAndUpdate(
+                    SettingsStore.KEY_NOTIF_SEEN_FANBOX_POSTS,
+                    latestFanboxPosts.map { it.id },
+                ).toSet()
+                val visibleFanboxPosts = latestFanboxPosts
+                    .filter { it.id in unseenFanboxIds }
+                    .take(MAX_NOTICES_PER_POLL)
+                visibleFanboxPosts.forEachIndexed { idx, post ->
+                    val safeThumb = if (post.isRestricted || state.fanboxHideR18 || !state.revealR18) "" else post.coverUrl
+                    val authorLabel = post.creatorName.ifBlank { "@${post.creatorId}" }
+                    notifications.postWorkUpdateNotification(
+                        WorkUpdateNotice(
+                            notificationId = FANBOX_NOTIF_BASE_ID + (post.id.hashCode() and 0x0FFF),
+                            authorId = post.creatorId,
+                            authorName = authorLabel,
+                            workId = post.id,
+                            workKind = "fanbox",
+                            workTitle = post.title,
+                            summaryText = app.getString(R.string.notif_work_new_fanbox),
+                            workThumbUrl = safeThumb,
+                            groupAlertBehavior = if (idx == 0 && visibleFanboxPosts.size == 1) {
+                                NotificationCompat.GROUP_ALERT_ALL
+                            } else {
+                                NotificationCompat.GROUP_ALERT_SUMMARY
+                            },
+                            targetRoute = Route.FanboxPost(post.id),
+                        ),
+                    )
+                }
+            }
         }
         return Result.success()
     }
@@ -331,12 +372,14 @@ class PixivNotificationPollWorker(
         private const val MYPIXIV_NOTIF_BASE_ID = 6000
         private const val PIXIVISION_NOTIF_BASE_ID = 7000
         private const val SERIES_NOTIF_BASE_ID = 8000
+        private const val FANBOX_NOTIF_BASE_ID = 9000
         private const val MAX_NOTICES_PER_POLL = 4
 
         fun syncSchedule(context: Context, state: SettingsState) {
             val enabled = state.welcomeAccepted && (
                 (state.session != null && state.requiresSignedInNotificationPoll) ||
-                    state.notifPixivision
+                    state.notifPixivision ||
+                    (state.hasFanboxSession && state.requiresFanboxNotificationPoll)
                 )
             syncSchedule(
                 context = context,

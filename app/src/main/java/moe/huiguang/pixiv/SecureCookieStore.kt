@@ -95,6 +95,7 @@ internal class CookieEncryptingKeyValueStore(
 
     private companion object {
         const val KEY_SESSION_COOKIE = "session_cookie"
+        const val KEY_FANBOX_SESSION_COOKIE = "fanbox_session_cookie"
         const val KEY_STORED_ACCOUNTS = "stored_accounts"
         const val KEY_OAUTH_ACCESS_TOKEN = "oauth_access_token"
         const val KEY_OAUTH_REFRESH_TOKEN = "oauth_refresh_token"
@@ -106,6 +107,7 @@ internal class CookieEncryptingKeyValueStore(
         const val KEY_WEBDAV_PASSPHRASE = "webdav_passphrase"
         val SENSITIVE_KEYS = setOf(
             KEY_SESSION_COOKIE,
+            KEY_FANBOX_SESSION_COOKIE,
             KEY_STORED_ACCOUNTS,
             KEY_OAUTH_ACCESS_TOKEN,
             KEY_OAUTH_REFRESH_TOKEN,

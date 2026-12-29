@@ -218,6 +218,7 @@ import moe.huiguang.pixiv.data.media.DownloadWorkRequest
 import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.CaptionTarget
+import moe.huiguang.pixiv.data.model.FanboxLinkTarget
 import moe.huiguang.pixiv.data.model.IllustPage
 import moe.huiguang.pixiv.data.model.NovelBlock
 import moe.huiguang.pixiv.data.model.NovelBlocks
@@ -229,6 +230,7 @@ import moe.huiguang.pixiv.data.model.ReaderBookmark
 import moe.huiguang.pixiv.data.model.ReadingMark
 import moe.huiguang.pixiv.data.model.SeriesLink
 import moe.huiguang.pixiv.data.model.ShareFormatter
+import moe.huiguang.pixiv.data.model.parseFanboxUrl
 import moe.huiguang.pixiv.data.model.resolveCaptionTarget
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.TranslationService
@@ -381,6 +383,8 @@ fun ReaderScreen(
     onOpenSeries: (String, String) -> Unit = { _, _ -> },
     onOpenWork: (String, String) -> Unit = { _, _ -> },
     onOpenAuthor: (String) -> Unit = {},
+    onOpenFanboxCreator: (String) -> Unit = {},
+    onOpenFanboxPost: (String) -> Unit = {},
     onOpenNovelImages: ((novelId: String, page: Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -1022,7 +1026,11 @@ fun ReaderScreen(
             is CaptionTarget.Illust -> onOpenWork("illust", target.id)
             is CaptionTarget.Novel -> if (target.id != work.id) onOpenEpisode(target.id)
             is CaptionTarget.User -> onOpenAuthor(target.id)
-            is CaptionTarget.External -> pendingExternalUrl = target.url
+            is CaptionTarget.External -> when (val fanbox = parseFanboxUrl(target.url)) {
+                is FanboxLinkTarget.Creator -> onOpenFanboxCreator(fanbox.creatorId)
+                is FanboxLinkTarget.Post -> onOpenFanboxPost(fanbox.postId)
+                null -> pendingExternalUrl = target.url
+            }
             null -> Unit
         }
     }

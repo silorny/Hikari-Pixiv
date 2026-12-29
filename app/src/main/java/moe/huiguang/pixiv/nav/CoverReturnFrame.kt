@@ -25,6 +25,7 @@ import coil3.size.Precision
 import coil3.size.Scale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import moe.huiguang.pixiv.BuildConfig
 import moe.huiguang.pixiv.design.components.CoverImage
 
 internal data class CoverReturnSpec(
@@ -70,7 +71,7 @@ internal class CoverReturnFrame(
                     }
                     output
                 }
-                Log.i("ArtworkMotion", "Cover ready page=${spec.page + 1} bytes=${bitmap.byteCount}")
+                if (BuildConfig.DEBUG) Log.i("ArtworkMotion", "Cover ready page=${spec.page + 1} bytes=${bitmap.byteCount}")
                 return CoverReturnFrame(spec, bitmap, slot).also { ready = true }
             } finally {
                 if (!ready) slot.release()

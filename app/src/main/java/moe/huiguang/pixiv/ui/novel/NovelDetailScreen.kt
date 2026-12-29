@@ -96,10 +96,12 @@ import moe.huiguang.pixiv.data.media.DownloadPageTarget
 import moe.huiguang.pixiv.data.media.DownloadWorkRequest
 import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.model.CaptionTarget
+import moe.huiguang.pixiv.data.model.FanboxLinkTarget
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.NovelBlocks
 import moe.huiguang.pixiv.data.model.NovelDetail
 import moe.huiguang.pixiv.data.model.ShareFormatter
+import moe.huiguang.pixiv.data.model.parseFanboxUrl
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.repo.EngagementEvent
 import moe.huiguang.pixiv.data.repo.EngagementKind
@@ -165,6 +167,8 @@ fun NovelDetailScreen(
     onOpenLinked: (String, String) -> Unit,
     onSearchTag: (String) -> Unit,
     onOpenAsIllust: (String) -> Unit,
+    onOpenFanboxCreator: (String) -> Unit = {},
+    onOpenFanboxPost: (String) -> Unit = {},
     settings: moe.huiguang.pixiv.data.store.SettingsStore,
     translation: moe.huiguang.pixiv.data.net.TranslationService? = null,
 ) {
@@ -579,8 +583,14 @@ fun NovelDetailScreen(
                             tagSheetVisible.value = true
                         },
                         onExternalLink = { url ->
-                            pendingExternalUrl = url
-                            externalLinkDialogVisible = true
+                            when (val fanbox = parseFanboxUrl(url)) {
+                                is FanboxLinkTarget.Creator -> onOpenFanboxCreator(fanbox.creatorId)
+                                is FanboxLinkTarget.Post -> onOpenFanboxPost(fanbox.postId)
+                                null -> {
+                                    pendingExternalUrl = url
+                                    externalLinkDialogVisible = true
+                                }
+                            }
                         },
                         translation = translation,
                         translationConfig = settingsState.translationConfig,

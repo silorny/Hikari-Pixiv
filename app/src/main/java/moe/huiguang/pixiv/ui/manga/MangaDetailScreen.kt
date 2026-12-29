@@ -7,14 +7,18 @@ package moe.huiguang.pixiv.ui.manga
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
 import com.itos.coui.icons.CouiIcons
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.media.DownloadManager
@@ -24,6 +28,7 @@ import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementRepository
 import moe.huiguang.pixiv.data.store.MangaProgressStore
 import moe.huiguang.pixiv.data.store.SettingsStore
+import moe.huiguang.pixiv.design.components.resolveDetailImageUrl
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.ui.detail.ArtworkCache
 import moe.huiguang.pixiv.ui.detail.ArtworkDetailController
@@ -53,6 +58,8 @@ fun MangaDetailScreen(
     onOpenLinked: (String, String) -> Unit,
     onSearchTag: (String) -> Unit,
     onOpenAsNovel: (String) -> Unit,
+    onOpenFanboxCreator: (String) -> Unit = {},
+    onOpenFanboxPost: (String) -> Unit = {},
     translation: TranslationService? = null,
 ) {
     val controller = rememberArtworkDetailController(
@@ -76,6 +83,8 @@ fun MangaDetailScreen(
         onOpenLinked = onOpenLinked,
         onSearchTag = onSearchTag,
         onOpenAsNovel = onOpenAsNovel,
+        onOpenFanboxCreator = onOpenFanboxCreator,
+        onOpenFanboxPost = onOpenFanboxPost,
         translation = translation,
     )
 }
@@ -97,6 +106,8 @@ fun MangaDetailContent(
     onOpenLinked: (String, String) -> Unit,
     onSearchTag: (String) -> Unit,
     onOpenAsNovel: (String) -> Unit,
+    onOpenFanboxCreator: (String) -> Unit = {},
+    onOpenFanboxPost: (String) -> Unit = {},
     translation: TranslationService? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -110,6 +121,36 @@ fun MangaDetailContent(
     }
     val savedProgress = remember(controller.workId, mangaProgress, resumeTick) {
         mangaProgress?.mark(controller.workId)?.takeIf { it.page > 0 }
+    }
+    val context = LocalContext.current
+    val preloadPages = controller.settingsState.mangaPreloadPages.coerceIn(0, 6)
+    val mangaQuality = controller.settingsState.mangaViewerQuality
+    LaunchedEffect(
+        controller.workId,
+        controller.pages,
+        controller.offlineChecked,
+        controller.offlineRecord,
+        preloadPages,
+        mangaQuality,
+        savedProgress?.page,
+    ) {
+        if (preloadPages <= 0 || !controller.offlineChecked || controller.pages.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val localUris = controller.offlineRecord?.localPageUris.orEmpty()
+        val pages = controller.pages
+        val start = (savedProgress?.page ?: 0).coerceIn(0, pages.lastIndex)
+        val endExclusive = (start + preloadPages).coerceAtMost(pages.size)
+        val loader = SingletonImageLoader.get(context)
+        for (idx in start until endExclusive) {
+            if (localUris[idx] != null) continue
+            val page = pages[idx]
+            val url = resolveDetailImageUrl(page.smallUrl, page.regularUrl, page.originalUrl, mangaQuality)
+                .ifBlank { page.originalUrl }
+            if (url.isNotBlank()) {
+                loader.enqueue(ImageRequest.Builder(context).data(url).build())
+            }
+        }
     }
     ArtworkDetailScaffold(
         controller = controller,
@@ -125,6 +166,8 @@ fun MangaDetailContent(
         onOpenLinked = onOpenLinked,
         onSearchTag = onSearchTag,
         onOpenAsNovel = onOpenAsNovel,
+        onOpenFanboxCreator = onOpenFanboxCreator,
+        onOpenFanboxPost = onOpenFanboxPost,
         primaryViewIcon = { detail, pages ->
             val multiPage = maxOf(pages.size, detail.pageCount) > 1
             if (multiPage) CouiIcons.Filled.BookOpen else LucideThin.Maximize2

@@ -17,6 +17,7 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +63,7 @@ import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.sheet.BottomSheet
 import com.itos.coui.sheet.CouiSheetButton
 import com.itos.coui.sheet.CouiSheetDefaults
+import com.itos.coui.switch.Switch
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import com.itos.coui.theme.CouiTheme
@@ -70,6 +73,7 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.R
+import moe.huiguang.pixiv.data.net.FanboxApi
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.extractCookieUserId
 import moe.huiguang.pixiv.data.net.normalizeManualWebCookieInput
@@ -80,6 +84,49 @@ import moe.huiguang.pixiv.ui.common.SecureWindowEffect
 private const val PIXIV_WEB_LOGIN_URL =
     "https://accounts.pixiv.net/login?return_to=https%3A%2F%2Fwww.pixiv.net%2F&lang=zh&source=pc&view_type=page"
 private const val PIXIV_WEB_ORIGIN = "https://www.pixiv.net"
+private const val FANBOX_SSO_LOGIN_URL = "https://www.fanbox.cc/login"
+private const val FANBOX_SSO_ORIGIN = "https://www.fanbox.cc"
+private const val FANBOX_API_ORIGIN = "https://api.fanbox.cc"
+
+private val AUTHENTICATED_FANBOX_SESSID_REGEX = Regex("^[0-9]+_[A-Za-z0-9_-]{8,}$")
+
+private fun extractFanboxSessId(
+    rawCookies: String?,
+    requireAuthenticatedFormat: Boolean = true,
+): String? {
+    if (rawCookies.isNullOrBlank()) return null
+    for (part in rawCookies.split(';')) {
+        val trimmed = part.trim()
+        val eq = trimmed.indexOf('=')
+        if (eq <= 0) continue
+        if (trimmed.substring(0, eq).trim() == "FANBOXSESSID") {
+            val value = trimmed.substring(eq + 1).trim()
+            if (value.isNotEmpty() && (!requireAuthenticatedFormat || AUTHENTICATED_FANBOX_SESSID_REGEX.matches(value))) {
+                return "FANBOXSESSID=$value"
+            }
+        }
+    }
+    return null
+}
+
+private fun isPostLoginFanboxSsoUrl(rawUrl: String?): Boolean {
+    if (rawUrl.isNullOrBlank()) return false
+    val uri = try { URI(rawUrl.trim()) } catch (_: Exception) { return false }
+    if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null) return false
+    val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+    if (host != "www.fanbox.cc" && host != "fanbox.cc") return false
+    val path = uri.rawPath.orEmpty()
+    return !path.startsWith("/login") && !path.startsWith("/auth")
+}
+
+private fun isAllowedPixivOrFanboxLoginUrl(rawUrl: String?, allowFanbox: Boolean): Boolean {
+    if (isAllowedPixivWebLoginUrl(rawUrl)) return true
+    if (!allowFanbox || rawUrl.isNullOrBlank()) return false
+    val uri = try { URI(rawUrl.trim()) } catch (_: Exception) { return false }
+    if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null) return false
+    val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+    return host == "fanbox.cc" || host.endsWith(".fanbox.cc") || host.endsWith(".pximg.net")
+}
 
 internal const val WEBVIEW_SESSION_DIRTY_MARKER = "webview_session_dirty"
 
@@ -143,13 +190,18 @@ internal fun clearWebViewSessionData(context: Context? = null) {
     if (context != null) {
         runCatching {
             File(context.noBackupFilesDir, WEBVIEW_SESSION_DIRTY_MARKER).delete()
+            File(context.noBackupFilesDir, "fanbox_webview_session_dirty").delete()
+            File(context.noBackupFilesDir, "fanbox_bridge_session_dirty").delete()
         }
     }
 }
 
 internal fun cleanupResidualWebViewSessionIfNeeded(context: Context) {
     val dirty = runCatching {
-        File(context.noBackupFilesDir, WEBVIEW_SESSION_DIRTY_MARKER).exists()
+        val dir = context.noBackupFilesDir
+        File(dir, WEBVIEW_SESSION_DIRTY_MARKER).exists() ||
+            File(dir, "fanbox_webview_session_dirty").exists() ||
+            File(dir, "fanbox_bridge_session_dirty").exists()
     }.getOrDefault(false)
     if (dirty) {
         clearWebViewSessionData(context)
@@ -172,9 +224,11 @@ fun WebR18BindOverlay(
     activeUserId: String?,
     api: PixivApi,
     settings: SettingsStore,
+    fanboxApi: FanboxApi? = null,
     autoEnableR18Recommend: Boolean = true,
     onBoundSuccess: () -> Unit,
 ) {
+    val settingsState by settings.state.collectAsState()
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
     val windowBackdrop = rememberCouiWindowBackdrop()
@@ -211,7 +265,13 @@ fun WebR18BindOverlay(
     val sslErrorText = stringResource(R.string.web_r18_bind_error_ssl)
     val blockedUrlText = stringResource(R.string.web_r18_bind_error_blocked_url)
     val manualHintText = stringResource(R.string.web_r18_manual_dialog_message)
+    val syncFanboxStatusText = stringResource(R.string.web_bind_sync_fanbox_status)
+    val syncBothSuccessText = stringResource(R.string.web_bind_sync_both_success)
     val context = LocalContext.current
+
+    val canSyncFanbox = fanboxApi != null && !settingsState.hasFanboxSession
+    var syncFanboxAlso by remember(webSheetVisible.value) { mutableStateOf(canSyncFanbox) }
+    var syncingFanboxPhase by remember { mutableStateOf(false) }
 
     var webStatusMessage by remember { mutableStateOf<String?>(null) }
     var webIsError by remember { mutableStateOf(false) }
@@ -231,14 +291,27 @@ fun WebR18BindOverlay(
         webStatusMessage = null
         webIsError = false
         webVerifying = false
+        syncingFanboxPhase = false
         webProgress = 0
         lastAttemptedCookie = null
     }
 
+    fun finishWebBind(bothSynced: Boolean) {
+        clearWebViewSessionData(context)
+        webVerifying = false
+        syncingFanboxPhase = false
+        resetWebState()
+        webSheetVisible.value = false
+        if (bothSynced) {
+            Toast.makeText(context, syncBothSuccessText, Toast.LENGTH_SHORT).show()
+        }
+        latestOnBoundSuccess()
+    }
+
     fun inspectAndBindWebCookie(rawCookie: String?) {
-        if (!webSheetVisible.value || webVerifying || rawCookie.isNullOrBlank()) return
+        if (!webSheetVisible.value || webVerifying || syncingFanboxPhase || rawCookie.isNullOrBlank()) return
         val uid = latestActiveUid ?: return
-        val cookieUid = extractCookieUserId(rawCookie) ?: return
+        extractCookieUserId(rawCookie) ?: return
         if (rawCookie == lastAttemptedCookie) return
         lastAttemptedCookie = rawCookie
         webVerifying = true
@@ -272,11 +345,51 @@ fun WebR18BindOverlay(
             if (autoEnableR18Recommend) {
                 settings.setShowR18InRecommend(true)
             }
-            clearWebViewSessionData(context)
-            webVerifying = false
-            resetWebState()
-            webSheetVisible.value = false
-            latestOnBoundSuccess()
+            val targetFanboxApi = fanboxApi
+            if (syncFanboxAlso && targetFanboxApi != null && webViewRef != null) {
+                // Reuse the live Pixiv WebView session to silently SSO into FANBOX before wiping cookies.
+                syncingFanboxPhase = true
+                webVerifying = false
+                webIsError = false
+                webStatusMessage = syncFanboxStatusText
+                webViewRef?.loadUrl(FANBOX_SSO_LOGIN_URL)
+                var fanboxSynced = false
+                var lastTriedFanboxCookie: String? = null
+                val deadline = System.currentTimeMillis() + 12_000L
+                while (webSheetVisible.value && System.currentTimeMillis() < deadline) {
+                    val cm = CookieManager.getInstance()
+                    val ssoCookies = cm.getCookie(FANBOX_SSO_ORIGIN)
+                    val apiCookies = cm.getCookie(FANBOX_API_ORIGIN)
+                    val currentUrl = webViewRef?.url
+                    val allowNonStrict = isPostLoginFanboxSsoUrl(currentUrl)
+                    val candidate = extractFanboxSessId(ssoCookies, requireAuthenticatedFormat = true)
+                        ?: extractFanboxSessId(apiCookies, requireAuthenticatedFormat = true)
+                        ?: if (allowNonStrict) {
+                            extractFanboxSessId(ssoCookies, requireAuthenticatedFormat = false)
+                                ?: extractFanboxSessId(apiCookies, requireAuthenticatedFormat = false)
+                        } else {
+                            null
+                        }
+                    if (candidate != null && candidate != lastTriedFanboxCookie) {
+                        lastTriedFanboxCookie = candidate
+                        val check = runCatching {
+                            targetFanboxApi.verifySessionCookie(
+                                rawCookie = candidate,
+                                extraCookieHeader = ssoCookies,
+                            )
+                        }.getOrNull()
+                        if (check?.valid == true && settings.saveFanboxCookie(candidate)) {
+                            targetFanboxApi.clearCaches()
+                            fanboxSynced = true
+                            break
+                        }
+                    }
+                    delay(800L)
+                }
+                finishWebBind(bothSynced = fanboxSynced)
+            } else {
+                finishWebBind(bothSynced = false)
+            }
         }
     }
 
@@ -286,7 +399,7 @@ fun WebR18BindOverlay(
             resetWebState()
             while (webSheetVisible.value) {
                 delay(1200L)
-                if (!webVerifying) {
+                if (!webVerifying && !syncingFanboxPhase) {
                     val cookie = runCatching {
                         CookieManager.getInstance().getCookie(PIXIV_WEB_ORIGIN)
                     }.getOrNull()
@@ -343,6 +456,27 @@ fun WebR18BindOverlay(
                     modifier = Modifier.weight(1f),
                 )
             }
+            if (canSyncFanbox && !syncingFanboxPhase && !webVerifying) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.web_bind_sync_fanbox_option),
+                        kind = CouiTextKind.ItemSummary,
+                        color = colors.title,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = syncFanboxAlso,
+                        onCheckedChange = { syncFanboxAlso = it },
+                        dark = dark,
+                    )
+                }
+            }
             if (webVerifying || webProgress in 1..99) {
                 val fraction = if (webVerifying) 1f else (webProgress / 100f).coerceIn(0.05f, 0.99f)
                 Box(
@@ -398,8 +532,12 @@ fun WebR18BindOverlay(
                                 webSettings.loadWithOverviewMode = true
                                 webSettings.allowContentAccess = false
                                 webSettings.allowFileAccess = false
+                                webSettings.setGeolocationEnabled(false)
                                 @Suppress("DEPRECATION")
                                 webSettings.saveFormData = false
+                                @Suppress("DEPRECATION")
+                                webSettings.savePassword = false
+                                webSettings.javaScriptCanOpenWindowsAutomatically = false
                                 webSettings.setSupportMultipleWindows(false)
                                 webSettings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 webSettings.cacheMode = WebSettings.LOAD_NO_CACHE
@@ -417,7 +555,7 @@ fun WebR18BindOverlay(
                                         request: WebResourceRequest?,
                                     ): Boolean {
                                         val targetUrl = request?.url?.toString()
-                                        if (!isAllowedPixivWebLoginUrl(targetUrl)) {
+                                        if (!isAllowedPixivOrFanboxLoginUrl(targetUrl, allowFanbox = syncingFanboxPhase)) {
                                             if (request?.isForMainFrame == true) {
                                                 webIsError = true
                                                 webStatusMessage = blockedUrlText

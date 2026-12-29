@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.itos.coui.backdrop.CouiBackdrop
@@ -86,6 +87,25 @@ import kotlin.math.roundToInt
 
 internal enum class HistoryPanel { FILTER, SEARCH }
 
+internal data class HistoryFilterOption(
+    val bit: Int,
+    val labelRes: Int,
+    val icon: ImageVector,
+)
+
+@Composable
+private fun defaultPixivHistoryFilters(): List<HistoryFilterOption> = HistoryCategory.entries.map { category ->
+    val (label, icon) = when (category) {
+        HistoryCategory.ILLUST -> R.string.filter_illust to CouiIcons.Outlined.Photo
+        HistoryCategory.MANGA -> R.string.filter_manga to CouiIcons.Outlined.Album
+        HistoryCategory.NOVEL -> R.string.filter_novel to CouiIcons.Filled.BookOpen
+        HistoryCategory.AUTHOR -> R.string.work_type_author to CouiIcons.Filled.UserCircle
+        HistoryCategory.TAG -> R.string.search_mode_tag to LucideThin.Hash
+        HistoryCategory.FEATURE -> R.string.pixivision_title to CouiIcons.Outlined.LayoutSpliced
+    }
+    HistoryFilterOption(bit = category.bit, labelRes = label, icon = icon)
+}
+
 private fun Float.smoothRange(start: Float, end: Float): Float {
     val t = ((this - start) / (end - start)).coerceIn(0f, 1f)
     return t * t * (3f - 2f * t)
@@ -100,6 +120,18 @@ internal fun rememberPanelLift(open: Boolean): State<Float> = animateFloatAsStat
     visibilityThreshold = 0.001f,
     label = "History filter lift",
 )
+
+internal fun computeHistoryFilterToolbarWidth(
+    optionCount: Int,
+    maxAvailableWidth: Dp,
+): Dp {
+    val count = optionCount.coerceAtLeast(1)
+    val horizontalPadding = 12.dp // Row padding(horizontal = 6.dp)
+    val itemWidth = 44.dp
+    val itemSpacing = 4.dp // Arrangement.spacedBy(4.dp)
+    val idealWidth = horizontalPadding + itemWidth * count + itemSpacing * (count - 1)
+    return minOf(idealWidth, maxAvailableWidth.coerceAtLeast(0.dp))
+}
 
 @Composable
 internal fun HistoryControls(
@@ -116,6 +148,7 @@ internal fun HistoryControls(
     leftHanded: Boolean,
     dark: Boolean,
     modifier: Modifier = Modifier,
+    filterOptions: List<HistoryFilterOption> = defaultPixivHistoryFilters(),
 ) {
     val density = LocalDensity.current
     val navRenderer = remember { CouiFloatingRenderer() }
@@ -186,7 +219,10 @@ internal fun HistoryControls(
         val filterHeight = CouiFloatingToolbarDefaults.height
         val refreshGap = 8.dp
         val refreshSlot = filterHeight + refreshGap
-        val filterWidth = minOf(296.dp, (maxWidth - refreshSlot).coerceAtLeast(0.dp))
+        val filterWidth = computeHistoryFilterToolbarWidth(
+            optionCount = filterOptions.size,
+            maxAvailableWidth = maxWidth - refreshSlot,
+        )
         val filterPx = with(density) { filterWidth.roundToPx().toFloat() }
         val filterH = with(density) { filterHeight.roundToPx().toFloat() }
         val refreshGapPx = with(density) { refreshGap.roundToPx().toFloat() }
@@ -205,7 +241,7 @@ internal fun HistoryControls(
 
         fun filterBounds(): Rect {
             val progress = filterLift.value.coerceIn(0f, 1f)
-            val startW = barPx * 0.65f
+            val startW = minOf(barPx, filterPx) * 0.65f
             val spread = ((progress - 0.3f) / 0.7f).coerceIn(0f, 1f)
             val widthFraction = spread * spread * (3f - 2f * spread)
             val w = (startW + (filterPx - startW) * widthFraction).roundToInt().coerceAtLeast(1).toFloat()
@@ -296,7 +332,7 @@ internal fun HistoryControls(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    HistoryFilters(mask, onMask, normal, blue, dark, filterInteractive)
+                    HistoryFilters(mask, onMask, normal, blue, dark, filterInteractive, filterOptions)
                 }
             }
             Box(
@@ -458,17 +494,17 @@ private fun Modifier.recordSurface(
 }
 
 @Composable
-private fun RowScope.HistoryFilters(mask: Int, onMask: (Int) -> Unit, normal: Color, blue: Color, dark: Boolean, enabled: Boolean) {
-    for (category in HistoryCategory.entries) {
-        val (label, icon) = when (category) {
-            HistoryCategory.ILLUST -> R.string.filter_illust to CouiIcons.Outlined.Photo
-            HistoryCategory.MANGA -> R.string.filter_manga to CouiIcons.Outlined.Album
-            HistoryCategory.NOVEL -> R.string.filter_novel to CouiIcons.Filled.BookOpen
-            HistoryCategory.AUTHOR -> R.string.work_type_author to CouiIcons.Filled.UserCircle
-            HistoryCategory.TAG -> R.string.search_mode_tag to LucideThin.Hash
-            HistoryCategory.FEATURE -> R.string.pixivision_title to CouiIcons.Outlined.LayoutSpliced
-        }
-        val checked = mask and category.bit != 0
+private fun RowScope.HistoryFilters(
+    mask: Int,
+    onMask: (Int) -> Unit,
+    normal: Color,
+    blue: Color,
+    dark: Boolean,
+    enabled: Boolean,
+    options: List<HistoryFilterOption>,
+) {
+    for (option in options) {
+        val checked = mask and option.bit != 0
         val haptics = LocalHapticFeedback.current
         val source = remember { MutableInteractionSource() }
         Box(
@@ -476,13 +512,13 @@ private fun RowScope.HistoryFilters(mask: Int, onMask: (Int) -> Unit, normal: Co
                 .couiToolbarFeedback(dark, source, enabled, pressFeedback = true, maskInset = (-4).dp)
                 .toggleable(checked, source, indication = null, enabled = enabled, role = Role.Checkbox) {
                     haptics.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-                    onMask(mask xor category.bit)
+                    onMask(mask xor option.bit)
                 },
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                icon,
-                stringResource(label),
+                option.icon,
+                stringResource(option.labelRes),
                 Modifier.size(24.dp),
                 colorFilter = ColorFilter.tint(if (checked) blue else normal),
             )

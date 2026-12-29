@@ -34,6 +34,17 @@ enum class AuthorLinkPlatform {
     KOFI,
     WEIBO,
     MARSHMALLOW,
+    DISCORD,
+    MISSKEY,
+    MASTODON,
+    TIKTOK,
+    FACEBOOK,
+    DLSITE,
+    CIEN,
+    GUMROAD,
+    SUBSCRIBESTAR,
+    THREADS,
+    NICONICO,
     LINKHUB,
     WEBSITE,
 }
@@ -70,8 +81,13 @@ fun extractProfileLinks(
     fun addStandalone(rawUrl: String?) {
         val raw = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val cleanUrl = normalizeSafeHttpUrl(raw) ?: return
-        if (seen.add(dedupKey(cleanUrl))) {
-            result += buildAuthorLink(cleanUrl, range = null, webpageFallbackLabel = webpageFallbackLabel)
+        val key = dedupKey(cleanUrl)
+        if (seen.add(key)) {
+            val built = buildAuthorLink(cleanUrl, range = null, webpageFallbackLabel = webpageFallbackLabel)
+            val labelKey = "${built.platform.name}:${built.label.lowercase(Locale.ROOT)}"
+            if (seen.add("lbl:$labelKey")) {
+                result += built
+            }
         }
     }
 
@@ -85,10 +101,17 @@ fun extractProfileLinks(
             val endInclusive = match.range.first + trimmed.length - 1
             if (endInclusive < match.range.first) continue
             val range = match.range.first..endInclusive
-            if (seen.add(dedupKey(cleanUrl))) {
-                result += buildAuthorLink(cleanUrl, range = range, webpageFallbackLabel = webpageFallbackLabel)
+            val key = dedupKey(cleanUrl)
+            val built = buildAuthorLink(cleanUrl, range = range, webpageFallbackLabel = webpageFallbackLabel)
+            val labelKey = "lbl:${built.platform.name}:${built.label.lowercase(Locale.ROOT)}"
+            if (seen.add(key) && seen.add(labelKey)) {
+                result += built
             } else {
-                val existingIndex = result.indexOfFirst { dedupKey(it.url) == dedupKey(cleanUrl) && it.range == null }
+                val existingIndex = result.indexOfFirst {
+                    (dedupKey(it.url) == key ||
+                        (it.platform == built.platform && it.label.equals(built.label, ignoreCase = true))) &&
+                        it.range == null
+                }
                 if (existingIndex >= 0) {
                     result[existingIndex] = result[existingIndex].copy(range = range)
                 }
@@ -170,6 +193,17 @@ fun platformChipColor(platform: AuthorLinkPlatform, dark: Boolean, fallbackAccen
     AuthorLinkPlatform.KOFI -> Color(0xEB1FA2DA)
     AuthorLinkPlatform.WEIBO -> Color(0xEBD91E32)
     AuthorLinkPlatform.MARSHMALLOW -> Color(0xEBE4648E)
+    AuthorLinkPlatform.DISCORD -> Color(0xEB5865F2)
+    AuthorLinkPlatform.MISSKEY -> Color(0xEB86B300)
+    AuthorLinkPlatform.MASTODON -> Color(0xEB6364FF)
+    AuthorLinkPlatform.TIKTOK -> if (dark) Color(0xEB2D323B) else Color(0xEB111418)
+    AuthorLinkPlatform.FACEBOOK -> Color(0xEB1877F2)
+    AuthorLinkPlatform.DLSITE -> Color(0xEB1B4399)
+    AuthorLinkPlatform.CIEN -> Color(0xEB009FE8)
+    AuthorLinkPlatform.GUMROAD -> Color(0xEBD946A8)
+    AuthorLinkPlatform.SUBSCRIBESTAR -> Color(0xEB009688)
+    AuthorLinkPlatform.THREADS -> if (dark) Color(0xEB2D323B) else Color(0xEB111418)
+    AuthorLinkPlatform.NICONICO -> if (dark) Color(0xEB3B424D) else Color(0xEB252525)
     AuthorLinkPlatform.LINKHUB -> Color(0xEB5B5CE6)
     AuthorLinkPlatform.WEBSITE -> fallbackAccent
 }
@@ -203,17 +237,44 @@ private fun normalizeSafeHttpUrl(raw: String): String? {
     return raw
 }
 
+private val PIXIV_USER_PATH_REGEX = Regex("""^(?:/(?:en|ja|zh))?/users/([0-9]+)(?:/.*)?$""")
+private val TRACKING_QUERY_PARAMS = setOf("s", "t", "ref", "lang", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content")
+
 private fun dedupKey(url: String): String {
     val parsed = runCatching { URL(url) }.getOrNull() ?: return url.lowercase(Locale.ROOT)
-    val scheme = parsed.protocol?.lowercase(Locale.ROOT).orEmpty()
-    val rawHost = parsed.host?.lowercase(Locale.ROOT).orEmpty().removePrefix("www.")
+    val rawHost = parsed.host?.lowercase(Locale.ROOT).orEmpty()
+        .removePrefix("www.")
+        .removePrefix("mobile.")
+        .removePrefix("m.")
     val host = when (rawHost) {
-        "twitter.com", "mobile.twitter.com" -> "x.com"
+        "twitter.com" -> "x.com"
+        "discordapp.com" -> "discord.com"
         else -> rawHost
     }
     val path = parsed.path?.trimEnd('/').orEmpty()
-    val query = parsed.query?.let { "?$it" }.orEmpty()
-    return "$scheme://$host$path$query"
+    val rawQuery = parsed.query.orEmpty()
+
+    if (host == "pixiv.net") {
+        val userMatch = PIXIV_USER_PATH_REGEX.matchEntire(path)
+        if (userMatch != null) {
+            return "pixiv:user:${userMatch.groupValues[1]}"
+        }
+        if (path == "/member.php" || path == "/member_illust.php") {
+            val idParam = rawQuery.split('&')
+                .firstOrNull { it.startsWith("id=") }
+                ?.substringAfter('=')
+                ?.takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
+            if (idParam != null) return "pixiv:user:$idParam"
+        }
+    }
+
+    val cleanParams = rawQuery.split('&')
+        .filter { it.isNotBlank() }
+        .filterNot { it.substringBefore('=').lowercase(Locale.ROOT) in TRACKING_QUERY_PARAMS }
+        .sorted()
+        .joinToString("&")
+    val querySuffix = if (cleanParams.isNotEmpty()) "?$cleanParams" else ""
+    return "$host${path.lowercase(Locale.ROOT)}$querySuffix"
 }
 
 internal fun authorLinkFromUrl(
@@ -292,6 +353,20 @@ private fun buildAuthorLink(
         AuthorLinkPlatform.KOFI -> "Ko-fi"
         AuthorLinkPlatform.WEIBO -> "微博"
         AuthorLinkPlatform.MARSHMALLOW -> "Marshmallow"
+        AuthorLinkPlatform.DISCORD -> "Discord"
+        AuthorLinkPlatform.MISSKEY -> {
+            val handle = segments.firstOrNull()?.takeIf { it.startsWith("@") }
+            if (!handle.isNullOrBlank()) "Misskey · $handle" else "Misskey"
+        }
+        AuthorLinkPlatform.MASTODON -> "Mastodon"
+        AuthorLinkPlatform.TIKTOK -> "TikTok"
+        AuthorLinkPlatform.FACEBOOK -> "Facebook"
+        AuthorLinkPlatform.DLSITE -> "DLsite"
+        AuthorLinkPlatform.CIEN -> "Ci-en"
+        AuthorLinkPlatform.GUMROAD -> "Gumroad"
+        AuthorLinkPlatform.SUBSCRIBESTAR -> "SubscribeStar"
+        AuthorLinkPlatform.THREADS -> "Threads"
+        AuthorLinkPlatform.NICONICO -> "Niconico"
         AuthorLinkPlatform.PIXIV -> "Pixiv"
         AuthorLinkPlatform.LINKHUB -> cleanHost
         AuthorLinkPlatform.WEBSITE -> cleanHost.ifBlank { webpageFallbackLabel }
@@ -325,6 +400,20 @@ private fun classifyPlatform(host: String): AuthorLinkPlatform = when {
     host == "ko-fi.com" -> AuthorLinkPlatform.KOFI
     host == "weibo.com" || host == "weibo.cn" || host.endsWith(".weibo.com") -> AuthorLinkPlatform.WEIBO
     host == "marshmallow-qa.com" -> AuthorLinkPlatform.MARSHMALLOW
+    host == "discord.gg" || host == "discord.com" || host == "discordapp.com" ||
+        host.endsWith(".discord.com") -> AuthorLinkPlatform.DISCORD
+    host == "misskey.io" || host == "misskey.design" || host.endsWith(".misskey.io") -> AuthorLinkPlatform.MISSKEY
+    host == "mastodon.social" || host == "pawoo.net" || host == "baraag.net" -> AuthorLinkPlatform.MASTODON
+    host == "tiktok.com" || host.endsWith(".tiktok.com") -> AuthorLinkPlatform.TIKTOK
+    host == "facebook.com" || host == "fb.com" || host.endsWith(".facebook.com") -> AuthorLinkPlatform.FACEBOOK
+    host == "dlsite.com" || host.endsWith(".dlsite.com") -> {
+        if (host.startsWith("ci-en.")) AuthorLinkPlatform.CIEN else AuthorLinkPlatform.DLSITE
+    }
+    host == "ci-en.net" || host.endsWith(".ci-en.net") -> AuthorLinkPlatform.CIEN
+    host == "gumroad.com" || host.endsWith(".gumroad.com") -> AuthorLinkPlatform.GUMROAD
+    host == "subscribestar.com" || host == "subscribestar.adult" -> AuthorLinkPlatform.SUBSCRIBESTAR
+    host == "threads.net" || host == "threads.com" -> AuthorLinkPlatform.THREADS
+    host == "nicovideo.jp" || host.endsWith(".nicovideo.jp") -> AuthorLinkPlatform.NICONICO
     host == "pixiv.net" || host.endsWith(".pixiv.net") -> AuthorLinkPlatform.PIXIV
     host == "lit.link" || host == "linktr.ee" || host == "potofu.me" || host == "profcard.info" -> AuthorLinkPlatform.LINKHUB
     else -> AuthorLinkPlatform.WEBSITE

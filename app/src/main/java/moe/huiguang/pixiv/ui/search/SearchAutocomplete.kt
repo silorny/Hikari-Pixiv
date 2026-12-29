@@ -1419,6 +1419,8 @@ private fun describeDirectIntent(intent: SearchIntent?): String = when (intent) 
     is SearchIntent.Tag -> "#${intent.tag}"
     is SearchIntent.Series -> "Series ${intent.seriesId}"
     is SearchIntent.Pixivision -> "Pixivision ${intent.id}"
+    is SearchIntent.FanboxCreator -> "FANBOX @${intent.creatorId}"
+    is SearchIntent.FanboxPost -> "FANBOX #${intent.postId}"
     else -> ""
 }
 

@@ -12,6 +12,7 @@ import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -415,13 +416,15 @@ fun TabActionBar(
     dark: Boolean = CouiTheme.isDark,
     lightColor: Color = Color.White,
     themeTint: Color = CouiTheme.materialTintFor(dark),
+    itemWidth: Dp = 70.dp,
+    showSelectionIndicator: Boolean = false,
 ) {
     require(items.isNotEmpty() && selectedIndex in items.indices)
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val selectedColor = (if (dark) Color.White else Color.Black).copy(alpha = 230f / 255f)
     val unselectedColor = (if (dark) Color.White else Color.Black).copy(alpha = 184f / 255f)
-    val maxMenuWidth = 24.dp + 70.dp * items.size + 8.dp * (items.size - 1)
+    val maxMenuWidth = 24.dp + itemWidth * items.size + 8.dp * (items.size - 1)
 
     var previewSelection by remember { mutableIntStateOf(selectedIndex) }
     val currentSelection by rememberUpdatedState(selectedIndex)
@@ -621,6 +624,16 @@ fun TabActionBar(
                     Column(
                         Modifier
                             .fillMaxSize()
+                            .then(
+                                if (showSelectionIndicator && isSelected) {
+                                    Modifier.background(
+                                        color = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f),
+                                        shape = CouiCapsuleShape,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .couiNavigationFeedback(dark, interactionSource)
                             .padding(top = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
