@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import moe.huiguang.pixiv.design.components.NavigationItem
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.rememberControlAnchor
 import moe.huiguang.pixiv.design.components.artworkSource
 import moe.huiguang.pixiv.design.components.withMotion
@@ -48,7 +49,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -75,9 +78,6 @@ import com.itos.coui.layout.Group
 import com.itos.coui.layout.Item
 import com.itos.coui.layout.rememberCouiImeInsets
 import com.itos.coui.menu.CouiMenuItem
-import com.itos.coui.menu.Menu
-import com.itos.coui.menu.couiMenuAnchor
-import com.itos.coui.menu.rememberCouiMenuAnchor
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.scroll.couiVerticalScroll
 import com.itos.coui.scroll.rememberCouiOverscrollEffect
@@ -93,10 +93,14 @@ import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.net.TranslationTargetLanguage
+import moe.huiguang.pixiv.data.net.isLocalNetworkPermissionRequired
 import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
+import moe.huiguang.pixiv.permission.LocalNetworkPermission
+import moe.huiguang.pixiv.permission.rememberLocalNetworkPermissionController
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.AdaptiveTokens
 import moe.huiguang.pixiv.design.WindowWidthTier
+import moe.huiguang.pixiv.design.components.MenuSettingItem
 import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.SwitchSettingItem
 import moe.huiguang.pixiv.design.components.softClickable
@@ -121,6 +125,8 @@ fun TranslationSettingsScreen(
     editorId: String?,
     onManage: () -> Unit,
     onEdit: (String) -> Unit,
+    customizingScopes: Boolean = false,
+    onOpenContentScopes: () -> Unit = {},
 ) {
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
@@ -130,7 +136,10 @@ fun TranslationSettingsScreen(
     val editing = editorId != null
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val resources = LocalResources.current
     val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
+    val lanPermission = rememberLocalNetworkPermissionController(windowBackdrop = windowBackdrop)
     val isLargeScreen = rememberWindowWidthTier() != WindowWidthTier.Compact
     val state by settings.state.collectAsState()
     val enabled = state.translationConfig.isEnabled
@@ -207,8 +216,15 @@ fun TranslationSettingsScreen(
     fun profileRow(profile: TranslationProfile) {
         Item(
             onClick = touchAction {
-                profileError = !settings.selectProfile(profile.id)
-                if (!profileError && managing) onBack()
+                val ok = settings.selectProfile(profile.id)
+                profileError = !ok
+                if (ok) {
+                    if (managing) {
+                        lanPermission.ensurePromptIfNeeded(profile.baseUrl) { onBack() }
+                    } else {
+                        lanPermission.ensurePromptIfNeeded(profile.baseUrl)
+                    }
+                }
             },
             summary = { Text(text = profile.model, kind = CouiTextKind.ItemSummary, color = colors.summary, maxLines = 1) },
             trailing = {
@@ -270,6 +286,67 @@ fun TranslationSettingsScreen(
                                 profileRow(profile)
                             }
                         }
+                    } else if (customizingScopes && !editing) {
+                        val engineOffLabel = stringResource(R.string.translation_provider_off)
+                        val engineGoogleLabel = stringResource(R.string.translation_provider_google)
+                        val engineLlmLabel = stringResource(R.string.translation_provider_llm)
+                        fun engineMenuItems(selectedEngine: TranslationProvider): List<CouiMenuItem<TranslationProvider>> =
+                            listOf(
+                                CouiMenuItem(
+                                    value = TranslationProvider.OFF,
+                                    text = engineOffLabel,
+                                    selected = selectedEngine == TranslationProvider.OFF,
+                                ),
+                                CouiMenuItem(
+                                    value = TranslationProvider.GOOGLE,
+                                    text = engineGoogleLabel,
+                                    selected = selectedEngine == TranslationProvider.GOOGLE,
+                                ),
+                                CouiMenuItem(
+                                    value = TranslationProvider.CUSTOM_LLM,
+                                    text = engineLlmLabel,
+                                    selected = selectedEngine == TranslationProvider.CUSTOM_LLM,
+                                ),
+                            )
+
+                        @Composable
+                        fun engineSetting(title: Int, scope: TranslationScope, engine: TranslationProvider) {
+                            MenuSettingItem(
+                                title = stringResource(title),
+                                valueText = engineLabel(engine),
+                                items = engineMenuItems(engine),
+                                first = scope == TranslationScope.NOVEL_BODY,
+                                last = scope == TranslationScope.COMMENT,
+                                onSelect = { selected ->
+                                    settings.setTranslationEngine(scope, selected)
+                                    if (scope == TranslationScope.TITLE) {
+                                        settings.setTranslateNovelTitle(selected != TranslationProvider.OFF)
+                                    }
+                                },
+                            )
+                        }
+
+                        Group(title = stringResource(R.string.translation_content_group)) {
+                            engineSetting(R.string.translation_scope_novel, TranslationScope.NOVEL_BODY, state.translationNovelEngine)
+                            Divider()
+                            engineSetting(
+                                R.string.translation_scope_title,
+                                TranslationScope.TITLE,
+                                if (state.translateNovelTitle) state.translationTitleEngine else TranslationProvider.OFF,
+                            )
+                            Divider()
+                            engineSetting(R.string.translation_scope_caption, TranslationScope.CAPTION, state.translationCaptionEngine)
+                            Divider()
+                            engineSetting(R.string.translation_scope_series, TranslationScope.SERIES, state.translationSeriesEngine)
+                            Divider()
+                            engineSetting(R.string.translation_scope_author, TranslationScope.AUTHOR, state.translationAuthorEngine)
+                            Divider()
+                            engineSetting(R.string.translation_scope_tag, TranslationScope.TAG, state.translationTagEngine)
+                            Divider()
+                            engineSetting(R.string.translation_scope_pixpedia, TranslationScope.PIXPEDIA, state.translationPixpediaEngine)
+                            Divider()
+                            engineSetting(R.string.translation_scope_comment, TranslationScope.COMMENT, state.translationCommentEngine)
+                        }
                     } else if (!editing) {
                         Group(
                             title = stringResource(R.string.settings_translation_title),
@@ -328,6 +405,7 @@ fun TranslationSettingsScreen(
                                     title = stringResource(R.string.translation_target_title),
                                     valueText = targetLabel,
                                     items = targetMenuItems,
+                                    first = true,
                                     onSelect = { selected ->
                                         settings.setTranslationTargetLanguage(selected)
                                     },
@@ -356,6 +434,7 @@ fun TranslationSettingsScreen(
                                     title = stringResource(R.string.translation_fallback),
                                     valueText = fallbackLabels.getValue(state.translationFallback),
                                     summary = stringResource(R.string.translation_fallback_hint),
+                                    last = true,
                                     items = fallbackLabels.map { (provider, label) ->
                                         CouiMenuItem(value = provider, text = label, selected = provider == state.translationFallback)
                                     },
@@ -365,63 +444,38 @@ fun TranslationSettingsScreen(
                         }
 
                         if (enabled) {
-                            val engineOffLabel = stringResource(R.string.translation_provider_off)
-                            val engineGoogleLabel = stringResource(R.string.translation_provider_google)
-                            val engineLlmLabel = stringResource(R.string.translation_provider_llm)
-                            fun engineMenuItems(selectedEngine: TranslationProvider): List<CouiMenuItem<TranslationProvider>> =
-                                listOf(
-                                    CouiMenuItem(
-                                        value = TranslationProvider.OFF,
-                                        text = engineOffLabel,
-                                        selected = selectedEngine == TranslationProvider.OFF,
-                                    ),
-                                    CouiMenuItem(
-                                        value = TranslationProvider.GOOGLE,
-                                        text = engineGoogleLabel,
-                                        selected = selectedEngine == TranslationProvider.GOOGLE,
-                                    ),
-                                    CouiMenuItem(
-                                        value = TranslationProvider.CUSTOM_LLM,
-                                        text = engineLlmLabel,
-                                        selected = selectedEngine == TranslationProvider.CUSTOM_LLM,
-                                    ),
-                                )
-
-                            @Composable
-                            fun engineSetting(title: Int, scope: TranslationScope, engine: TranslationProvider) {
-                                MenuSettingItem(
-                                    title = stringResource(title),
-                                    valueText = engineLabel(engine),
-                                    items = engineMenuItems(engine),
-                                    first = scope == TranslationScope.NOVEL_BODY,
-                                    last = scope == TranslationScope.COMMENT,
-                                    onSelect = { engine ->
-                                        settings.setTranslationEngine(scope, engine)
-                                        if (scope == TranslationScope.TITLE) {
-                                            settings.setTranslateNovelTitle(engine != TranslationProvider.OFF)
-                                        }
+                            val activeScopesCount = listOf(
+                                state.translationNovelEngine,
+                                if (state.translateNovelTitle) state.translationTitleEngine else TranslationProvider.OFF,
+                                state.translationCaptionEngine,
+                                state.translationSeriesEngine,
+                                state.translationAuthorEngine,
+                                state.translationTagEngine,
+                                state.translationPixpediaEngine,
+                                state.translationCommentEngine,
+                            ).count { it != TranslationProvider.OFF }
+                            Group {
+                                NavigationItem(
+                                    onClick = onOpenContentScopes,
+                                    trailing = { NextChevron() },
+                                    summary = {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.translation_custom_content_summary_fmt,
+                                                activeScopesCount,
+                                                TranslationScope.entries.size,
+                                            ),
+                                            kind = CouiTextKind.ItemSummary,
+                                            color = colors.summary,
+                                        )
                                     },
-                                )
-                            }
-
-                            Group(title = stringResource(R.string.translation_content_group)) {
-                                engineSetting(R.string.translation_scope_novel, TranslationScope.NOVEL_BODY, state.translationNovelEngine)
-                                Divider()
-                                engineSetting(
-                                    R.string.translation_scope_title,
-                                    TranslationScope.TITLE,
-                                    if (state.translateNovelTitle) state.translationTitleEngine else TranslationProvider.OFF,
-                                )
-                                Divider()
-                                engineSetting(R.string.translation_scope_caption, TranslationScope.CAPTION, state.translationCaptionEngine)
-                                Divider()
-                                engineSetting(R.string.translation_scope_author, TranslationScope.AUTHOR, state.translationAuthorEngine)
-                                Divider()
-                                engineSetting(R.string.translation_scope_tag, TranslationScope.TAG, state.translationTagEngine)
-                                Divider()
-                                engineSetting(R.string.translation_scope_pixpedia, TranslationScope.PIXPEDIA, state.translationPixpediaEngine)
-                                Divider()
-                                engineSetting(R.string.translation_scope_comment, TranslationScope.COMMENT, state.translationCommentEngine)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.translation_custom_content_title),
+                                        kind = CouiTextKind.ItemTitle,
+                                        color = colors.title,
+                                    )
+                                }
                             }
 
                             Group(title = stringResource(R.string.profile_select), footer = stringResource(R.string.profile_hint)) {
@@ -522,10 +576,13 @@ fun TranslationSettingsScreen(
                                     maxLines = 1,
                                 )
                                 Divider()
-                                Item(
-                                    enabled = !fetchingModels,
-                                    onClick = touchAction {
-                                        if (fetchingModels) return@touchAction
+                                val lanDeniedMsg = resources.getString(R.string.local_network_permission_error)
+                                fun startFetchModels(allowPermissionRetry: Boolean = true) {
+                                    if (fetchingModels) return
+                                    lanPermission.runWithAccess(
+                                        url = draft.baseUrl,
+                                        onDenied = { modelsErrorText = lanDeniedMsg },
+                                    ) {
                                         fetchingModels = true
                                         modelsErrorText = null
                                         val cfg = draftConfig
@@ -542,15 +599,34 @@ fun TranslationSettingsScreen(
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (e: Throwable) {
-                                                modelsErrorText = TranslationService.redactSecret(
-                                                    sanitizeUserFacingError(e.message, "Error"),
-                                                    draft.apiKey.trim(),
-                                                )
+                                                if (e.isLocalNetworkPermissionRequired()) {
+                                                    if (allowPermissionRetry &&
+                                                        LocalNetworkPermission.isRequiredOnDevice() &&
+                                                        !LocalNetworkPermission.isGranted(context)
+                                                    ) {
+                                                        lanPermission.requestOnDemand(
+                                                            onDenied = { modelsErrorText = lanDeniedMsg },
+                                                        ) {
+                                                            startFetchModels(allowPermissionRetry = false)
+                                                        }
+                                                    } else {
+                                                        modelsErrorText = lanDeniedMsg
+                                                    }
+                                                } else {
+                                                    modelsErrorText = TranslationService.redactSecret(
+                                                        sanitizeUserFacingError(e.message, "Error"),
+                                                        draft.apiKey.trim(),
+                                                    )
+                                                }
                                             } finally {
                                                 fetchingModels = false
                                             }
                                         }
-                                    },
+                                    }
+                                }
+                                Item(
+                                    enabled = !fetchingModels,
+                                    onClick = touchAction { startFetchModels() },
                                     trailing = { NextChevron() },
                                     summary = modelsErrorText?.let { err ->
                                         {
@@ -583,7 +659,11 @@ fun TranslationSettingsScreen(
                                     value = draft.apiKey,
                                     onValueChange = { draft = draft.copy(apiKey = it) },
                                     title = stringResource(R.string.translation_llm_api_key),
-                                    placeholder = "sk-...",
+                                    placeholder = if (matchedPreset == null) {
+                                        stringResource(R.string.translation_llm_api_key_optional_placeholder)
+                                    } else {
+                                        "sk-..."
+                                    },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                     minLines = 1,
                                     maxLines = 1,
@@ -628,18 +708,23 @@ fun TranslationSettingsScreen(
                                 enabled = canSave && draft != active,
                                 style = CouiButtonStyle.Primary,
                                 onClick = touchAction(HapticFeedbackType.Confirm) {
-                                    profileError = !settings.saveProfile(draft)
-                                    if (!profileError) onBack()
+                                    val saved = settings.saveProfile(draft)
+                                    profileError = !saved
+                                    if (saved) {
+                                        lanPermission.ensurePromptIfNeeded(draft.baseUrl) { onBack() }
+                                    }
                                 },
                             ) {
                                 Text(text = stringResource(R.string.profile_save), kind = CouiTextKind.Button)
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Button(
-                                    modifier = Modifier.weight(1f),
-                                    enabled = !testing && draftConfig.isCustomLlmReady,
-                                    style = CouiButtonStyle.Secondary,
-                                    onClick = touchAction(HapticFeedbackType.Confirm) {
+                                val lanDeniedMsg = resources.getString(R.string.local_network_permission_error)
+                                fun startTestConnection(allowPermissionRetry: Boolean = true) {
+                                    if (testing) return
+                                    lanPermission.runWithAccess(
+                                        url = draft.baseUrl,
+                                        onDenied = { testErrorText = lanDeniedMsg },
+                                    ) {
                                         testing = true
                                         testResultText = null
                                         testErrorText = null
@@ -651,15 +736,36 @@ fun TranslationSettingsScreen(
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (e: Throwable) {
-                                                testErrorText = TranslationService.redactSecret(
-                                                    sanitizeUserFacingError(e.message, "Error"),
-                                                    draft.apiKey.trim(),
-                                                )
+                                                if (e.isLocalNetworkPermissionRequired()) {
+                                                    if (allowPermissionRetry &&
+                                                        LocalNetworkPermission.isRequiredOnDevice() &&
+                                                        !LocalNetworkPermission.isGranted(context)
+                                                    ) {
+                                                        lanPermission.requestOnDemand(
+                                                            onDenied = { testErrorText = lanDeniedMsg },
+                                                        ) {
+                                                            startTestConnection(allowPermissionRetry = false)
+                                                        }
+                                                    } else {
+                                                        testErrorText = lanDeniedMsg
+                                                    }
+                                                } else {
+                                                    testErrorText = TranslationService.redactSecret(
+                                                        sanitizeUserFacingError(e.message, "Error"),
+                                                        draft.apiKey.trim(),
+                                                    )
+                                                }
                                             } finally {
                                                 testing = false
                                             }
                                         }
-                                    },
+                                    }
+                                }
+                                Button(
+                                    modifier = Modifier.weight(1f),
+                                    enabled = !testing && draftConfig.isCustomLlmReady,
+                                    style = CouiButtonStyle.Secondary,
+                                    onClick = touchAction(HapticFeedbackType.Confirm) { startTestConnection() },
                                 ) {
                                     Text(
                                         text = stringResource(
@@ -736,6 +842,7 @@ fun TranslationSettingsScreen(
             title = stringResource(when {
                 editing -> R.string.translation_llm_group
                 managing -> R.string.profile_manage
+                customizingScopes -> R.string.translation_custom_content_title
                 else -> R.string.settings_translation_title
             }),
             backdrop = backdrop,
@@ -755,7 +862,7 @@ fun TranslationSettingsScreen(
             onDismissRequest = { clearCacheDialogVisible = false },
             title = stringResource(R.string.translation_cache_clear_title),
             message = stringResource(R.string.translation_cache_clear_message),
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             material = dialogMaterial,
             backdrop = windowBackdrop,
             confirmAction = CouiDialogAction(
@@ -779,6 +886,7 @@ fun TranslationSettingsScreen(
             onDismissRequest = { deleting = null },
             title = stringResource(R.string.profile_delete),
             message = stringResource(R.string.profile_remove, deleting?.name.orEmpty()),
+            placement = rememberAdaptiveDialogPlacement(),
             material = dialogMaterial, backdrop = windowBackdrop,
             confirmAction = CouiDialogAction(text = stringResource(R.string.action_confirm), colors = destructiveColors,
                 onClick = touchAction {
@@ -802,7 +910,7 @@ fun TranslationSettingsScreen(
             title = stringResource(R.string.translation_llm_preset),
             items = presetChoices,
             selectedValue = selectedPreset ?: LlmProviderPreset.OPENAI,
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             onItemSelected = touchSelection { chosen ->
                 draft = draft.copy(baseUrl = chosen.baseUrl, model = chosen.defaultModel,
                     apiKey = if (draft.baseUrl == chosen.baseUrl) draft.apiKey else "")
@@ -831,7 +939,7 @@ fun TranslationSettingsScreen(
             title = stringResource(R.string.translation_llm_select_model),
             items = modelChoices,
             selectedValue = draft.model.takeIf { it in fetchedModels },
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             onItemSelected = touchSelection { chosenModel ->
                 draft = draft.copy(model = chosenModel)
                 modelsDialogVisible = false
@@ -846,75 +954,6 @@ fun TranslationSettingsScreen(
                 ),
             ),
             backdrop = windowBackdrop,
-        )
-    }
-}
-
-@Composable
-internal fun <T> MenuSettingItem(
-    title: String,
-    valueText: String,
-    items: List<CouiMenuItem<T>>,
-    first: Boolean = false,
-    last: Boolean = false,
-    summary: String? = null,
-    onSelect: (T) -> Unit,
-) {
-    val colors = CouiPageDefaults.themeColors()
-    val anchor = rememberCouiMenuAnchor()
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        Item(
-            modifier = Modifier.couiMenuAnchor(anchor).then(
-                if (first || last) Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp) else Modifier,
-            ),
-            contentPadding = PaddingValues(
-                start = CouiPageDefaults.rowPadding,
-                top = CouiPageDefaults.contentPadding + if (first) 2.dp else 0.dp,
-                end = CouiPageDefaults.rowPadding,
-                bottom = CouiPageDefaults.contentPadding + if (last) 2.dp else 0.dp,
-            ),
-            onClick = touchAction { anchor.open { expanded = true } },
-            summary = summary?.let { label ->
-                @Composable { Text(text = label, kind = CouiTextKind.ItemSummary, color = colors.summary) }
-            },
-            trailing = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = valueText,
-                        kind = CouiTextKind.ItemSummary,
-                        color = colors.summary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 160.dp),
-                    )
-                    Icon(
-                        imageVector = CouiIcons.Outlined.Popup,
-                        contentDescription = null,
-                        tint = colors.summary,
-                    )
-                }
-            },
-        ) {
-            Text(
-                text = title,
-                kind = CouiTextKind.ItemTitle,
-                color = colors.title,
-            )
-        }
-        Menu(
-            anchor = anchor,
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            items = items,
-            showSelectionCheckmark = true,
-            onItemClick = touchSelection { item ->
-                expanded = false
-                onSelect(item.value)
-            },
         )
     }
 }

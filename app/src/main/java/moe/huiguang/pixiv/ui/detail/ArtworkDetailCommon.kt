@@ -58,6 +58,7 @@ import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.design.components.softClickable
 import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.ui.common.rememberEditedTagNames
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -126,6 +127,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import moe.huiguang.pixiv.App
 import moe.huiguang.pixiv.LocalPullDismissOverlayHost
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.media.DownloadManager
@@ -142,15 +144,19 @@ import moe.huiguang.pixiv.data.model.IllustPage
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchItem
 import moe.huiguang.pixiv.data.model.ShareFormatter
+import moe.huiguang.pixiv.data.model.parseFanboxLinksFromHtml
 import moe.huiguang.pixiv.data.model.parseFanboxUrl
+import moe.huiguang.pixiv.data.model.parseLinkedWorks
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.TranslationService
+import moe.huiguang.pixiv.ui.fanbox.FanboxLinksSection
 import moe.huiguang.pixiv.data.repo.EngagementEvent
 import moe.huiguang.pixiv.data.repo.EngagementKind
 import moe.huiguang.pixiv.data.repo.EngagementRepository
 import moe.huiguang.pixiv.data.store.ContentBadgeKind
 import moe.huiguang.pixiv.data.store.ContentFilter
 import moe.huiguang.pixiv.data.store.FavoriteEntry
+import moe.huiguang.pixiv.data.store.FavoriteStore
 import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.data.store.SettingsState
 import moe.huiguang.pixiv.data.store.SettingsStore
@@ -804,6 +810,7 @@ fun ArtworkDetailScaffold(
     },
     afterMetadataContent: (@Composable (IllustDetail, List<IllustPage>, Int) -> Unit)? = null,
     translation: TranslationService? = null,
+    favorites: FavoriteStore? = null,
 ) {
     val colors = CouiPageDefaults.themeColors()
     val context = LocalContext.current
@@ -825,8 +832,14 @@ fun ArtworkDetailScaffold(
     var translatingTags by remember(controller.workId, tagTransCfg.provider, tagTransCfg.targetLanguage, localeTag) { mutableStateOf(false) }
     val editedNames = rememberEditedTagNames(current?.tags.orEmpty(), translation, settingsState.translationConfig)
 
+    val fanboxEnabled = settingsState.showFanboxEntry && settingsState.hasFanboxSession
+    val resolvedFanboxApi = remember(context, fanboxEnabled) {
+        if (fanboxEnabled) (context.applicationContext as? App)?.container?.fanboxApi else null
+    }
+
     fun handleExternalOrFanboxUrl(url: String) {
-        when (val fanbox = parseFanboxUrl(url)) {
+        val fanbox = if (fanboxEnabled) parseFanboxUrl(url) else null
+        when (fanbox) {
             is FanboxLinkTarget.Creator -> onOpenFanboxCreator(fanbox.creatorId)
             is FanboxLinkTarget.Post -> onOpenFanboxPost(fanbox.postId)
             null -> {
@@ -934,40 +947,89 @@ fun ArtworkDetailScaffold(
                         commentsDisabled = workDetail.commentsDisabled,
                         knownTotal = workDetail.commentCount,
                     )
-                    // Header and comment preview always span one row each, even without other works.
-                    val firstRelLayoutIndex = 2 + (if (visibleAuthorWorks.size > 1) 1 else 0) +
+                    val description = remember(workDetail.description) {
+                        plainCaption(workDetail.description)
+                    }
+                    val fanboxLinks = remember(workDetail.description, fanboxEnabled) {
+                        if (fanboxEnabled) parseFanboxLinksFromHtml(workDetail.description) else emptyList()
+                    }
+                    val hasLinkedWorks = remember(workDetail.description, workDetail.id) {
+                        parseLinkedWorks(workDetail.description, "illust", workDetail.id).isNotEmpty()
+                    }
+                    val mergedTranslations = remember(workDetail.tagTranslations, extraTagTranslations, editedNames) {
+                        extraTagTranslations + workDetail.tagTranslations + editedNames
+                    }
+                    val tagChips = remember(workDetail.xRestrict, workDetail.aiType, workDetail.tags, settingsState.blockedTags, mergedTranslations) {
+                        buildWorkTagChips(
+                            xRestrict = workDetail.xRestrict,
+                            aiType = workDetail.aiType,
+                            tags = workDetail.tags,
+                            blockedTags = settingsState.blockedTags,
+                            tagTranslations = mergedTranslations,
+                        )
+                    }
+                    val hasIntroCard = description.isNotEmpty()
+                    val hasFanboxSection = fanboxEnabled && fanboxLinks.isNotEmpty()
+                    val hasExtraSections = hasFanboxSection || workDetail.series != null || hasLinkedWorks
+                    val hasTagsSection = tagChips.isNotEmpty()
+                    val headerKeys = remember(hasIntroCard, hasExtraSections, hasTagsSection) {
+                        buildList {
+                            add("detail-header-body")
+                            if (hasIntroCard) add("detail-intro-card")
+                            if (hasExtraSections) add("detail-extra-sections")
+                            if (hasTagsSection) add("detail-tags")
+                        }
+                    }
+                    val headerKeySet = remember(headerKeys) { headerKeys.toSet() }
+                    val headerSlotCount = headerKeys.size
+                    val firstRelLayoutIndex = headerSlotCount +
+                        (if (visibleAuthorWorks.size > 1) 1 else 0) +
+                        1 +
                         (if (visibleRelatedWorks.isNotEmpty() || controller.relatedLoading) 1 else 0)
-                    var pastOtherWorks by remember(controller.workId) { mutableStateOf(false) }
-                    var scrollTopActive by remember(controller.workId) { mutableStateOf(false) }
-                    var autoScrollingToTop by remember(controller.workId) { mutableStateOf(false) }
-                    var lastExpandedMode by remember(controller.workId) { mutableStateOf(DetailPrimaryMode.VIEW_IMAGE) }
+                    val scrollBarState = remember(controller.workId) { DetailBottomBarScrollState() }
                     val defaultHeaderHeightPx = with(density) { (if (isExpanded) 480.dp else 1100.dp).toPx() }
                     val defaultOtherWorksHeightPx = with(density) { 180.dp.toPx() }
-                    val knownHeaderHeightPx = remember(controller.workId, isExpanded) { floatArrayOf(defaultHeaderHeightPx) }
+                    val knownHeaderHeights = remember(controller.workId, isExpanded) { mutableMapOf<String, Float>() }
                     val knownOtherWorksHeightPx = remember(controller.workId, isExpanded) { floatArrayOf(defaultOtherWorksHeightPx) }
                     val knownPreviewHeightPx = remember(controller.workId, isExpanded) { floatArrayOf(0f) }
 
-                    val scrollAnchorState by remember(
+                    LaunchedEffect(
                         gridState,
+                        controller.workId,
+                        headerKeys,
                         visibleAuthorWorks.size,
                         visibleRelatedWorks.size,
                         controller.relatedLoading,
                         rightPaneColumns,
                         statusTopPx,
                     ) {
-                        derivedStateOf {
+                        snapshotFlow {
                             val info = gridState.layoutInfo
                             val visible = info.visibleItemsInfo
-                            val viewportH = info.viewportSize.height.toFloat()
                             val hasAuthorOtherWorks = visibleAuthorWorks.size > 1
-                            val headerItem = visible.firstOrNull { it.key == "detail-header-body" }
+                            for (item in visible) {
+                                val keyStr = item.key.toString()
+                                if (keyStr in headerKeySet && item.size.height > 0) {
+                                    knownHeaderHeights[keyStr] = item.size.height.toFloat()
+                                } else if (keyStr == "author-other-works" && item.size.height > 0) {
+                                    knownOtherWorksHeightPx[0] = item.size.height.toFloat()
+                                } else if (keyStr == "comment-preview" && item.size.height > 0) {
+                                    knownPreviewHeightPx[0] = item.size.height.toFloat()
+                                }
+                            }
+                            val viewportH = info.viewportSize.height.toFloat()
+                            val firstVisibleHeader = visible.firstOrNull { it.key in headerKeySet }
+                            val lastVisibleHeader = visible.lastOrNull { it.key in headerKeySet }
+                            val anyHeaderVisible = firstVisibleHeader != null
+                            val lastHeaderIndex = headerSlotCount - 1
+                            val authorWorksIndex = headerSlotCount
                             val authorWorksItem = visible.firstOrNull { it.key == "author-other-works" }
                             val leftDown = if (visible.isEmpty()) {
                                 false
                             } else if (hasAuthorOtherWorks) {
-                                headerItem == null && authorWorksItem == null && visible.first().index > 1
+                                !anyHeaderVisible && authorWorksItem == null && visible.first().index > authorWorksIndex
                             } else {
-                                headerItem == null && visible.first().index > 0
+                                !anyHeaderVisible && visible.first().index > lastHeaderIndex
                             }
                             val reachedMiddle = if (visible.isEmpty() || viewportH <= 0f) {
                                 true
@@ -975,18 +1037,18 @@ fun ArtworkDetailScaffold(
                                 val authorCenterY = authorWorksItem?.let {
                                     it.offset.y - info.viewportStartOffset + it.size.height * 0.5f
                                 }
-                                val headerTopY = headerItem?.let { it.offset.y - info.viewportStartOffset }
+                                val firstHeaderTopY = firstVisibleHeader?.let { it.offset.y - info.viewportStartOffset }
                                 (authorCenterY != null && authorCenterY <= viewportH * 0.52f) ||
-                                    (headerTopY != null && headerTopY >= -statusTopPx) ||
-                                    (headerItem != null && authorWorksItem == null && visible.first().index == 0) ||
+                                    (firstHeaderTopY != null && firstHeaderTopY >= -statusTopPx) ||
+                                    (anyHeaderVisible && authorWorksItem == null && visible.first().index <= lastHeaderIndex) ||
                                     (visible.first().index == 0 && gridState.firstVisibleItemScrollOffset <= statusTopPx)
                             } else {
-                                val headerBottomY = headerItem?.let {
+                                val lastHeaderBottomY = lastVisibleHeader?.let {
                                     it.offset.y - info.viewportStartOffset + it.size.height
                                 }
-                                val headerTopY = headerItem?.let { it.offset.y - info.viewportStartOffset }
-                                (headerBottomY != null && headerBottomY >= viewportH * 0.5f) ||
-                                    (headerTopY != null && headerTopY >= -statusTopPx)
+                                val firstHeaderTopY = firstVisibleHeader?.let { it.offset.y - info.viewportStartOffset }
+                                (lastHeaderBottomY != null && lastHeaderBottomY >= viewportH * 0.5f) ||
+                                    (firstHeaderTopY != null && firstHeaderTopY >= -statusTopPx)
                             }
                             val leftRelItem = visible
                                 .filter { it.key.toString().startsWith("rel-") && it.lane == 0 }
@@ -1001,48 +1063,29 @@ fun ArtworkDetailScaffold(
                                 leftAuthorWorksDown = leftDown,
                                 authorWorksAtMiddle = reachedMiddle,
                                 topLeftRelRow = topLeftRelRow,
-                                headerHeight = headerItem?.size?.height ?: 0,
-                                otherWorksHeight = authorWorksItem?.size?.height ?: 0,
-                                previewHeight = visible.firstOrNull { it.key == "comment-preview" }?.size?.height ?: 0,
                             )
                         }
-                    }
-                    LaunchedEffect(scrollAnchorState, autoScrollingToTop) {
-                        val snap = scrollAnchorState
-                        if (snap.headerHeight > 0) knownHeaderHeightPx[0] = snap.headerHeight.toFloat()
-                        if (snap.otherWorksHeight > 0) knownOtherWorksHeightPx[0] = snap.otherWorksHeight.toFloat()
-                        if (snap.previewHeight > 0) knownPreviewHeightPx[0] = snap.previewHeight.toFloat()
-                        if (!pastOtherWorks && snap.leftAuthorWorksDown) {
-                            pastOtherWorks = true
-                        } else if (pastOtherWorks && snap.authorWorksAtMiddle) {
-                            pastOtherWorks = false
-                        }
-                        if (autoScrollingToTop) {
-                            scrollTopActive = false
-                            if (!pastOtherWorks) {
-                                autoScrollingToTop = false
+                            .distinctUntilChanged()
+                            .collect { snap ->
+                                if (!scrollBarState.pastOtherWorks && snap.leftAuthorWorksDown) {
+                                    scrollBarState.pastOtherWorks = true
+                                } else if (scrollBarState.pastOtherWorks && snap.authorWorksAtMiddle) {
+                                    scrollBarState.pastOtherWorks = false
+                                }
+                                if (scrollBarState.autoScrollingToTop) {
+                                    scrollBarState.scrollTopActive = false
+                                    if (!scrollBarState.pastOtherWorks) {
+                                        scrollBarState.autoScrollingToTop = false
+                                    }
+                                } else if (!scrollBarState.pastOtherWorks) {
+                                    scrollBarState.scrollTopActive = false
+                                } else if (!scrollBarState.scrollTopActive && snap.topLeftRelRow >= 9) {
+                                    scrollBarState.scrollTopActive = true
+                                } else if (scrollBarState.scrollTopActive && snap.topLeftRelRow in 0..4) {
+                                    scrollBarState.scrollTopActive = false
+                                }
                             }
-                        } else if (!pastOtherWorks) {
-                            scrollTopActive = false
-                        } else if (!scrollTopActive && snap.topLeftRelRow >= 9) {
-                            scrollTopActive = true
-                        } else if (scrollTopActive && snap.topLeftRelRow in 0..4) {
-                            scrollTopActive = false
-                        }
                     }
-                    val targetPrimaryMode = when {
-                        autoScrollingToTop -> DetailPrimaryMode.HIDDEN
-                        !pastOtherWorks -> DetailPrimaryMode.VIEW_IMAGE
-                        scrollTopActive && settingsState.bottomBarScrollToTop -> DetailPrimaryMode.SCROLL_TOP
-                        else -> DetailPrimaryMode.HIDDEN
-                    }
-                    LaunchedEffect(targetPrimaryMode) {
-                        if (targetPrimaryMode != DetailPrimaryMode.HIDDEN) {
-                            lastExpandedMode = targetPrimaryMode
-                        }
-                    }
-                    val primaryVisible = targetPrimaryMode != DetailPrimaryMode.HIDDEN
-                    val displayPrimaryMode = if (primaryVisible) targetPrimaryMode else lastExpandedMode
 
                     val latestRelatedLoading by rememberUpdatedState(controller.relatedLoading)
                     val latestRelatedLoadingMore by rememberUpdatedState(controller.relatedLoadingMore)
@@ -1199,67 +1242,93 @@ fun ArtworkDetailScaffold(
                                             )
 
                                             afterMetadataContent?.invoke(workDetail, pages, currentCoverPage)
+                                        }
+                                    }
+                                }
+                            }
 
-                                            val description = remember(workDetail.description) {
-                                                plainCaption(workDetail.description)
+                            if (hasIntroCard) {
+                                item(span = StaggeredGridItemSpan.FullLine, key = "detail-intro-card") {
+                                    CenteredReadableBox(maxWidth = if (isExpanded) Dp.Unspecified else DetailContentMaxWidth) {
+                                        Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                                            IntroCard(
+                                                parentScroll = gridState,
+                                                text = description,
+                                                colors = colors,
+                                                rawHtml = workDetail.description,
+                                                onInternalLink = ::handleCaptionLink,
+                                                onExternalLink = ::handleExternalOrFanboxUrl,
+                                                translation = translation,
+                                                translationConfig = settingsState.translationConfig,
+                                                officialTranslation = workDetail.officialTranslation?.caption,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (hasExtraSections) {
+                                item(span = StaggeredGridItemSpan.FullLine, key = "detail-extra-sections") {
+                                    CenteredReadableBox(maxWidth = if (isExpanded) Dp.Unspecified else DetailContentMaxWidth) {
+                                        Column(Modifier.fillMaxWidth()) {
+                                            if (hasFanboxSection) {
+                                                Box(
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 4.dp, end = 4.dp, top = 2.dp),
+                                                ) {
+                                                    FanboxLinksSection(
+                                                        links = fanboxLinks,
+                                                        fanboxApi = resolvedFanboxApi,
+                                                        settingsState = settingsState,
+                                                        onOpenCreator = onOpenFanboxCreator,
+                                                        onOpenPost = onOpenFanboxPost,
+                                                        titleHorizontalPadding = 4.dp,
+                                                        cardHorizontalPadding = 0.dp,
+                                                    )
+                                                }
                                             }
-                                            if (description.isNotEmpty()) {
-                                                Spacer(Modifier.height(12.dp))
-                                                IntroCard(
-                                                    text = description,
-                                                    colors = colors,
-                                                    rawHtml = workDetail.description,
-                                                    onInternalLink = ::handleCaptionLink,
-                                                    onExternalLink = ::handleExternalOrFanboxUrl,
+                                            workDetail.series?.let { series ->
+                                                Spacer(Modifier.height(if (hasFanboxSection) 16.dp else 4.dp))
+                                                SeriesSection(
+                                                    series = series,
+                                                    currentId = workDetail.id,
+                                                    isNovel = false,
+                                                    api = api,
+                                                    onOpenWork = { id -> onOpenLinked(kind.routeKind, id) },
+                                                    onOpenSeries = { onOpenSeries(series.seriesId, workDetail.id) },
+                                                    insetInGrid = true,
                                                     translation = translation,
                                                     translationConfig = settingsState.translationConfig,
-                                                    officialTranslation = workDetail.officialTranslation?.caption,
+                                                    favorites = favorites,
+                                                    officialSeriesTitle = workDetail.officialTranslation?.seriesTitle,
+                                                )
+                                            }
+                                            if (hasLinkedWorks) {
+                                                LinkedWorksSection(
+                                                    descriptionHtml = workDetail.description,
+                                                    currentKind = "illust", // Manga shares Pixiv's illustration IDs.
+                                                    currentId = workDetail.id,
+                                                    series = workDetail.series,
+                                                    api = api,
+                                                    onOpen = { work -> onOpenLinked(work.kind, work.id) },
+                                                    onOpenAuthor = onOpenAuthor,
+                                                    titleHorizontalPadding = 8.dp,
+                                                    cardHorizontalPadding = 0.dp,
                                                 )
                                             }
                                         }
+                                    }
+                                }
+                            }
 
-                                        workDetail.series?.let { series ->
-                                            Spacer(Modifier.height(16.dp))
-                                            SeriesSection(
-                                                series = series,
-                                                currentId = workDetail.id,
-                                                isNovel = false,
-                                                api = api,
-                                                onOpenWork = { id -> onOpenLinked(kind.routeKind, id) },
-                                                onOpenSeries = { onOpenSeries(series.seriesId, workDetail.id) },
-                                                insetInGrid = true,
-                                            )
-                                        }
-
-                                        LinkedWorksSection(
-                                            descriptionHtml = workDetail.description,
-                                            currentKind = "illust", // Manga shares Pixiv's illustration IDs.
-                                            currentId = workDetail.id,
-                                            series = workDetail.series,
-                                            api = api,
-                                            onOpen = { work -> onOpenLinked(work.kind, work.id) },
-                                            onOpenAuthor = onOpenAuthor,
-                                            titleHorizontalPadding = 8.dp,
-                                            cardHorizontalPadding = 0.dp,
-                                        )
-
-                                        val mergedTranslations = remember(workDetail.tagTranslations, extraTagTranslations, editedNames) {
-                                            extraTagTranslations + workDetail.tagTranslations + editedNames
-                                        }
-                                        val tagChips = remember(workDetail.xRestrict, workDetail.aiType, workDetail.tags, settingsState.blockedTags, mergedTranslations) {
-                                            buildWorkTagChips(
-                                                xRestrict = workDetail.xRestrict,
-                                                aiType = workDetail.aiType,
-                                                tags = workDetail.tags,
-                                                blockedTags = settingsState.blockedTags,
-                                                tagTranslations = mergedTranslations,
-                                            )
-                                        }
-                                        if (tagChips.isNotEmpty()) {
-                                            val tagTranslationEnabled = translation != null && tagTransCfg.isEnabled
-                                            val hasAnyTranslation = tagTranslationEnabled && tagChips.any { !it.translatedLabel.isNullOrBlank() }
-                                            val effectiveTagDisplayMode = if (tagTranslationEnabled) tagDisplayMode else WorkTagDisplayMode.BILINGUAL
-                                            Spacer(Modifier.height(18.dp))
+                            if (hasTagsSection) {
+                                item(span = StaggeredGridItemSpan.FullLine, key = "detail-tags") {
+                                    CenteredReadableBox(maxWidth = if (isExpanded) Dp.Unspecified else DetailContentMaxWidth) {
+                                        val tagTranslationEnabled = translation != null && tagTransCfg.isEnabled
+                                        val hasAnyTranslation = tagTranslationEnabled && tagChips.any { !it.translatedLabel.isNullOrBlank() }
+                                        val effectiveTagDisplayMode = if (tagTranslationEnabled) tagDisplayMode else WorkTagDisplayMode.BILINGUAL
+                                        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                                             WorkTagsHeader(
                                                 displayMode = effectiveTagDisplayMode,
                                                 onDisplayModeChange = { tagDisplayMode = it },
@@ -1588,89 +1657,53 @@ fun ArtworkDetailScaffold(
                     val resolvedPrimaryLabel = primaryViewDescription(workDetail, pages)
                     val bottomBarReveal = LocalPullDismissOverlayHost.current?.bottomBarRevealAlpha ?: 1f
                     val actionNavBar: @Composable BoxScope.() -> Unit = {
-                        DetailActionBar(
+                        DetailBottomActionBar(
                             backdrop = backdrop,
-                            dark = effectDark,
-                            primaryOnLeft = settingsState.leftHanded,
-                            items = listOf(
-                                DetailActionItem(
-                                    label = stringResource(
-                                        if (isWorkDownloaded) R.string.detail_action_downloaded
-                                        else if (workDetail.illustType == 2) R.string.ugoira_save else R.string.detail_action_download,
-                                    ),
-                                    icon = if (isWorkDownloaded) LucideThin.Check else LucideThin.Download,
-                                    iconTint = if (isWorkDownloaded) colors.accent else null,
-                                    onClick = controller::downloadAll,
-                                ),
-                                DetailActionItem(
-                                    label = stringResource(
-                                        when {
-                                            !controller.isFavorite -> R.string.detail_favorite
-                                            controller.isFavoritePrivate == true -> R.string.detail_favorited_private_short
-                                            else -> R.string.detail_favorited_short
-                                        },
-                                    ),
-                                    icon = if (controller.isFavorite) CouiIcons.Filled.Favorite else CouiIcons.Outlined.Favorite,
-                                    iconTint = when {
-                                        !controller.isFavorite -> null
-                                        controller.isFavoritePrivate == true ->
-                                            if (effectDark) Color(0xFF9E66FF) else Color(0xFF8E44EC)
-                                        else -> favoriteColor
-                                    },
-                                    haptic = if (controller.isFavorite) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn,
-                                    onLongClick = controller::openBookmarkVisibilityPicker,
-                                    onClick = controller::toggleFavorite,
-                                ),
-                                DetailActionItem(
-                                    label = stringResource(R.string.detail_action_browser),
-                                    icon = LucideThin.ExternalLink,
-                                    onClick = { openExternalUrl(context, workUrl) },
-                                ),
-                            ),
-                            primaryVisible = primaryVisible,
-                            primaryIcon = if (displayPrimaryMode == DetailPrimaryMode.SCROLL_TOP) {
-                                LucideThin.ArrowUpToLine
-                            } else {
-                                resolvedPrimaryIcon
-                            },
-                            primaryDescription = if (displayPrimaryMode == DetailPrimaryMode.SCROLL_TOP) {
-                                stringResource(R.string.action_scroll_to_top)
-                            } else {
-                                resolvedPrimaryLabel
-                            },
-                            onPrimaryClick = {
-                                if (targetPrimaryMode == DetailPrimaryMode.SCROLL_TOP) {
-                                    autoScrollingToTop = true
-                                    scrollTopActive = false
-                                    scope.launch {
-                                        try {
-                                            smoothScrollDetailToTop(
-                                                gridState = gridState,
-                                                densityPx = density.density,
-                                                columns = rightPaneColumns,
-                                                firstRelLayoutIndex = firstRelLayoutIndex,
-                                                hasAuthorOtherWorks = visibleAuthorWorks.size > 1,
-                                                knownHeaderHeightPx = knownHeaderHeightPx[0],
-                                                knownOtherWorksHeightPx = knownOtherWorksHeightPx[0],
-                                                knownPreviewHeightPx = knownPreviewHeightPx[0],
-                                            )
-                                        } finally {
-                                            autoScrollingToTop = false
-                                        }
-                                    }
-                                } else if (targetPrimaryMode == DetailPrimaryMode.VIEW_IMAGE) {
-                                    coverReturnRef[0].withViewerReturn {
-                                        coverAnchors[currentCoverPage].withMotion { onOpenViewer(currentCoverPage) }
+                            effectDark = effectDark,
+                            leftHanded = settingsState.leftHanded,
+                            accentColor = colors.accent,
+                            favoriteColor = favoriteColor,
+                            isWorkDownloaded = isWorkDownloaded,
+                            isUgoira = workDetail.illustType == 2,
+                            isFavorite = controller.isFavorite,
+                            isFavoritePrivate = controller.isFavoritePrivate,
+                            onDownload = controller::downloadAll,
+                            onToggleFavorite = controller::toggleFavorite,
+                            onFavoriteLongClick = controller::openBookmarkVisibilityPicker,
+                            onOpenBrowser = { openExternalUrl(context, workUrl) },
+                            scrollBarState = scrollBarState,
+                            scrollToTopEnabled = settingsState.bottomBarScrollToTop,
+                            resolvedPrimaryIcon = resolvedPrimaryIcon,
+                            resolvedPrimaryLabel = resolvedPrimaryLabel,
+                            onScrollToTop = {
+                                scrollBarState.autoScrollingToTop = true
+                                scrollBarState.scrollTopActive = false
+                                scope.launch {
+                                    try {
+                                        smoothScrollDetailToTop(
+                                            gridState = gridState,
+                                            densityPx = density.density,
+                                            columns = rightPaneColumns,
+                                            firstRelLayoutIndex = firstRelLayoutIndex,
+                                            hasAuthorOtherWorks = visibleAuthorWorks.size > 1,
+                                            headerKeys = headerKeys,
+                                            knownHeaderHeights = knownHeaderHeights,
+                                            defaultHeaderHeightPx = defaultHeaderHeightPx,
+                                            knownOtherWorksHeightPx = knownOtherWorksHeightPx[0],
+                                            knownPreviewHeightPx = knownPreviewHeightPx[0],
+                                        )
+                                    } finally {
+                                        scrollBarState.autoScrollingToTop = false
                                     }
                                 }
                             },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .graphicsLayer {
-                                    if (bottomBarReveal < 0.999f) {
-                                        alpha = bottomBarReveal
-                                    }
-                                },
+                            onViewImage = {
+                                coverReturnRef[0].withViewerReturn {
+                                    coverAnchors[currentCoverPage].withMotion { onOpenViewer(currentCoverPage) }
+                                }
+                            },
+                            bottomBarReveal = bottomBarReveal,
+                            modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
 
@@ -1835,14 +1868,131 @@ private fun detailTypeLabel(illustType: Int): String = when (illustType) {
 
 private enum class DetailPrimaryMode { VIEW_IMAGE, HIDDEN, SCROLL_TOP }
 
+@Stable
+private class DetailBottomBarScrollState {
+    var pastOtherWorks by mutableStateOf(false)
+    var scrollTopActive by mutableStateOf(false)
+    var autoScrollingToTop by mutableStateOf(false)
+    var lastExpandedMode by mutableStateOf(DetailPrimaryMode.VIEW_IMAGE)
+
+    fun targetPrimaryMode(scrollToTopEnabled: Boolean): DetailPrimaryMode = when {
+        autoScrollingToTop -> DetailPrimaryMode.HIDDEN
+        !pastOtherWorks -> DetailPrimaryMode.VIEW_IMAGE
+        scrollTopActive && scrollToTopEnabled -> DetailPrimaryMode.SCROLL_TOP
+        else -> DetailPrimaryMode.HIDDEN
+    }
+
+    fun primaryVisible(scrollToTopEnabled: Boolean): Boolean =
+        targetPrimaryMode(scrollToTopEnabled) != DetailPrimaryMode.HIDDEN
+
+    fun displayPrimaryMode(scrollToTopEnabled: Boolean): DetailPrimaryMode {
+        val target = targetPrimaryMode(scrollToTopEnabled)
+        return if (target != DetailPrimaryMode.HIDDEN) target else lastExpandedMode
+    }
+}
+
 private data class DetailScrollSnapshot(
     val leftAuthorWorksDown: Boolean,
     val authorWorksAtMiddle: Boolean,
     val topLeftRelRow: Int,
-    val headerHeight: Int = 0,
-    val otherWorksHeight: Int = 0,
-    val previewHeight: Int = 0,
 )
+
+@Composable
+private fun DetailBottomActionBar(
+    backdrop: CouiBackdrop,
+    effectDark: Boolean,
+    leftHanded: Boolean,
+    accentColor: Color,
+    favoriteColor: Color,
+    isWorkDownloaded: Boolean,
+    isUgoira: Boolean,
+    isFavorite: Boolean,
+    isFavoritePrivate: Boolean?,
+    onDownload: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onFavoriteLongClick: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    scrollBarState: DetailBottomBarScrollState,
+    scrollToTopEnabled: Boolean,
+    resolvedPrimaryIcon: ImageVector,
+    resolvedPrimaryLabel: String,
+    onScrollToTop: () -> Unit,
+    onViewImage: () -> Unit,
+    bottomBarReveal: Float,
+    modifier: Modifier = Modifier,
+) {
+    val targetPrimaryMode = scrollBarState.targetPrimaryMode(scrollToTopEnabled)
+    LaunchedEffect(targetPrimaryMode) {
+        if (targetPrimaryMode != DetailPrimaryMode.HIDDEN) {
+            scrollBarState.lastExpandedMode = targetPrimaryMode
+        }
+    }
+    val primaryVisible = targetPrimaryMode != DetailPrimaryMode.HIDDEN
+    val displayPrimaryMode = if (primaryVisible) targetPrimaryMode else scrollBarState.lastExpandedMode
+    DetailActionBar(
+        backdrop = backdrop,
+        dark = effectDark,
+        primaryOnLeft = leftHanded,
+        items = listOf(
+            DetailActionItem(
+                label = stringResource(
+                    if (isWorkDownloaded) R.string.detail_action_downloaded
+                    else if (isUgoira) R.string.ugoira_save else R.string.detail_action_download,
+                ),
+                icon = if (isWorkDownloaded) LucideThin.Check else LucideThin.Download,
+                iconTint = if (isWorkDownloaded) accentColor else null,
+                onClick = onDownload,
+            ),
+            DetailActionItem(
+                label = stringResource(
+                    when {
+                        !isFavorite -> R.string.detail_favorite
+                        isFavoritePrivate == true -> R.string.detail_favorited_private_short
+                        else -> R.string.detail_favorited_short
+                    },
+                ),
+                icon = if (isFavorite) CouiIcons.Filled.Favorite else CouiIcons.Outlined.Favorite,
+                iconTint = when {
+                    !isFavorite -> null
+                    isFavoritePrivate == true ->
+                        if (effectDark) Color(0xFF9E66FF) else Color(0xFF8E44EC)
+                    else -> favoriteColor
+                },
+                haptic = if (isFavorite) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn,
+                onLongClick = onFavoriteLongClick,
+                onClick = onToggleFavorite,
+            ),
+            DetailActionItem(
+                label = stringResource(R.string.detail_action_browser),
+                icon = LucideThin.ExternalLink,
+                onClick = onOpenBrowser,
+            ),
+        ),
+        primaryVisible = primaryVisible,
+        primaryIcon = if (displayPrimaryMode == DetailPrimaryMode.SCROLL_TOP) {
+            LucideThin.ArrowUpToLine
+        } else {
+            resolvedPrimaryIcon
+        },
+        primaryDescription = if (displayPrimaryMode == DetailPrimaryMode.SCROLL_TOP) {
+            stringResource(R.string.action_scroll_to_top)
+        } else {
+            resolvedPrimaryLabel
+        },
+        onPrimaryClick = {
+            if (targetPrimaryMode == DetailPrimaryMode.SCROLL_TOP) {
+                onScrollToTop()
+            } else if (targetPrimaryMode == DetailPrimaryMode.VIEW_IMAGE) {
+                onViewImage()
+            }
+        },
+        modifier = modifier.graphicsLayer {
+            if (bottomBarReveal < 0.999f) {
+                alpha = bottomBarReveal
+            }
+        },
+    )
+}
 
 private suspend fun smoothScrollDetailToTop(
     gridState: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState,
@@ -1850,12 +2000,18 @@ private suspend fun smoothScrollDetailToTop(
     columns: Int,
     firstRelLayoutIndex: Int,
     hasAuthorOtherWorks: Boolean,
-    knownHeaderHeightPx: Float,
+    headerKeys: List<String>,
+    knownHeaderHeights: Map<String, Float>,
+    defaultHeaderHeightPx: Float,
     knownOtherWorksHeightPx: Float,
     knownPreviewHeightPx: Float,
 ) {
     val safeCols = columns.coerceAtLeast(1)
     val defaultCardHeightPx = 220f * densityPx
+    val headerKeySet = headerKeys.toSet()
+    val totalHeaderHeightPx = headerKeys.sumOf { key ->
+        (knownHeaderHeights[key] ?: if (key == "detail-header-body") defaultHeaderHeightPx else 0f).toDouble()
+    }.toFloat()
     smoothScrollStaggeredGridToTop(
         gridState = gridState,
         densityPx = densityPx,
@@ -1863,16 +2019,23 @@ private suspend fun smoothScrollDetailToTop(
         customRemainingPx = {
             val info = gridState.layoutInfo
             val visible = info.visibleItemsInfo
-            val headerItem = visible.firstOrNull { it.key == "detail-header-body" }
-            if (headerItem != null) {
-                (-(headerItem.offset.y - info.viewportStartOffset)).toFloat().coerceAtLeast(0f)
+            val firstVisibleHeader = visible.firstOrNull { it.key in headerKeySet }
+            if (firstVisibleHeader != null) {
+                val targetKey = firstVisibleHeader.key.toString()
+                var beforePx = 0f
+                for (key in headerKeys) {
+                    if (key == targetKey) break
+                    beforePx += knownHeaderHeights[key]
+                        ?: if (key == "detail-header-body") defaultHeaderHeightPx else 0f
+                }
+                beforePx + (-(firstVisibleHeader.offset.y - info.viewportStartOffset)).toFloat().coerceAtLeast(0f)
             } else {
                 val authorItem = visible.firstOrNull { it.key == "author-other-works" }
                 if (authorItem != null) {
                     val pastAuthor = (-(authorItem.offset.y - info.viewportStartOffset)).toFloat().coerceAtLeast(0f)
-                    knownHeaderHeightPx + pastAuthor
+                    totalHeaderHeightPx + pastAuthor
                 } else {
-                    val abovePreview = knownHeaderHeightPx + (if (hasAuthorOtherWorks) knownOtherWorksHeightPx else 0f)
+                    val abovePreview = totalHeaderHeightPx + (if (hasAuthorOtherWorks) knownOtherWorksHeightPx else 0f)
                     val preview = visible.firstOrNull { it.key == "comment-preview" }
                     if (preview != null) {
                         return@smoothScrollStaggeredGridToTop abovePreview +
@@ -1973,7 +2136,8 @@ private fun DetailTopBar(
                     .weight(1f)
                     .padding(horizontal = 8.dp),
             )
-            Box {
+            val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+            Box(menuBounds.anchorModifier) {
                 CircleTopBarButton(
                     icon = CouiIcons.Filled.More,
                     contentDescription = stringResource(R.string.action_more),
@@ -1986,7 +2150,7 @@ private fun DetailTopBar(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                     showSelectionCheckmark = true,
-                    modifier = Modifier.widthIn(min = 168.dp),
+                    modifier = menuBounds.menuModifier(minWidth = 168.dp),
                     offset = DpOffset(0.dp, 8.dp),
                     items = buildVisibilityMenuItems(
                         isActive = isFavorite,

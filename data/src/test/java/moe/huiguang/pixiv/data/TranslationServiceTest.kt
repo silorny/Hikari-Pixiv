@@ -5,8 +5,10 @@ import kotlinx.coroutines.runBlocking
 import okio.buffer
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.ResponseBody.Companion.toResponseBody
+import moe.huiguang.pixiv.data.net.LocalNetworkPermissionRequiredException
 import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationException
+import moe.huiguang.pixiv.data.net.isLocalNetworkPermissionRequired
 import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.net.TranslationScope
@@ -386,7 +388,12 @@ class TranslationServiceTest {
             val cfg = TranslationConfig(provider = TranslationProvider.CUSTOM_LLM,
                 llmBaseUrl = "$base/v1", llmModel = "demo", llmApiKey = "test")
             val off = cfg.copy(fallbackProvider = TranslationProvider.OFF)
-            assertEquals(TranslationProvider.OFF, off.copy(llmApiKey = "").resolveProvider(TranslationScope.NOVEL_BODY))
+            assertEquals(
+                TranslationProvider.OFF,
+                off.copy(llmBaseUrl = "https://api.openai.com/v1", llmApiKey = "")
+                    .resolveProvider(TranslationScope.NOVEL_BODY),
+            )
+            assertEquals(TranslationProvider.OFF, off.copy(llmModel = "").resolveProvider(TranslationScope.NOVEL_BODY))
             assertTrue(runCatching { service.testConnection(cfg, "zh-CN") }.isFailure)
             assertTrue(runCatching { service.translate("Hello", off, "zh-CN") }.isFailure)
             assertTrue(runCatching { service.translateBatch(listOf("Hello"), off, "zh-CN") }.isFailure)
@@ -1511,5 +1518,78 @@ class TranslationServiceTest {
         }.exceptionOrNull()
         assertTrue("expected TranslationException for oversized body, got $sizeErr", sizeErr is TranslationException)
         assertTrue(sizeErr?.message.orEmpty().contains("too large", ignoreCase = true))
+    }
+
+    @Test
+    fun `custom and LAN endpoints allow empty apiKey while official presets require it`() {
+        val lanNoKey = TranslationConfig(
+            provider = TranslationProvider.CUSTOM_LLM,
+            llmBaseUrl = "http://192.168.50.5:8080/v1",
+            llmModel = "Qwen",
+            llmApiKey = "",
+        )
+        assertFalse(lanNoKey.requiresApiKey)
+        assertTrue(lanNoKey.isCustomLlmReady)
+
+        val customDomainNoKey = TranslationConfig(
+            provider = TranslationProvider.CUSTOM_LLM,
+            llmBaseUrl = "https://llm.example.com/v1",
+            llmModel = "local-model",
+            llmApiKey = "   ",
+        )
+        assertFalse(customDomainNoKey.requiresApiKey)
+        assertTrue(customDomainNoKey.isCustomLlmReady)
+
+        val openAiNoKey = TranslationConfig(
+            provider = TranslationProvider.CUSTOM_LLM,
+            llmBaseUrl = "https://api.openai.com/v1",
+            llmModel = "gpt-4o-mini",
+            llmApiKey = "",
+        )
+        assertTrue(openAiNoKey.requiresApiKey)
+        assertFalse(openAiNoKey.isCustomLlmReady)
+
+        val deepSeekNoKey = TranslationConfig(
+            provider = TranslationProvider.CUSTOM_LLM,
+            llmBaseUrl = "https://api.deepseek.com/v1",
+            llmModel = "deepseek-chat",
+            llmApiKey = "",
+        )
+        assertTrue(deepSeekNoKey.requiresApiKey)
+        assertFalse(deepSeekNoKey.isCustomLlmReady)
+        assertTrue(deepSeekNoKey.copy(llmApiKey = "sk-test").isCustomLlmReady)
+    }
+
+    @Test
+    fun `LAN LLM calls fail fast without permission and do not silently fall back to Google`() = runBlocking {
+        val service = TranslationService(
+            cacheFile = java.io.File.createTempFile("trans_lan_test", ".json").apply { deleteOnExit() },
+            isLocalNetworkAccessGranted = { false },
+        )
+        val cfg = TranslationConfig(
+            provider = TranslationProvider.CUSTOM_LLM,
+            fallbackProvider = TranslationProvider.GOOGLE,
+            llmBaseUrl = "http://192.168.50.5:8080/v1",
+            llmModel = "Qwen",
+            llmApiKey = "",
+        )
+
+        val t0 = System.nanoTime()
+        val fetchErr = runCatching { service.fetchModels(cfg) }.exceptionOrNull()
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertTrue("expected LocalNetworkPermissionRequiredException, got $fetchErr", fetchErr is LocalNetworkPermissionRequiredException)
+        assertTrue(fetchErr!!.isLocalNetworkPermissionRequired())
+        assertTrue("expected fast failure (<1000ms), took ${elapsedMs}ms", elapsedMs < 1000L)
+
+        val testErr = runCatching { service.testConnection(cfg, "zh-CN") }.exceptionOrNull()
+        assertTrue("expected LocalNetworkPermissionRequiredException, got $testErr", testErr is LocalNetworkPermissionRequiredException)
+
+        val translateErr = runCatching { service.translate("こんにちは", cfg, "zh-CN") }.exceptionOrNull()
+        assertTrue("expected LocalNetworkPermissionRequiredException (no Google fallback), got $translateErr", translateErr is LocalNetworkPermissionRequiredException)
+
+        val streamErr = runCatching {
+            service.translateBatchStreaming(listOf("こんにちは", "さようなら"), cfg, "zh-CN") { _, _, _ -> }
+        }.exceptionOrNull()
+        assertTrue("expected LocalNetworkPermissionRequiredException on stream (no Google fallback), got $streamErr", streamErr is LocalNetworkPermissionRequiredException)
     }
 }

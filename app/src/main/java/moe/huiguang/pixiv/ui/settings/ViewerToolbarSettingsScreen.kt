@@ -119,7 +119,9 @@ import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.data.store.ViewerToolbarAction
 import moe.huiguang.pixiv.design.WindowWidthTier
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.CircleTopBarButton
+import moe.huiguang.pixiv.ui.common.LocalShowSecondaryBackButton
 import moe.huiguang.pixiv.design.components.GlowSurface
 import moe.huiguang.pixiv.design.components.LiquidDockFusion
 import moe.huiguang.pixiv.design.components.LiquidDockPanel
@@ -167,7 +169,7 @@ fun ViewerToolbarSettingsScreen(
         null
     }
     val isLargeScreen = rememberWindowWidthTier() != WindowWidthTier.Compact
-    val dialogPlacement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom
+    val dialogPlacement = rememberAdaptiveDialogPlacement()
 
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var editMode by rememberSaveable { mutableStateOf(true) }
@@ -654,13 +656,15 @@ fun ViewerToolbarSettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                CircleTopBarButton(
-                    icon = CouiIcons.Filled.Back,
-                    contentDescription = stringResource(R.string.action_back),
-                    onClick = touchAction(action = onBack),
-                    backdrop = canvasBackdrop,
-                    dark = dark,
-                )
+                if (LocalShowSecondaryBackButton.current) {
+                    CircleTopBarButton(
+                        icon = CouiIcons.Filled.Back,
+                        contentDescription = stringResource(R.string.action_back),
+                        onClick = touchAction(action = onBack),
+                        backdrop = canvasBackdrop,
+                        dark = dark,
+                    )
+                }
 
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     GlowSurface(

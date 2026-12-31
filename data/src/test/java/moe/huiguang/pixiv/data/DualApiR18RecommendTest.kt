@@ -2,6 +2,9 @@ package moe.huiguang.pixiv.data
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import moe.huiguang.pixiv.data.model.RecommendFilterConfig
+import moe.huiguang.pixiv.data.model.RecommendQualityEngine
+import moe.huiguang.pixiv.data.model.RecommendQualityLevel
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchItem
 import moe.huiguang.pixiv.data.net.PixivApi
@@ -199,6 +202,15 @@ class DualApiR18RecommendTest {
         val more = api.homeSectionMore(section = 0, category = 1, page = 2)
         assertTrue(webPaths.any { it.startsWith("/ajax/illust/discovery?mode=r18") })
         assertTrue(more.any { it.id == "911" && it.xRestrict >= 1 })
+
+        val curated = RecommendQualityEngine.curateBatch(
+            feed.recommended,
+            RecommendFilterConfig(RecommendQualityLevel.STANDARD),
+        )
+        assertTrue(
+            "expected R-18 item to stay in slot 2 after quality rerank, got ${curated.map { it.id }}",
+            curated.getOrNull(2)?.xRestrict ?: 0 >= 1,
+        )
     }
 
     @Test
@@ -243,11 +255,13 @@ class DualApiR18RecommendTest {
         const val APP_ILLUST_REC = """
         {"illusts":[
           {"id":101,"title":"SFW1","type":"illust","x_restrict":0,"width":800,"height":1000,"page_count":1,
+           "total_bookmarks":2500,"total_view":18000,
            "image_urls":{"square_medium":"https://i.pximg.net/101.jpg","medium":"https://i.pximg.net/101.jpg","large":"https://i.pximg.net/101.jpg"},
            "user":{"id":1,"name":"A"},"tags":[]},
           {"id":102,"title":"SFW2","type":"illust","x_restrict":0,"width":800,"height":1000,"page_count":1,
+           "total_bookmarks":8000,"total_view":40000,
            "image_urls":{"square_medium":"https://i.pximg.net/102.jpg","medium":"https://i.pximg.net/102.jpg","large":"https://i.pximg.net/102.jpg"},
-           "user":{"id":1,"name":"A"},"tags":[]}
+           "user":{"id":2,"name":"B"},"tags":[]}
         ]}
         """
         const val APP_MANGA_REC = """{"illusts":[]}"""

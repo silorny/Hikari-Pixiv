@@ -113,6 +113,8 @@ private fun AppearanceSettingsContent(
                     RadioSettingItem(
                         title = stringResource(mode.labelResource()),
                         selected = state.themeMode == mode,
+                        first = index == 0,
+                        last = index == ThemeMode.entries.lastIndex,
                         indicatorModifier = Modifier.onGloballyPositioned { origin = it.boundsInWindow().center },
                         onSelect = { selectTheme(mode, origin) },
                     )
@@ -133,6 +135,7 @@ private fun AppearanceSettingsContent(
                 title = stringResource(R.string.settings_contour_glow),
                 summary = stringResource(R.string.settings_contour_glow_summary),
                 checked = state.contourGlow,
+                first = sharedViewSupported,
                 onCheckedChange = { settings.setContourGlow(it) },
             )
             if (sharedViewSupported) {
@@ -141,6 +144,7 @@ private fun AppearanceSettingsContent(
                     title = stringResource(R.string.settings_shared_view),
                     summary = stringResource(R.string.settings_shared_view_summary),
                     checked = state.sharedViewEnabled,
+                    last = true,
                     onCheckedChange = { settings.setSharedViewEnabled(it) },
                 )
             }

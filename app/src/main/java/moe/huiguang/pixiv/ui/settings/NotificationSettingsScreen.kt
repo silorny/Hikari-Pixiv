@@ -11,8 +11,6 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -20,10 +18,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -118,13 +114,6 @@ fun NotificationSettingsScreen(
         if (!notifGranted) {
             Group(title = stringResource(R.string.notif_manage_group_permission)) {
                 Item(
-                    modifier = Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp),
-                    contentPadding = PaddingValues(
-                        start = CouiPageDefaults.rowPadding,
-                        top = CouiPageDefaults.contentPadding + 2.dp,
-                        end = CouiPageDefaults.rowPadding,
-                        bottom = CouiPageDefaults.contentPadding + 2.dp,
-                    ),
                     onClick = touchAction {
                         runCatching {
                             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -159,6 +148,7 @@ fun NotificationSettingsScreen(
                 title = stringResource(R.string.notif_manage_followed_you),
                 summary = stringResource(R.string.notif_manage_followed_you_summary),
                 checked = state.notifFollowedYou,
+                first = true,
                 onCheckedChange = { enabled ->
                     settings.setNotifFollowedYou(enabled)
                     syncPixivWorker(
@@ -175,6 +165,7 @@ fun NotificationSettingsScreen(
                 title = stringResource(R.string.notif_manage_mypixiv_approved),
                 summary = stringResource(R.string.notif_manage_mypixiv_approved_summary),
                 checked = state.notifMyPixivApproved,
+                last = true,
                 onCheckedChange = { enabled ->
                     settings.setNotifMyPixivApproved(enabled)
                     syncPixivWorker(
@@ -193,6 +184,7 @@ fun NotificationSettingsScreen(
                 title = stringResource(R.string.notif_manage_following_works),
                 summary = stringResource(R.string.notif_manage_following_works_summary),
                 checked = state.notifFollowingWorks,
+                first = true,
                 onCheckedChange = { enabled ->
                     settings.setNotifFollowingWorks(enabled)
                     syncPixivWorker(
@@ -241,6 +233,7 @@ fun NotificationSettingsScreen(
                 title = stringResource(R.string.notif_manage_fanbox_posts),
                 summary = stringResource(R.string.notif_manage_fanbox_posts_summary),
                 checked = state.notifFanboxFollowingPosts,
+                last = true,
                 onCheckedChange = { enabled ->
                     settings.setNotifFanboxFollowingPosts(enabled)
                     syncPixivWorker(nextFanboxPosts = enabled)
@@ -253,6 +246,7 @@ fun NotificationSettingsScreen(
                 title = stringResource(R.string.notif_manage_download),
                 summary = stringResource(R.string.notif_manage_download_summary),
                 checked = state.notifDownload,
+                first = true,
                 onCheckedChange = { settings.setNotifDownload(it) },
             )
             Divider()
@@ -260,6 +254,7 @@ fun NotificationSettingsScreen(
                 title = stringResource(R.string.notif_manage_app_update),
                 summary = stringResource(R.string.notif_manage_app_update_summary),
                 checked = state.notifAppUpdate,
+                last = true,
                 onCheckedChange = { enabled ->
                     settings.setNotifAppUpdate(enabled)
                     AppUpdateCheckWorker.syncSchedule(context, enabled, state.notifWifiOnly)
@@ -272,6 +267,7 @@ fun NotificationSettingsScreen(
                 title = stringResource(R.string.notif_manage_wifi_only),
                 summary = stringResource(R.string.notif_manage_wifi_only_summary),
                 checked = state.notifWifiOnly,
+                first = true,
                 onCheckedChange = { enabled ->
                     settings.setNotifWifiOnly(enabled)
                     syncPixivWorker(nextWifiOnly = enabled)
@@ -283,6 +279,7 @@ fun NotificationSettingsScreen(
                 title = stringResource(R.string.notif_manage_quiet_hours),
                 summary = stringResource(R.string.notif_manage_quiet_hours_summary),
                 checked = state.notifQuietHours,
+                last = true,
                 onCheckedChange = { settings.setNotifQuietHours(it) },
             )
         }

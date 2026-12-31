@@ -13,8 +13,11 @@ import kotlinx.coroutines.flow.drop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.windowInsetsPadding
 import com.itos.coui.layout.rememberCouiImeInsets
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,15 +46,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
@@ -57,12 +63,14 @@ import com.itos.coui.dialog.CouiDialogAction
 import com.itos.coui.dialog.CouiDialogActionStyle
 import com.itos.coui.dialog.CouiDialogDefaults
 import com.itos.coui.dialog.Dialog
+import com.itos.coui.icon.Icon
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.layout.CouiPageDefaults
 import com.itos.coui.menu.CouiMenuItem
 import com.itos.coui.menu.Menu
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.scroll.rememberCouiOverscrollEffect
+import com.itos.coui.shape.CouiShape
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import com.itos.coui.theme.CouiTheme
@@ -72,6 +80,7 @@ import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.components.touchAction
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.ui.tags.rememberTagCovers
 import moe.huiguang.pixiv.design.CenteredReadableBox
@@ -82,52 +91,12 @@ import moe.huiguang.pixiv.design.components.SwipeRevealState
 import moe.huiguang.pixiv.design.components.WorkRowBody
 import moe.huiguang.pixiv.design.components.dismissSwipeOnOutsideTap
 import moe.huiguang.pixiv.design.components.isDarkBackdrop
+import moe.huiguang.pixiv.design.components.softClickable
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.ui.common.SecondaryTopBar
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.smoothScrollListToTop
 import moe.huiguang.pixiv.ui.common.workMeta
-
-// Keep existing return targets stable, but include newly read episodes and updated metadata.
-internal fun mergeHistoryVisits(previous: List<HistoryEntry>, latest: List<HistoryEntry>): List<HistoryEntry> {
-    if (previous === latest) return previous
-    val remaining = latest.associateByTo(linkedMapOf()) { it.kind to it.pid }
-    val existing = previous.mapNotNull { remaining.remove(it.kind to it.pid) }
-    return remaining.values + existing
-}
-
-// PageActivity owns the session. SettingsStore replaces its immutable list on each
-// visit, so retaining the old list keeps return targets stable through recreation.
-private class HistorySession(private val settings: SettingsStore) : ViewModel() {
-    private var accountId: String? = settings.current.session?.userId
-    var entries by mutableStateOf(settings.current.history)
-        private set
-
-    fun refresh() {
-        accountId = settings.current.session?.userId
-        entries = settings.current.history
-    }
-
-    fun syncAccount(nextAccountId: String?): Boolean {
-        if (accountId == nextAccountId) return false
-        accountId = nextAccountId
-        entries = settings.current.history
-        return true
-    }
-
-    fun syncVisits(latest: List<HistoryEntry>) {
-        entries = mergeHistoryVisits(entries, latest)
-    }
-
-    fun remove(entry: HistoryEntry) {
-        settings.removeHistory(entry.pid, entry.kind)
-        entries = entries.filterNot { it.pid == entry.pid && it.kind == entry.kind }
-    }
-
-    fun clear() {
-        settings.clearHistory()
-        entries = emptyList()
-    }
-}
 
 @Composable
 fun HistoryScreen(
@@ -143,11 +112,16 @@ fun HistoryScreen(
     val windowBackdrop = rememberCouiWindowBackdrop()
     val scope = rememberCoroutineScope()
     val state by settings.state.collectAsState()
-    val session = viewModel { HistorySession(settings) }
-    val covers = rememberTagCovers(api, state.contentFilter)
+    val accountId = state.session?.userId
+    val session = viewModel { HistorySession(state.history, accountId) }
+    val covers = key(accountId) { rememberTagCovers(api, state.contentFilter) }
     var confirmClear by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var panel by rememberSaveable { mutableStateOf<HistoryPanel?>(null) }
+    var showOverflowHistory by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.browseHistoryLimit) {
+        showOverflowHistory = false
+    }
     val filterLift = rememberPanelLift(panel == HistoryPanel.FILTER)
     val search = rememberTextFieldState()
     val query = search.text.toString()
@@ -173,12 +147,8 @@ fun HistoryScreen(
     LaunchedEffect(activeListState.isScrollInProgress) {
         if (activeListState.isScrollInProgress) swipeController.close()
     }
-    LaunchedEffect(state.session?.userId, state.history) {
-        if (session.syncAccount(state.session?.userId)) {
-            resetScroll()
-        } else {
-            session.syncVisits(state.history)
-        }
+    LaunchedEffect(accountId, state.history) {
+        if (session.sync(state.history, accountId)) resetScroll()
     }
     val effectDark = isDarkBackdrop(colors.background)
     var scrollTopActive by remember { mutableStateOf(false) }
@@ -202,7 +172,7 @@ fun HistoryScreen(
     fun refreshHistory() {
         swipeController.close()
         if (filter != 0) settings.setHistoryFilter(0)
-        session.refresh()
+        session.sync(state.history, accountId, includeNew = true)
         activeListState.requestScrollToItem(0)
     }
 
@@ -234,13 +204,26 @@ fun HistoryScreen(
                 .couiBackdrop(staticBackdrop)
                 .background(colors.background),
         )
-        val entries = remember(session.entries, filter, query, state.contentFilter, sortAscending) {
-                val filtered = session.entries.filter {
-                    matchesHistoryFilter(it, filter, query) &&
-                        !state.contentFilter.shouldHide(it.xRestrict, it.aiType)
-                }
-                sortHistoryEntries(filtered, ascending = sortAscending)
+        val activeCap = state.browseHistoryLimit.maxEntries?.takeIf { it > 0 }
+        val filteredBase = remember(session.entries, filter, query, state.contentFilter) {
+            session.entries.filter {
+                matchesHistoryFilter(it, filter, query) &&
+                    !state.contentFilter.shouldHide(it.xRestrict, it.aiType)
             }
+        }
+        val foldedCount = if (query.isBlank() && activeCap != null && filteredBase.size > activeCap) {
+            filteredBase.size - activeCap
+        } else {
+            0
+        }
+        val entries = remember(filteredBase, activeCap, query, showOverflowHistory, sortAscending) {
+            val visible = if (query.isBlank() && activeCap != null && !showOverflowHistory && filteredBase.size > activeCap) {
+                filteredBase.take(activeCap)
+            } else {
+                filteredBase
+            }
+            sortHistoryEntries(visible, ascending = sortAscending)
+        }
         val timeline = remember(entries, zoneId) {
             buildHistoryTimeline(
                 entries = entries,
@@ -318,8 +301,18 @@ fun HistoryScreen(
                             is HistoryListItem.Row -> {
                                 val entry = item.entry
                                 if (entry.kind == HistoryEntry.KIND_TAG && entry.thumbUrl.isBlank()) {
-                                    LaunchedEffect(covers, entry) {
-                                        covers.load(entry.title)?.let { settings.updateTagHistoryCover(entry.pid, entry.at, it) }
+                                    // The store validates the actual visit time, not the session's display date.
+                                    val visit = remember(state.history, entry.pid) {
+                                        state.history.firstOrNull { it.kind == HistoryEntry.KIND_TAG && it.pid == entry.pid }
+                                    }
+                                    LaunchedEffect(covers, visit) {
+                                        if (visit != null && visit.thumbUrl.isBlank()) {
+                                            covers.load(visit.title)?.let { url ->
+                                                if (settings.current.session?.userId == accountId) {
+                                                    settings.updateTagHistoryCover(visit.pid, visit.at, url)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 CenteredReadableBox {
@@ -328,9 +321,10 @@ fun HistoryScreen(
                                         controller = swipeController,
                                         backdrop = staticBackdrop,
                                         onClick = { onOpen(entry) },
-                                        onDelete = { session.remove(entry) },
+                                        onDelete = { settings.removeHistory(entry.pid, entry.kind) },
                                     ) {
                                         WorkRowBody(
+                                            isNovel = entry.kind == HistoryEntry.KIND_NOVEL,
                                             thumbUrl = if (entry.kind == HistoryEntry.KIND_TAG && entry.thumbUrl.isBlank()) {
                                                 covers[entry.title].orEmpty()
                                             } else entry.thumbUrl,
@@ -349,6 +343,19 @@ fun HistoryScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                    if (foldedCount > 0 && activeCap != null) {
+                        item(key = "folded-toggle") {
+                            CenteredReadableBox {
+                                HistoryFoldToggleCard(
+                                    foldedCount = foldedCount,
+                                    cap = activeCap,
+                                    expanded = showOverflowHistory,
+                                    dark = dark,
+                                    onClick = { showOverflowHistory = !showOverflowHistory },
+                                )
                             }
                         }
                     }
@@ -407,7 +414,8 @@ fun HistoryScreen(
             backdrop = backdrop,
             onBack = onBack,
             trailing = {
-                Box {
+                val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+                Box(menuBounds.anchorModifier) {
                     CircleTopBarButton(
                         icon = CouiIcons.Filled.More,
                         contentDescription = stringResource(R.string.search_filter_menu),
@@ -422,7 +430,7 @@ fun HistoryScreen(
                         showSelectionCheckmark = false,
                         headerText = stringResource(R.string.search_menu_sort_header),
                         headerTextAlign = TextAlign.Start,
-                        modifier = Modifier.widthIn(min = 168.dp),
+                        modifier = menuBounds.menuModifier(minWidth = 168.dp),
                         offset = DpOffset(0.dp, 8.dp),
                         items = listOf(
                             CouiMenuItem(
@@ -463,13 +471,14 @@ fun HistoryScreen(
         onDismissRequest = { confirmClear = false },
         title = stringResource(R.string.history_clear),
         message = stringResource(R.string.history_clear_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = if (windowBackdrop != null) CouiDialogDefaults.material(dark) else null,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
             text = stringResource(R.string.history_clear),
             onClick = touchAction(HapticFeedbackType.Confirm) {
                 swipeController.close()
-                session.clear()
+                settings.clearHistory()
                 confirmClear = false
             },
             style = CouiDialogActionStyle.Primary,
@@ -501,4 +510,56 @@ internal fun matchesHistoryFilter(entry: HistoryEntry, mask: Int, query: String)
     val tag = term.removePrefix("#").trim()
     return entry.title.contains(term, true) || entry.userName.contains(term, true) ||
         entry.pid.contains(term) || (tag.isNotEmpty() && entry.tags.any { it.contains(tag, true) })
+}
+
+private val HistoryFoldCardShape = CouiShape(16.dp, 3f)
+
+@Composable
+internal fun HistoryFoldToggleCard(
+    foldedCount: Int,
+    cap: Int,
+    expanded: Boolean,
+    dark: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CouiPageDefaults.themeColors()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .clip(HistoryFoldCardShape)
+            .background(colors.card, HistoryFoldCardShape)
+            .softClickable(dark = dark, role = Role.Button, shape = HistoryFoldCardShape, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = if (expanded) LucideThin.ChevronUp else LucideThin.ChevronDown,
+            contentDescription = null,
+            tint = colors.accent,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = stringResource(
+                    if (expanded) R.string.history_collapse_folded_fmt else R.string.history_expand_folded_fmt,
+                    foldedCount,
+                ),
+                kind = CouiTextKind.ItemTitle,
+                color = colors.accent,
+            )
+            if (!expanded) {
+                Text(
+                    text = stringResource(R.string.history_folded_summary_fmt, cap),
+                    kind = CouiTextKind.ItemSummary,
+                    color = colors.summary,
+                )
+            }
+        }
+    }
 }

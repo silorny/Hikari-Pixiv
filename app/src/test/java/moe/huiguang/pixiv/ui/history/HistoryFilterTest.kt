@@ -10,14 +10,30 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class HistoryFilterTest {
-    @Test fun returnFromSeriesAddsMissingNovelsWithoutMovingExistingTargets() {
+    @Test fun deletingTheLastOriginalWorkRevealsNewVisitsInsteadOfAnEmptyPage() {
+        val session = HistorySession(listOf(sample))
+        val newVisit = sample.copy(pid = "783", at = 100)
+        session.sync(listOf(newVisit, sample))
+        assertEquals(listOf(sample), session.entries)
+        session.sync(listOf(newVisit))
+        assertEquals(listOf(newVisit), session.entries)
+    }
+
+    @Test fun newEpisodesAppearOnRefreshWithoutMovingRevisitedWorks() {
         val novel = sample.copy(kind = HistoryEntry.KIND_NOVEL)
-        val next = novel.copy(pid = "783")
+        val next = novel.copy(pid = "783", at = 100)
         val revisited = novel.copy(at = 99)
-        val result = mergeHistoryVisits(listOf(sample, novel), listOf(next, revisited, sample))
-        assertEquals(listOf(next, sample, revisited), result)
-        assertEquals(listOf(next, revisited), result.filter { matchesHistoryFilter(it, 4, "") })
-        assertEquals(listOf(next), mergeHistoryVisits(result, listOf(next)))
+        val session = HistorySession(listOf(sample, novel))
+        val latest = listOf(next, revisited, sample)
+        session.sync(latest)
+        assertEquals(listOf(sample, novel), session.entries)
+        session.sync(latest, includeNew = true)
+        assertEquals(listOf(next, sample, novel), sortHistoryEntries(session.entries, ascending = false))
+        assertEquals(listOf(next, novel), session.entries.filter { matchesHistoryFilter(it, 4, "") })
+        session.sync(listOf(next))
+        assertEquals(listOf(next), session.entries)
+        session.sync(emptyList())
+        assertEquals(emptyList<HistoryEntry>(), session.entries)
     }
 
     private val sample = HistoryEntry("782", HistoryEntry.KIND_ILLUST, "Blue sky", "", 1,

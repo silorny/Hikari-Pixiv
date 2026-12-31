@@ -6,7 +6,15 @@
 package moe.huiguang.pixiv.data.net
 
 import java.util.concurrent.ConcurrentHashMap
+import moe.huiguang.pixiv.data.model.PixivisionSummary
 import moe.huiguang.pixiv.data.model.SearchItem
+
+/** Result of refreshing ONLY the Home Recommend section without touching Ranking or Following. */
+data class RecommendRefreshResult(
+    val recommended: List<SearchItem>,
+    val novelRecommended: List<SearchItem>,
+    val pixivision: List<PixivisionSummary> = emptyList(),
+)
 
 /** One live home snapshot. Missing means not started; empty means exhausted. Never persisted. */
 class HomePaging {
@@ -14,8 +22,20 @@ class HomePaging {
 
     fun fork() = HomePaging().also { it.paths.putAll(paths) }
 
+    fun clearRecommendations() {
+        paths.keys.removeAll { it.startsWith("home_rec_") }
+    }
+
+    fun clearFollowing() {
+        paths.keys.removeAll { it.startsWith("home_follow_") }
+    }
+
     fun commitRecommendations(stage: HomePaging) {
         paths.putAll(stage.paths.filterKeys { it.startsWith("home_rec_") })
+    }
+
+    fun commitFollowing(stage: HomePaging) {
+        paths.putAll(stage.paths.filterKeys { it.startsWith("home_follow_") })
     }
 }
 

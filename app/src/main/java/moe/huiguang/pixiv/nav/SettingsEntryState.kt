@@ -25,17 +25,22 @@ import moe.huiguang.pixiv.data.store.ThemeMode
 import moe.huiguang.pixiv.design.HikariTheme
 import moe.huiguang.pixiv.ui.settings.SettingsEntry
 
-internal data class SettingsEntryState(val dark: Boolean, val summary: ThemeMode?) {
+internal data class SettingsEntryState(
+    val dark: Boolean,
+    val summary: ThemeMode?,
+    val legacy: Boolean = false,
+) {
     companion object {
         fun read(activity: Activity, appearance: Boolean): SettingsEntryState {
-            val mode = (activity.application as App).container.settings.state.value.themeMode
+            val settings = (activity.application as App).container.settings.state.value
+            val mode = settings.themeMode
             val dark = when (mode) {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
                 ThemeMode.SYSTEM -> activity.resources.configuration.uiMode and
                     Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
             }
-            return SettingsEntryState(dark, mode.takeIf { appearance })
+            return SettingsEntryState(dark, mode.takeIf { appearance }, legacy = settings.legacySettingsLayout)
         }
     }
 
@@ -51,7 +56,7 @@ internal data class SettingsEntryState(val dark: Boolean, val summary: ThemeMode
                 val colors = CouiPageDefaults.themeColors()
                 val card = colors.card.compositeOver(colors.background)
                 color = card.toArgb()
-                Box(Modifier.background(card)) { SettingsEntry(summary) {} }
+                Box(Modifier.background(card)) { SettingsEntry(summary, showIcon = !legacy) {} }
             }
         }
         val bitmap = createBitmap(crop.width, crop.height)

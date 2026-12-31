@@ -397,4 +397,25 @@ class RecommendQualityTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `curateBatch preserves interleaved slots for statless web R18 mixed with App SFW`() {
+        val mixed = listOf(
+            work("s1", userId = "a1", bookmarkCount = 40, viewCount = 1000),
+            work("s2", userId = "a2", bookmarkCount = 9000, viewCount = 50000),
+            work("r1", userId = "w1", bookmarkCount = -1, viewCount = -1).copy(xRestrict = 1),
+            work("s3", userId = "a3", bookmarkCount = 1200, viewCount = 8000),
+            work("s4", userId = "a4", bookmarkCount = 4000, viewCount = 20000),
+            work("r2", userId = "w2", bookmarkCount = -1, viewCount = -1).copy(xRestrict = 1),
+        )
+        listOf(RecommendQualityLevel.STANDARD, RecommendQualityLevel.STRICT).forEach { level ->
+            val curated = RecommendQualityEngine.curateBatch(mixed, RecommendFilterConfig(level))
+            val ids = curated.map { it.id }
+            assertEquals("R18 slot 2 for $level: $ids", "r1", ids[2])
+            assertEquals("R18 slot 5 for $level: $ids", "r2", ids[5])
+            val sfwOrder = curated.filter { it.xRestrict == 0 }.map { it.id }
+            assertEquals("SFW still reranked by quality for $level", "s2", sfwOrder.first())
+            assertEquals("SFW lowest last for $level", "s1", sfwOrder.last())
+        }
+    }
 }

@@ -51,6 +51,7 @@ import com.itos.coui.shape.CouiShape
 import com.itos.coui.theme.CouiTheme
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.design.components.softClickable
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.touchAction
 import moe.huiguang.pixiv.nav.ExternalLinkIntegration
 
@@ -83,7 +84,7 @@ fun ExternalLinkConfirmDialog(
                 R.string.author_external_link_message
             },
         ),
-        placement = CouiDialogPlacement.Bottom,
+        placement = rememberAdaptiveDialogPlacement(),
         material = material,
         backdrop = backdrop,
         confirmAction = CouiDialogAction(

@@ -75,6 +75,7 @@ import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import com.itos.coui.layout.Item
 import moe.huiguang.pixiv.design.components.NavigationItem
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.scroll.couiVerticalScroll
 import com.itos.coui.scroll.rememberCouiOverscrollEffect
@@ -270,6 +271,40 @@ fun AboutScreen(
                             kind = CouiTextKind.ItemTitle,
                             color = colors.title,
                         )
+                    }
+                    if (settings != null) {
+                        val isLegacy = settingsState?.legacySettingsLayout == true
+                        Divider()
+                        Item(
+                            onClick = touchAction {
+                                settings.setLegacySettingsLayout(!isLegacy)
+                                onBack()
+                            },
+                            summary = if (isLegacy) {
+                                @Composable {
+                                    Text(
+                                        text = stringResource(R.string.settings_use_modern_layout_summary),
+                                        kind = CouiTextKind.ItemSummary,
+                                        color = colors.summary,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            trailing = { NextChevron() },
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (isLegacy) {
+                                        R.string.settings_use_modern_layout
+                                    } else {
+                                        R.string.settings_use_legacy_layout
+                                    },
+                                ),
+                                kind = CouiTextKind.ItemTitle,
+                                color = colors.title,
+                            )
+                        }
                     }
                     if (devModeUnlocked) {
                         Divider()
@@ -483,6 +518,7 @@ private fun CommunityLinkDialog(
         onDismissRequest = onDismiss,
         title = title,
         message = message,
+        placement = rememberAdaptiveDialogPlacement(),
         material = material,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
@@ -720,7 +756,7 @@ private val OpenSourceComponents = listOf(
         copyright = "JetBrains s.r.o.",
     ),
     OpenSourceComponent(
-        name = "JetBrains Compose Multiplatform",
+        name = "JetBrains Compose Multiplatform (incl. org.jetbrains.androidx.lifecycle & savedstate)",
         licenseShort = "Apache-2.0",
         licenseAsset = "apache-2.0",
         homepageHost = "github.com",
@@ -807,6 +843,15 @@ private val OpenSourceComponents = listOf(
         homepageUrl = "https://gitee.com/itgsa_sharedviewkit/SharedViewDemo",
         copyright = "Copyright (c) 2026 金标联盟 (ITGSA)",
         notesRes = R.string.license_sharedview_notes,
+    ),
+    OpenSourceComponent(
+        name = "Mozilla Public Suffix List (via OkHttp)",
+        licenseShort = "MPL-2.0",
+        licenseAsset = "mpl-2.0",
+        homepageHost = "publicsuffix.org",
+        homepageUrl = "https://publicsuffix.org/list/public_suffix_list.dat",
+        copyright = "Mozilla Foundation & Public Suffix List Contributors",
+        notesRes = R.string.license_psl_notes,
     ),
 )
 

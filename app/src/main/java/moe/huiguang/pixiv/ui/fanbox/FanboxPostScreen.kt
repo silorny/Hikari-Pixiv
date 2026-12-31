@@ -122,6 +122,7 @@ import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.ui.author.AuthorAvatar
 import moe.huiguang.pixiv.ui.common.TranslatedStatusNote
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.TranslationGlowChip
 import moe.huiguang.pixiv.ui.common.copyPlainText
 import moe.huiguang.pixiv.ui.common.rememberInlineTranslation
@@ -1169,7 +1170,8 @@ fun FanboxPostScreen(
                     style = rememberCouiTextStyle(CouiTextKind.TopBar).copy(color = colors.title),
                 )
                 Spacer(Modifier.width(10.dp))
-                Box {
+                val menuBounds = rememberTopBarMenuBounds(offsetY = 6.dp)
+                Box(menuBounds.anchorModifier) {
                     val menuItems = buildList {
                         add(
                             CouiMenuItem(
@@ -1204,6 +1206,7 @@ fun FanboxPostScreen(
                     Menu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        modifier = menuBounds.menuModifier(minWidth = 160.dp),
                         items = menuItems,
                         offset = DpOffset(0.dp, 6.dp),
                         onItemClick = { item ->

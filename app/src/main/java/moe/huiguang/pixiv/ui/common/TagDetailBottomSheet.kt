@@ -55,12 +55,14 @@ import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
+import moe.huiguang.pixiv.data.search.MultiTagQuery
 import moe.huiguang.pixiv.design.components.ArcLoadingSpinner
 import moe.huiguang.pixiv.design.components.GlowChip
 import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.RetryableImage
 import moe.huiguang.pixiv.design.components.TagButton
 import moe.huiguang.pixiv.design.components.touchAction
+import moe.huiguang.pixiv.ui.search.AnyTagColor
 
 private val TagSheetBannerShape = CouiShape(16.dp, 3f)
 
@@ -399,6 +401,19 @@ internal fun TagDetailBottomSheet(
                         backdrop = chipBackdrop,
                         dark = dark,
                     )
+                    val splitQuery = remember(tag) { MultiTagQuery.fromSlashSeparatedTag(tag) }
+                    if (splitQuery != null) {
+                        GlowChip(
+                            text = stringResource(R.string.tag_sheet_search_multiple),
+                            colored = AnyTagColor,
+                            onClick = {
+                                visible.value = false
+                                onSearchTag(splitQuery)
+                            },
+                            backdrop = chipBackdrop,
+                            dark = dark,
+                        )
+                    }
                     GlowChip(
                         text = stringResource(if (favorited) R.string.tag_favorite_added else R.string.tag_favorite_add),
                         onClick = { onToggleFavorite(tag) },

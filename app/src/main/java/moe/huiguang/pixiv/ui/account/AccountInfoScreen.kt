@@ -76,6 +76,7 @@ import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import com.itos.coui.layout.Item
 import moe.huiguang.pixiv.design.components.NavigationItem
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.scroll.couiVerticalScroll
 import com.itos.coui.scroll.rememberCouiOverscrollEffect
@@ -698,6 +699,7 @@ fun AccountInfoScreen(
         onDismissRequest = { showDeletionDialog = false },
         title = stringResource(R.string.account_deletion_confirm_title),
         message = stringResource(R.string.account_deletion_confirm_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
@@ -727,6 +729,7 @@ fun AccountInfoScreen(
         onDismissRequest = { errorMessage = null },
         title = stringResource(R.string.account_info_refresh_failed),
         message = errorMessage.orEmpty(),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
@@ -953,7 +956,7 @@ private fun TokenExportDialog(
         dark = dark,
         title = stringResource(R.string.account_export_token_dialog_title),
         message = stringResource(R.string.account_export_token_warning),
-        placement = CouiDialogPlacement.Bottom,
+        placement = rememberAdaptiveDialogPlacement(),
         material = material,
         backdrop = backdrop,
         confirmAction = CouiDialogAction(
@@ -1053,7 +1056,7 @@ private fun WebSessionInfoDialog(
         dark = dark,
         title = stringResource(R.string.account_web_session_dialog_title),
         message = stringResource(R.string.account_web_session_dialog_warning),
-        placement = CouiDialogPlacement.Bottom,
+        placement = rememberAdaptiveDialogPlacement(),
         material = material,
         backdrop = backdrop,
         confirmAction = CouiDialogAction(

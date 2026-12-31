@@ -59,6 +59,7 @@ import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.data.store.TagHeaderStyle
 import moe.huiguang.pixiv.design.WindowWidthTier
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.touchAction
 import moe.huiguang.pixiv.design.components.touchSelection
@@ -525,7 +526,7 @@ fun DeveloperOptionsScreen(
         title = stringResource(R.string.dev_tag_header_style_title),
         items = styleChoices,
         selectedValue = state.tagHeaderStyle,
-        placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+        placement = rememberAdaptiveDialogPlacement(),
         onItemSelected = touchSelection { chosen ->
             settings.setTagHeaderStyle(chosen)
             tagHeaderDialogVisible = false

@@ -934,7 +934,7 @@ private fun ContentKindBadge(
 }
 
 @Composable
-private fun CornerBadge(
+internal fun CornerBadge(
     text: String,
     modifier: Modifier = Modifier,
     background: Color = Color(0xB8000000),

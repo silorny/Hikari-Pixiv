@@ -131,4 +131,54 @@ class WebDavClientHttpTest {
         )
         client.testConnection(creds)
     }
+
+    @Test
+    fun localNetworkWithoutPermission_failsFastForLiteralAndSplitDns() = runBlocking {
+        val literalClient = WebDavClient { false }
+        val t0 = System.nanoTime()
+        val literalErr = runCatching {
+            literalClient.testConnection(
+                WebDavCredentials(
+                    serverUrl = "https://192.168.50.5:5006/dav/",
+                    username = "alice",
+                    password = "secret",
+                ),
+            )
+        }.exceptionOrNull()
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertTrue(
+            "expected WebDavLocalNetworkPermissionException, got $literalErr",
+            literalErr is WebDavLocalNetworkPermissionException,
+        )
+        assertTrue(literalErr!!.isLocalNetworkPermissionRequired())
+        assertTrue("expected fast failure (<1000ms), took ${elapsedMs}ms", elapsedMs < 1000L)
+
+        val splitDnsClient = WebDavClient(
+            WebDavClient.defaultClient { false }
+                .newBuilder()
+                .dns(
+                    LocalNetworkAddress.createGuardedDns(
+                        delegate = {
+                            listOf(java.net.InetAddress.getByAddress(byteArrayOf(-64, -88, 50, 5)))
+                        },
+                        isGranted = { false },
+                    ),
+                )
+                .build(),
+        )
+        val splitErr = runCatching {
+            splitDnsClient.testConnection(
+                WebDavCredentials(
+                    serverUrl = "https://nas.example.com:5006/dav/",
+                    username = "alice",
+                    password = "secret",
+                ),
+            )
+        }.exceptionOrNull()
+        assertTrue(
+            "expected WebDavLocalNetworkPermissionException, got $splitErr",
+            splitErr is WebDavLocalNetworkPermissionException,
+        )
+        assertTrue(splitErr!!.isLocalNetworkPermissionRequired())
+    }
 }

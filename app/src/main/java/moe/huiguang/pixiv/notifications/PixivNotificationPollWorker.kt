@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
 internal object NotificationPollPolicy {
     const val QUIET_START_HOUR = 23
     const val QUIET_END_HOUR = 7
-    const val MAX_LOCAL_SERIES_EXTRAS = 3
+    const val MAX_LOCAL_SERIES_EXTRAS = 8
     val PIXIVISION_COOLDOWN_MS: Long = TimeUnit.HOURS.toMillis(6)
     val LOCAL_SERIES_COOLDOWN_MS: Long = TimeUnit.HOURS.toMillis(4)
 
@@ -112,14 +112,21 @@ class PixivNotificationPollWorker(
             } else {
                 null
             }
-            val seriesJob = if (uid != null && state.notifSeriesUpdates) {
+            val hasLocalSeries = container.favorites.followedSeries.value.isNotEmpty() ||
+                container.favorites.followedMangaSeries.value.isNotEmpty()
+            val seriesJob = if ((uid != null || hasLocalSeries) && state.notifSeriesUpdates) {
                 async {
-                    val remote = runCatching { api.watchedSeriesUpdates() }.getOrDefault(emptyList())
+                    val remote = if (uid != null) {
+                        runCatching { api.watchedSeriesUpdates() }.getOrDefault(emptyList())
+                    } else {
+                        emptyList()
+                    }
                     val localSeriesExtras = if (pollLocalSeries) {
-                        val remoteSeriesIds = remote.map { it.seriesId }.toSet()
+                        val remoteNovelIds = remote.filter { it.kind == "novel" }.map { it.seriesId }.toSet()
+                        val remoteMangaIds = remote.filter { it.kind == "manga" }.map { it.seriesId }.toSet()
                         settings.markLocalSeriesPolled(nowMs)
-                        container.favorites.followedSeries.value
-                            .filter { it.isNotEmpty() && it !in remoteSeriesIds }
+                        val novelExtras = container.favorites.followedSeries.value
+                            .filter { it.isNotEmpty() && it !in remoteNovelIds }
                             .take(NotificationPollPolicy.MAX_LOCAL_SERIES_EXTRAS)
                             .mapNotNull { seriesId ->
                                 val meta = runCatching { api.novelSeries(seriesId) }.getOrNull() ?: return@mapNotNull null
@@ -139,11 +146,37 @@ class PixivNotificationPollWorker(
                                     episodeCount = meta.total,
                                 )
                             }
-                            .toList()
+                        val cachedByMangaId = container.favorites.watchedSeriesCache.value
+                            .filter { it.kind != "novel" }
+                            .associateBy { it.seriesId }
+                        val mangaExtras = container.favorites.followedMangaSeries.value
+                            .filter { it.isNotEmpty() && it !in remoteMangaIds }
+                            .take(NotificationPollPolicy.MAX_LOCAL_SERIES_EXTRAS)
+                            .mapNotNull { seriesId ->
+                                val cached = cachedByMangaId[seriesId] ?: return@mapNotNull null
+                                val anchorWorkId = cached.latestWorkId.takeIf { it.isNotBlank() } ?: return@mapNotNull cached
+                                val newer = runCatching { api.seriesMore(anchorWorkId, isNovel = false, count = 5) }
+                                    .getOrDefault(emptyList())
+                                val latest = newer.maxByOrNull { it.order }
+                                if (latest != null && latest.id != cached.latestWorkId) {
+                                    cached.copy(
+                                        latestWorkId = latest.id,
+                                        latestWorkTitle = latest.title.ifBlank { cached.latestWorkTitle },
+                                        coverUrl = latest.thumbUrl.ifBlank { cached.coverUrl },
+                                        authorName = latest.userName.ifBlank { cached.authorName },
+                                        episodeCount = maxOf(cached.episodeCount, latest.order),
+                                    )
+                                } else {
+                                    cached
+                                }
+                            }
+                        novelExtras + mangaExtras
                     } else {
                         emptyList()
                     }
-                    remote + localSeriesExtras
+                    (remote + localSeriesExtras).also { updates ->
+                        updates.forEach { container.favorites.upsertWatchedSeriesSnapshot(it) }
+                    }
                 }
             } else {
                 null
@@ -248,6 +281,8 @@ class PixivNotificationPollWorker(
                     notifications.postWorkUpdateNotification(
                         WorkUpdateNotice(
                             notificationId = SERIES_NOTIF_BASE_ID + ((update.seenKey.hashCode() and 0x0FFF)),
+                            channelId = HikariNotificationManager.CHANNEL_SERIES_UPDATES,
+                            groupKey = HikariNotificationManager.GROUP_SERIES_UPDATES,
                             authorId = update.authorId,
                             authorName = update.authorName.ifBlank { update.seriesTitle },
                             workId = update.latestWorkId.ifBlank { update.seriesId },

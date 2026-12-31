@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -82,6 +84,9 @@ fun PlaceholderScreen(
     }
 }
 
+/** Controls whether [SecondaryTopBar] renders its leading back button (false on two-pane detail roots). */
+val LocalShowSecondaryBackButton = compositionLocalOf { true }
+
 @Composable
 fun SecondaryTopBar(
     title: String,
@@ -92,6 +97,7 @@ fun SecondaryTopBar(
 ) {
     val colors = CouiPageDefaults.themeColors()
     val dark = CouiTheme.isDark
+    val showBack = LocalShowSecondaryBackButton.current
     TopAppBarSurface(
         modifier = Modifier.movingHeader().fillMaxWidth(),
         backdrop = backdrop,
@@ -102,18 +108,23 @@ fun SecondaryTopBar(
             Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
+                .heightIn(min = 56.dp)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CircleTopBarButton(
-                icon = CouiIcons.Filled.Back,
-                contentDescription = stringResource(R.string.action_back),
-                onClick = onBack,
-                backdrop = backdrop,
-                dark = dark,
-                blurRadius = 20f,
-            )
-            Spacer(Modifier.width(12.dp))
+            if (showBack) {
+                CircleTopBarButton(
+                    icon = CouiIcons.Filled.Back,
+                    contentDescription = stringResource(R.string.action_back),
+                    onClick = onBack,
+                    backdrop = backdrop,
+                    dark = dark,
+                    blurRadius = 20f,
+                )
+                Spacer(Modifier.width(12.dp))
+            } else {
+                Spacer(Modifier.width(4.dp))
+            }
             BasicText(
                 text = title,
                 maxLines = 1,

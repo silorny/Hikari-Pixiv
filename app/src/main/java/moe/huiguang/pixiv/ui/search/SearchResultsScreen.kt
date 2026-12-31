@@ -102,12 +102,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.imageLoader
-import coil3.request.Disposable
-import coil3.request.ImageRequest
-import coil3.request.allowRgb565
-import coil3.size.Precision
-import coil3.size.Size
 import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
@@ -129,7 +123,6 @@ import com.itos.coui.theme.CouiTheme
 import com.itos.coui.topappbar.TopAppBarSurface
 import java.text.NumberFormat
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -188,13 +181,13 @@ import moe.huiguang.pixiv.design.components.isDarkBackdrop
 import moe.huiguang.pixiv.design.components.listMaxDecodeSizePx
 import moe.huiguang.pixiv.design.components.rememberCardPressIndication
 import moe.huiguang.pixiv.design.components.resolveListThumbUrl
-import moe.huiguang.pixiv.design.components.resolveWaterfallThumbUrl
-import moe.huiguang.pixiv.design.components.waterfallMaxDecodeSizePx
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.nav.Route
 import moe.huiguang.pixiv.nav.toRoute
 import moe.huiguang.pixiv.ui.common.ExternalLinkConfirmDialog
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.TranslationPillButton
+import moe.huiguang.pixiv.ui.common.WaterfallImagePrefetch
 import moe.huiguang.pixiv.ui.common.openExternalUrl
 import moe.huiguang.pixiv.ui.common.rememberInlineTranslation
 import moe.huiguang.pixiv.ui.common.smoothScrollListToTop
@@ -827,6 +820,7 @@ fun SearchResultsScreen(
                     }
                     SearchWorkGridPage(
                         filterKey = filterKey,
+                        prefetchEnabled = selected == activeFilter,
                         visible = visible,
                         stream = stream,
                         bookmarkFilterActive = minBookmarks > 0,
@@ -1387,7 +1381,8 @@ fun SearchResultsScreen(
                         }
                     },
                     moreActionContent = {
-                        Box {
+                        val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+                        Box(menuBounds.anchorModifier) {
                             CircleTopBarButton(
                                 icon = CouiIcons.Filled.More,
                                 contentDescription = stringResource(R.string.search_options_menu),
@@ -1401,7 +1396,7 @@ fun SearchResultsScreen(
                                 expanded = optionsMenuOpen,
                                 onDismissRequest = { optionsMenuOpen = false },
                                 showSelectionCheckmark = true,
-                                modifier = Modifier.widthIn(min = 196.dp),
+                                modifier = menuBounds.menuModifier(minWidth = 196.dp),
                                 offset = DpOffset(0.dp, 8.dp),
                                 items = menuItems,
                                 onItemClick = touchSelection { item ->
@@ -1543,6 +1538,7 @@ private fun FlowRowScope.SearchActionButton(
 @Composable
 private fun SearchWorkGridPage(
     filterKey: String,
+    prefetchEnabled: Boolean,
     visible: List<SearchItem>,
     stream: WorkStreamState,
     bookmarkFilterActive: Boolean,
@@ -1571,7 +1567,6 @@ private fun SearchWorkGridPage(
     val loading = stream.loading
     val endReached = stream.endReached
     val error = stream.error
-    val appContext = LocalContext.current
     val cardTextMeasurer = rememberTextMeasurer(cacheSize = 64)
     val phase = when {
         // Keep the tag header and its motion anchors mounted across cold queries.
@@ -1641,44 +1636,7 @@ private fun SearchWorkGridPage(
                         }
                     }
                 }
-                LaunchedEffect(gridState, waterfallQuality) {
-                    val enqueuedUrls = HashSet<String>(96)
-                    val activePreloads = ArrayDeque<Pair<Int, Disposable>>(24)
-                    snapshotFlow {
-                        val visibleInfo = gridState.layoutInfo.visibleItemsInfo
-                        val first = visibleInfo.firstOrNull()?.index ?: 0
-                        val last = visibleInfo.lastOrNull()?.index ?: 0
-                        first to last
-                    }
-                        .distinctUntilChanged()
-                        .collectLatest { (firstIndex, lastIndex) ->
-                            while (activePreloads.isNotEmpty() && activePreloads.first().first < firstIndex - 2) {
-                                activePreloads.removeFirst().second.dispose()
-                            }
-                            val list = latestVisible
-                            if (list.isEmpty()) return@collectLatest
-                            delay(65L)
-                            if (enqueuedUrls.size > 240) enqueuedUrls.clear()
-                            val start = (lastIndex + 1).coerceAtLeast(0)
-                            val end = (lastIndex + 9).coerceAtMost(list.size)
-                            if (start >= end) return@collectLatest
-                            val loader = appContext.imageLoader
-                            val maxDecode = waterfallMaxDecodeSizePx(waterfallQuality)
-                            for (i in start until end) {
-                                val item = list[i]
-                                if (item.thumbUrl.isBlank() && item.fullUrl.isBlank()) continue
-                                val url = resolveWaterfallThumbUrl(item.thumbUrl, item.fullUrl, waterfallQuality)
-                                if (url.isBlank() || !enqueuedUrls.add(url)) continue
-                                val reqBuilder = ImageRequest.Builder(appContext)
-                                    .data(url)
-                                    .allowRgb565(waterfallQuality != ImageQuality.ORIGINAL)
-                                    .precision(Precision.INEXACT)
-                                if (maxDecode > 0) reqBuilder.size(Size(maxDecode, maxDecode))
-                                val disposable = loader.enqueue(reqBuilder.build())
-                                activePreloads.addLast(i to disposable)
-                            }
-                        }
-                }
+                WaterfallImagePrefetch(gridState, visible, waterfallQuality, contentFilter, enabled = prefetchEnabled && phase == 2)
                 LaunchedEffect(gridState, filterKey) {
                     snapshotFlow {
                         val count = latestVisible.size

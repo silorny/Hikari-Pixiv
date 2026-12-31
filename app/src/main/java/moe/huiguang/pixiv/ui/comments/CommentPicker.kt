@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -205,6 +206,8 @@ private fun EmojiGridContent(
                         url = emoji.url,
                         contentDescription = emoji.slug,
                         contentScale = ContentScale.Fit,
+                        maxDecodeSizePx = COMMENT_EMOJI_DECODE_PX,
+                        cacheKey = commentEmojiCacheKey(emoji.url),
                         modifier = Modifier.size(34.dp),
                     )
                 }
@@ -234,6 +237,7 @@ private fun StampGridContent(
             onRetry = onRetry,
         )
     } else {
+        val context = LocalContext.current
         LazyVerticalGrid(
             columns = GridCells.Adaptive(76.dp),
             contentPadding = PaddingValues(
@@ -248,7 +252,9 @@ private fun StampGridContent(
             modifier = Modifier.fillMaxSize(),
         ) {
             items(stamps, key = { it.id }) { stamp ->
-                var ready by remember(stamp.url) { mutableStateOf(false) }
+                var ready by remember(context, stamp.url) {
+                    mutableStateOf(isCommentAssetMemoryCached(context, stamp.url, isStamp = true))
+                }
                 Box(
                     modifier = Modifier
                         .height(74.dp)
@@ -262,6 +268,8 @@ private fun StampGridContent(
                         url = stamp.url,
                         contentDescription = stringResource(R.string.comments_stamp_number, stamp.id),
                         contentScale = ContentScale.Fit,
+                        maxDecodeSizePx = COMMENT_STAMP_DECODE_PX,
+                        cacheKey = commentStampCacheKey(stamp.url),
                         modifier = Modifier.size(64.dp).clip(StampImageShape),
                         onReadyChanged = { ready = it },
                     )

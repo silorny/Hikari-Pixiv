@@ -9,6 +9,9 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,9 +25,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -44,9 +50,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -55,6 +64,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.itos.coui.backdrop.CouiBackdrop
@@ -67,6 +77,7 @@ import com.itos.coui.effect.rememberCouiSpotlight
 import com.itos.coui.floatingtoolbar.CouiFloatingToolbarDefaults
 import com.itos.coui.floatingtoolbar.CouiFloatingToolbarStyle
 import com.itos.coui.motion.couiPressMotion
+import com.itos.coui.motion.couiTouchMotion
 import com.itos.coui.motion.rememberCouiPressMotion
 import com.itos.coui.motion.rememberCouiScaleVisibility
 import com.itos.coui.motion.rememberCouiTouchMotion
@@ -126,6 +137,12 @@ fun <T : Any> LabeledFloatingToolbar(
         color = style.lightColor,
     )
     val latestOnClick by rememberUpdatedState(onItemClick)
+    val viewConfiguration = LocalViewConfiguration.current
+    val buttonConfiguration = remember(viewConfiguration) {
+        object : ViewConfiguration by viewConfiguration {
+            override val minimumTouchTargetSize = DpSize.Zero
+        }
+    }
 
     var widthPx by remember { mutableIntStateOf(0) }
     var heightPx by remember { mutableIntStateOf(0) }
@@ -193,8 +210,23 @@ fun <T : Any> LabeledFloatingToolbar(
                         scaleY = s
                         alpha = visibility.alpha.value.coerceIn(0f, 1f)
                     }
+                    .then(if (visible) Modifier.systemGestureExclusion() else Modifier)
+                    .couiTouchMotion(motion, visible)
                     .couiPressMotion(press, visible)
                     .then(spotlightInput)
+                    .pointerInput(visible) {
+                        if (!visible) return@pointerInput
+                        // Main pass runs bottom-up: child buttons consume their own taps first,
+                        // while taps on gaps/padding/disabled items stop here instead of falling
+                        // through to the reader's chrome-toggle/page-turn tap zone.
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!down.isConsumed) {
+                                down.consume()
+                                waitForUpOrCancellation()?.consume()
+                            }
+                        }
+                    }
                     .drawWithContent {
                         contentLayer.pivotOffset = Offset(widthPx / 2f, heightPx / 2f)
                         contentLayer.renderEffect = visibility.foregroundBlurEffect
@@ -206,80 +238,83 @@ fun <T : Any> LabeledFloatingToolbar(
                 horizontalArrangement = if (fillWidth) Arrangement.SpaceEvenly else Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items.forEach { item ->
-                    val interaction = remember(item.value) { MutableInteractionSource() }
-                    val active = visible && item.enabled
-                    val fgColor = when {
-                        !item.enabled -> baseColor.copy(alpha = disabledAlpha)
-                        item.tint != null -> item.tint
-                        item.selected -> CouiTheme.colorSchemeFor(dark).accent
-                        else -> baseColor.copy(alpha = 0.9f)
-                    }
-                    val clickModifier = if (visible) {
-                        Modifier
-                            .semantics(mergeDescendants = true) {
-                                selected = item.selected
+                CompositionLocalProvider(LocalViewConfiguration provides buttonConfiguration) {
+                    items.forEach { item ->
+                        key(item.value) {
+                            val interaction = remember(item.value) { MutableInteractionSource() }
+                            val active = visible && item.enabled
+                            val fgColor = when {
+                                !item.enabled -> baseColor.copy(alpha = disabledAlpha)
+                                item.tint != null -> item.tint
+                                item.selected -> CouiTheme.colorSchemeFor(dark).accent
+                                else -> baseColor.copy(alpha = 0.9f)
                             }
-                            .couiToolbarFeedback(
-                                dark = dark,
-                                interactionSource = interaction,
-                                enabled = item.enabled,
-                                pressFeedback = true,
-                                maskInset = -2.dp,
-                            )
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                enabled = active,
-                                role = Role.Button,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    latestOnClick(item.value)
-                                },
-                            )
-                    } else {
-                        Modifier.clearAndSetSemantics {}
-                    }
-                    Box(
-                        modifier = Modifier
-                            .then(if (fillWidth) Modifier.weight(1f) else Modifier.widthIn(min = LabeledToolbarItemMinWidth))
-                            .fillMaxHeight()
-                            .padding(vertical = 4.dp)
-                            .then(clickModifier)
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            if (item.icon != null) {
-                                Image(
-                                    imageVector = item.icon,
-                                    contentDescription = null,
-                                    colorFilter = ColorFilter.tint(fgColor),
-                                    modifier = Modifier.size(LabeledToolbarIconSize),
-                                )
-                            } else if (item.iconRes != 0) {
-                                Image(
-                                    painter = painterResource(item.iconRes),
-                                    contentDescription = null,
-                                    colorFilter = ColorFilter.tint(fgColor),
-                                    modifier = Modifier.size(LabeledToolbarIconSize),
-                                )
+                            val clickModifier = if (visible) {
+                                Modifier
+                                    .semantics(mergeDescendants = true) {
+                                        selected = item.selected
+                                    }
+                                    .couiToolbarFeedback(
+                                        dark = dark,
+                                        interactionSource = interaction,
+                                        enabled = item.enabled,
+                                        pressFeedback = true,
+                                        maskInset = -2.dp,
+                                    )
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = null,
+                                        enabled = active,
+                                        role = Role.Button,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            latestOnClick(item.value)
+                                        },
+                                    )
+                            } else {
+                                Modifier.clearAndSetSemantics {}
                             }
-                            Spacer(Modifier.height(2.dp))
-                            BasicText(
-                                text = item.label,
-                                style = TextStyle(
-                                    color = fgColor,
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp,
-                                    fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .then(if (fillWidth) Modifier.weight(1f) else Modifier.widthIn(min = LabeledToolbarItemMinWidth))
+                                    .fillMaxHeight()
+                                    .then(clickModifier)
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    if (item.icon != null) {
+                                        Image(
+                                            imageVector = item.icon,
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(fgColor),
+                                            modifier = Modifier.size(LabeledToolbarIconSize),
+                                        )
+                                    } else if (item.iconRes != 0) {
+                                        Image(
+                                            painter = painterResource(item.iconRes),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(fgColor),
+                                            modifier = Modifier.size(LabeledToolbarIconSize),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    BasicText(
+                                        text = item.label,
+                                        style = TextStyle(
+                                            color = fgColor,
+                                            fontSize = 10.sp,
+                                            lineHeight = 12.sp,
+                                            fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

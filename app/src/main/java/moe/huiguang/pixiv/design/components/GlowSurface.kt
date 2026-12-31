@@ -353,7 +353,7 @@ fun GlowSurface(
                         if (blurRadius > 0f) base.copy(blurRadius = blurRadius) else base
                     }
 
-                    whiteMaterial && !dark -> {
+                    whiteMaterial && !dark && colored == null -> {
                         CouiTopAppBarButtonDefaults.material(false, capsule, search = search).copy(
                             firstColor = Color(0xCCFFFFFF),
                             firstBlendMode = BlendMode.SRC_OVER,
@@ -653,7 +653,7 @@ fun GlowSurface(
                 if (blurRadius > 0f) base.copy(blurRadius = blurRadius) else base
             }
 
-            whiteMaterial && !dark -> {
+            whiteMaterial && !dark && colored == null -> {
                 // Match the white glass of the standard COUI top bar: an almost
                 // opaque white frost over the blurred backdrop, not a grey tint.
                 CouiTopAppBarButtonDefaults.material(false, capsule, search = search).copy(

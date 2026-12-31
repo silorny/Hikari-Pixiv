@@ -782,6 +782,8 @@ private fun InputCapsuleContent(
                             url = stamp.url,
                             contentDescription = stringResource(R.string.comments_stamp_number, stamp.id),
                             contentScale = ContentScale.Fit,
+                            maxDecodeSizePx = COMMENT_STAMP_DECODE_PX,
+                            cacheKey = commentStampCacheKey(stamp.url),
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
                                 .size(38.dp)

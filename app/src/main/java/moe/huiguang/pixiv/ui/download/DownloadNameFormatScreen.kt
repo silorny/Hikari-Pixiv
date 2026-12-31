@@ -7,6 +7,7 @@ package moe.huiguang.pixiv.ui.download
 
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import moe.huiguang.pixiv.design.components.movingHeader
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -301,6 +302,7 @@ fun DownloadNameFormatScreen(
         onDismissRequest = { confirmReset = false },
         title = stringResource(R.string.share_format_reset_title),
         message = stringResource(R.string.download_name_format_reset_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(

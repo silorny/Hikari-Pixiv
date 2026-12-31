@@ -11,6 +11,7 @@ import moe.huiguang.pixiv.nav.ExternalLinkIntegration
 import moe.huiguang.pixiv.notifications.AppUpdateCheckWorker
 import moe.huiguang.pixiv.notifications.PixivNotificationPollWorker
 import moe.huiguang.pixiv.ui.settings.cleanupResidualWebViewSessionIfNeeded
+import moe.huiguang.pixiv.widget.WidgetRefreshWorker
 
 /** Application entry point: builds the one and only [AppContainer]. */
 class App : Application() {
@@ -33,6 +34,7 @@ class App : Application() {
         if (settingsState.welcomeAccepted) {
             AppUpdateCheckWorker.syncSchedule(this, settingsState)
             PixivNotificationPollWorker.syncSchedule(this, settingsState)
+            WidgetRefreshWorker.syncSchedule(this)
         }
         ExternalLinkIntegration.sync(
             context = this,

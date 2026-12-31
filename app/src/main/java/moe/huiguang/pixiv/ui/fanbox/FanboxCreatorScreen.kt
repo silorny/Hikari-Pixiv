@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -125,6 +127,7 @@ import moe.huiguang.pixiv.ui.author.AuthorLinkChip
 import moe.huiguang.pixiv.ui.author.AuthorLinkPlatform
 import moe.huiguang.pixiv.ui.author.extractProfileLinks
 import moe.huiguang.pixiv.ui.common.ExpandableText
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.copyPlainText
 
 /**
@@ -142,6 +145,7 @@ fun FanboxCreatorScreen(
     onOpenPost: (postId: String) -> Unit,
     onOpenAuthor: (userId: String) -> Unit,
     onOpenImagePreview: (urls: List<String>, index: Int) -> Unit,
+    onOpenPlan: (creatorId: String, planId: String) -> Unit = { _, _ -> },
     translation: TranslationService? = null,
     pixivApi: PixivApi? = null,
 ) {
@@ -529,6 +533,7 @@ fun FanboxCreatorScreen(
                                         modifier = Modifier.padding(top = coverHeight - 54.dp),
                                     ) {
                                         FanboxCreatorProfileCard(
+                                            parentScroll = listState,
                                             creator = loadedCreator,
                                             isFollowed = isFollowed,
                                             backdrop = staticBackdrop,
@@ -639,20 +644,14 @@ fun FanboxCreatorScreen(
                                                 modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
                                             )
                                             plans.forEach { plan ->
+                                                val targetCreator = plan.creatorId.ifBlank { creatorId }
                                                 FanboxPlanCardItem(
                                                     plan = plan,
                                                     fxEnabled = fxEnabled,
                                                     fxCurrency = fxCurrency,
                                                     fxRates = cachedRates,
                                                     onClick = {
-                                                        openSafeBrowserUrl(
-                                                            context = context,
-                                                            rawUrl = FanboxApi.planWebUrl(
-                                                                plan.creatorId.ifBlank { creatorId },
-                                                                plan.id,
-                                                            ),
-                                                            requireHttps = true,
-                                                        )
+                                                        onOpenPlan(targetCreator, plan.id)
                                                     },
                                                 )
                                             }
@@ -780,7 +779,8 @@ fun FanboxCreatorScreen(
                     style = rememberCouiTextStyle(CouiTextKind.TopBar).copy(color = colors.title),
                 )
                 Spacer(Modifier.width(10.dp))
-                Box {
+                val menuBounds = rememberTopBarMenuBounds(offsetY = 6.dp)
+                Box(menuBounds.anchorModifier) {
                     val menuItems = buildList {
                         add(
                             CouiMenuItem(
@@ -815,6 +815,7 @@ fun FanboxCreatorScreen(
                     Menu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        modifier = menuBounds.menuModifier(minWidth = 160.dp),
                         items = menuItems,
                         offset = DpOffset(0.dp, 6.dp),
                         onItemClick = { item ->
@@ -857,6 +858,7 @@ fun FanboxCreatorScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FanboxCreatorProfileCard(
+    parentScroll: ScrollableState,
     creator: FanboxCreator,
     isFollowed: Boolean,
     backdrop: CouiBackdrop,
@@ -870,139 +872,153 @@ private fun FanboxCreatorProfileCard(
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
     val borderColor = if (dark) Color(0x1FFFFFFF) else Color(0x12000000)
+    // Composite translucent COUI card token over background so the overlapping hero cover never bleeds through.
+    val cardSurface = colors.card.compositeOver(colors.background)
+    val cardBackdrop = rememberCouiBackdrop()
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .clip(FanboxCardShape)
-            .background(colors.card, FanboxCardShape)
-            .border(0.5.dp, borderColor, FanboxCardShape)
-            // Consume taps on the card body so tapping the top overlap never falls through to the cover viewer.
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-            )
-            .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .border(0.5.dp, borderColor, FanboxCardShape),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .couiBackdrop(cardBackdrop)
+                .background(cardSurface, FanboxCardShape),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Consume taps on the card body so tapping the top overlap never falls through to the cover viewer.
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val avatarAnchor = rememberControlAnchor("fanbox_creator_avatar_${creator.creatorId}", 32.dp)
-            AuthorAvatar(
-                avatarUrl = creator.avatarUrl,
-                size = 64.dp,
-                ringWidth = 3.dp,
-                ringColor = if (creator.isSupported) FanboxGoldChipColor else colors.card,
-                placeholderColor = colors.background,
-                modifier = if (creator.avatarUrl.isNotBlank()) {
-                    Modifier
-                        .clip(CircleShape)
-                        .controlSource(avatarAnchor, colors.card)
-                        .softClickable(dark = dark, shape = CircleShape) {
-                            avatarAnchor.withMotion(onAvatarClick)
-                        }
-                } else {
-                    Modifier
-                },
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                val avatarAnchor = rememberControlAnchor("fanbox_creator_avatar_${creator.creatorId}", 32.dp)
+                AuthorAvatar(
+                    avatarUrl = creator.avatarUrl,
+                    size = 64.dp,
+                    ringWidth = 3.dp,
+                    ringColor = if (creator.isSupported) FanboxGoldChipColor else cardSurface,
+                    placeholderColor = colors.background,
+                    modifier = if (creator.avatarUrl.isNotBlank()) {
+                        Modifier
+                            .clip(CircleShape)
+                            .controlSource(avatarAnchor, cardSurface)
+                            .softClickable(dark = dark, shape = CircleShape) {
+                                avatarAnchor.withMotion(onAvatarClick)
+                            }
+                    } else {
+                        Modifier
+                    },
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    BasicText(
-                        text = creator.name.ifBlank { "@${creator.creatorId}" },
-                        style = TextStyle(
-                            color = colors.title,
-                            fontSize = 19.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    // Interactive FollowChip right-aligned with the creator's display name.
-                    FollowChip(
-                        isFollowed = isFollowed,
-                        onClick = onToggleFollow,
-                        backdrop = backdrop,
-                        dark = dark,
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(CouiCapsuleShape)
-                        .background(colors.divider, CouiCapsuleShape)
-                        .softClickable(dark = dark, shape = CouiCapsuleShape, onClick = onCopyId)
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    BasicText(
-                        text = "@${creator.creatorId}",
-                        style = TextStyle(
-                            color = colors.summary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        imageVector = LucideThin.Copy,
-                        contentDescription = stringResource(R.string.fanbox_copy_link),
-                        tint = colors.summary,
-                        modifier = Modifier.size(11.dp),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BasicText(
+                            text = creator.name.ifBlank { "@${creator.creatorId}" },
+                            style = TextStyle(
+                                color = colors.title,
+                                fontSize = 19.sp,
+                                lineHeight = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // Interactive FollowChip right-aligned with the creator's display name.
+                        FollowChip(
+                            isFollowed = isFollowed,
+                            onClick = onToggleFollow,
+                            backdrop = cardBackdrop,
+                            dark = dark,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CouiCapsuleShape)
+                            .background(colors.divider, CouiCapsuleShape)
+                            .softClickable(dark = dark, shape = CouiCapsuleShape, onClick = onCopyId)
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        BasicText(
+                            text = "@${creator.creatorId}",
+                            style = TextStyle(
+                                color = colors.summary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = LucideThin.Copy,
+                            contentDescription = stringResource(R.string.fanbox_copy_link),
+                            tint = colors.summary,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
                 }
             }
-        }
 
-        if (creator.isSupported || creator.hasAdultContent) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (creator.isSupported) {
-                    FanboxBadgePill(
-                        text = stringResource(R.string.fanbox_author_supported_badge),
-                        backgroundColor = FanboxGoldChipColor,
-                        contentColor = Color.White,
-                    )
-                }
-                if (creator.hasAdultContent) {
-                    FanboxBadgePill(
-                        text = stringResource(R.string.fanbox_creator_r18_badge),
-                        backgroundColor = fanboxRedContainerColor(dark),
-                        contentColor = fanboxRedTextColor(dark),
-                    )
+            if (creator.isSupported || creator.hasAdultContent) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (creator.isSupported) {
+                        FanboxBadgePill(
+                            text = stringResource(R.string.fanbox_author_supported_badge),
+                            backgroundColor = FanboxGoldChipColor,
+                            contentColor = Color.White,
+                        )
+                    }
+                    if (creator.hasAdultContent) {
+                        FanboxBadgePill(
+                            text = stringResource(R.string.fanbox_creator_r18_badge),
+                            backgroundColor = fanboxRedContainerColor(dark),
+                            contentColor = fanboxRedTextColor(dark),
+                        )
+                    }
                 }
             }
-        }
 
-        if (creator.description.isNotBlank()) {
-            ExpandableText(
-                text = creator.description,
-                colors = colors,
-                collapsedLines = 4,
-                backdrop = backdrop,
-                dark = dark,
-                onExternalLink = onOpenExternalLink,
-                translation = translation,
-                translationConfig = translationConfig,
-                translationScope = TranslationScope.AUTHOR,
-            )
+            if (creator.description.isNotBlank()) {
+                ExpandableText(
+                    parentScroll = parentScroll,
+                    text = creator.description,
+                    colors = colors,
+                    collapsedLines = 4,
+                    backdrop = cardBackdrop,
+                    dark = dark,
+                    onExternalLink = onOpenExternalLink,
+                    translation = translation,
+                    translationConfig = translationConfig,
+                    translationScope = TranslationScope.AUTHOR,
+                )
+            }
         }
     }
 }
@@ -1017,7 +1033,10 @@ private fun FanboxPlanCardItem(
 ) {
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
+    val cardSurface = colors.card.compositeOver(colors.background)
     val borderColor = if (dark) Color(0x22FFC15E) else Color(0x1EE58E00)
+    val planShape = com.itos.coui.shape.CouiShape(18.dp, 3f)
+    val planAnchor = rememberControlAnchor("fanbox_plan_${plan.id}", 18.dp)
     val converted = remember(fxEnabled, plan.fee, fxCurrency, fxRates) {
         if (fxEnabled) {
             FanboxExchangeRateClient.formatConvertedAmount(plan.fee, fxCurrency, fxRates)
@@ -1028,10 +1047,13 @@ private fun FanboxPlanCardItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(com.itos.coui.shape.CouiShape(18.dp, 3f))
-            .background(colors.card, com.itos.coui.shape.CouiShape(18.dp, 3f))
-            .border(0.5.dp, borderColor, com.itos.coui.shape.CouiShape(18.dp, 3f))
-            .softClickable(dark = dark, shape = com.itos.coui.shape.CouiShape(18.dp, 3f), onClick = onClick)
+            .clip(planShape)
+            .background(cardSurface, planShape)
+            .border(0.5.dp, borderColor, planShape)
+            .controlSource(planAnchor, cardSurface)
+            .softClickable(dark = dark, shape = planShape) {
+                planAnchor.withMotion(onClick)
+            }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

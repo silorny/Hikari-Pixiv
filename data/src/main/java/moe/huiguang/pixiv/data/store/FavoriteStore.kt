@@ -8,6 +8,7 @@ package moe.huiguang.pixiv.data.store
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import moe.huiguang.pixiv.data.model.WatchedSeriesUpdate
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -42,11 +43,22 @@ class FavoriteStore(private val store: KeyValueStore) {
     private val _followedSeries = MutableStateFlow(loadStringSet(KEY_FOLLOWED_SERIES))
     val followedSeries: StateFlow<Set<String>> = _followedSeries.asStateFlow()
 
+    private val _followedMangaSeries = MutableStateFlow(loadStringSet(KEY_FOLLOWED_MANGA_SERIES))
+    val followedMangaSeries: StateFlow<Set<String>> = _followedMangaSeries.asStateFlow()
+
+    private val _watchedSeriesCache = MutableStateFlow(loadWatchedSeriesCache())
+    val watchedSeriesCache: StateFlow<List<WatchedSeriesUpdate>> = _watchedSeriesCache.asStateFlow()
+
+    private val _visitedSeriesKeys = MutableStateFlow(loadVisitedSeriesKeys())
+    val visitedSeriesKeys: StateFlow<Map<String, String>> = _visitedSeriesKeys.asStateFlow()
+
     fun isFavorite(id: String): Boolean = _items.value.any { it.id == id }
 
     fun isFollowed(authorId: String): Boolean = authorId in _followedAuthors.value
 
     fun isSeriesFollowed(seriesId: String): Boolean = seriesId in _followedSeries.value
+
+    fun isMangaSeriesFollowed(seriesId: String): Boolean = seriesId in _followedMangaSeries.value
 
     fun setSeriesFollowed(seriesId: String, followed: Boolean) {
         if (seriesId.isEmpty()) return
@@ -55,6 +67,15 @@ class FavoriteStore(private val store: KeyValueStore) {
         val next = if (followed) _followedSeries.value + seriesId else _followedSeries.value - seriesId
         saveStringSet(KEY_FOLLOWED_SERIES, next)
         _followedSeries.value = next
+    }
+
+    fun setMangaSeriesFollowed(seriesId: String, followed: Boolean) {
+        if (seriesId.isEmpty()) return
+        val exists = seriesId in _followedMangaSeries.value
+        if (followed == exists) return
+        val next = if (followed) _followedMangaSeries.value + seriesId else _followedMangaSeries.value - seriesId
+        saveStringSet(KEY_FOLLOWED_MANGA_SERIES, next)
+        _followedMangaSeries.value = next
     }
 
     fun replaceFollowedSeries(ids: Set<String>) {
@@ -67,6 +88,74 @@ class FavoriteStore(private val store: KeyValueStore) {
         val cleaned = ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         if (cleaned.isEmpty()) return
         replaceFollowedSeries(_followedSeries.value + cleaned)
+    }
+
+    fun replaceFollowedMangaSeries(ids: Set<String>) {
+        val cleaned = ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        saveStringSet(KEY_FOLLOWED_MANGA_SERIES, cleaned)
+        _followedMangaSeries.value = cleaned
+    }
+
+    fun mergeFollowedMangaSeries(ids: Set<String>) {
+        val cleaned = ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (cleaned.isEmpty()) return
+        replaceFollowedMangaSeries(_followedMangaSeries.value + cleaned)
+    }
+
+    fun saveWatchedSeriesCache(items: List<WatchedSeriesUpdate>) {
+        val deduped = items
+            .filter { it.seriesId.isNotEmpty() }
+            .distinctBy { normalizeSeriesKey(it.kind, it.seriesId) }
+            .take(MAX_SERIES_CACHE)
+        persistWatchedSeriesCache(deduped)
+    }
+
+    fun upsertWatchedSeriesSnapshot(snapshot: WatchedSeriesUpdate) {
+        if (snapshot.seriesId.isEmpty()) return
+        val key = normalizeSeriesKey(snapshot.kind, snapshot.seriesId)
+        val current = _watchedSeriesCache.value
+        val existing = current.firstOrNull { normalizeSeriesKey(it.kind, it.seriesId) == key }
+        val merged = if (existing != null) {
+            snapshot.copy(
+                seriesTitle = snapshot.seriesTitle.ifBlank { existing.seriesTitle },
+                authorId = snapshot.authorId.ifBlank { existing.authorId },
+                authorName = snapshot.authorName.ifBlank { existing.authorName },
+                latestWorkId = snapshot.latestWorkId.ifBlank { existing.latestWorkId },
+                latestWorkTitle = snapshot.latestWorkTitle.ifBlank { existing.latestWorkTitle },
+                coverUrl = snapshot.coverUrl.ifBlank { existing.coverUrl },
+                episodeCount = if (snapshot.episodeCount > 0) snapshot.episodeCount else existing.episodeCount,
+            )
+        } else {
+            snapshot
+        }
+        val next = (listOf(merged) + current.filterNot { normalizeSeriesKey(it.kind, it.seriesId) == key })
+            .take(MAX_SERIES_CACHE)
+        persistWatchedSeriesCache(next)
+    }
+
+    fun removeWatchedSeriesSnapshot(kind: String, seriesId: String) {
+        if (seriesId.isEmpty()) return
+        val key = normalizeSeriesKey(kind, seriesId)
+        val next = _watchedSeriesCache.value.filterNot { normalizeSeriesKey(it.kind, it.seriesId) == key }
+        if (next.size != _watchedSeriesCache.value.size) {
+            persistWatchedSeriesCache(next)
+        }
+    }
+
+    fun markSeriesVisited(kind: String, seriesId: String, seenKey: String) {
+        if (seriesId.isEmpty() || seenKey.isEmpty()) return
+        val key = normalizeSeriesKey(kind, seriesId)
+        if (_visitedSeriesKeys.value[key] == seenKey) return
+        val next = LinkedHashMap(_visitedSeriesKeys.value).apply { put(key, seenKey) }
+        saveStringMap(KEY_VISITED_SERIES_KEYS, next)
+        _visitedSeriesKeys.value = next
+    }
+
+    /** True when the user previously visited this series and a newer episode/snapshot is available. */
+    fun hasUnseenSeriesUpdate(update: WatchedSeriesUpdate): Boolean {
+        val key = normalizeSeriesKey(update.kind, update.seriesId)
+        val lastVisited = _visitedSeriesKeys.value[key] ?: return false
+        return lastVisited != update.seenKey
     }
 
     /** @return `true` when the author ended up followed. */
@@ -119,9 +208,15 @@ class FavoriteStore(private val store: KeyValueStore) {
         store.remove(KEY)
         store.remove(KEY_FOLLOWED)
         store.remove(KEY_FOLLOWED_SERIES)
+        store.remove(KEY_FOLLOWED_MANGA_SERIES)
+        store.remove(KEY_WATCHED_SERIES_CACHE)
+        store.remove(KEY_VISITED_SERIES_KEYS)
         _items.value = emptyList()
         _followedAuthors.value = emptySet()
         _followedSeries.value = emptySet()
+        _followedMangaSeries.value = emptySet()
+        _watchedSeriesCache.value = emptyList()
+        _visitedSeriesKeys.value = emptyMap()
     }
 
     private fun persist(items: List<FavoriteEntry>) {
@@ -192,10 +287,94 @@ class FavoriteStore(private val store: KeyValueStore) {
         }
     }
 
+    private fun normalizeSeriesKey(kind: String, seriesId: String): String =
+        "${if (kind == "novel") "novel" else "manga"}_$seriesId"
+
+    private fun persistWatchedSeriesCache(items: List<WatchedSeriesUpdate>) {
+        val array = JSONArray()
+        items.forEach { item ->
+            array.put(
+                JSONObject().apply {
+                    put("sid", item.seriesId)
+                    put("stitle", item.seriesTitle)
+                    put("kind", item.kind)
+                    put("aid", item.authorId)
+                    put("aname", item.authorName)
+                    put("wid", item.latestWorkId)
+                    put("wtitle", item.latestWorkTitle)
+                    put("cover", item.coverUrl)
+                    put("count", item.episodeCount)
+                    put("xr", item.xRestrict)
+                    put("ai", item.aiType)
+                },
+            )
+        }
+        store.putString(KEY_WATCHED_SERIES_CACHE, array.toString())
+        _watchedSeriesCache.value = items
+    }
+
+    private fun loadWatchedSeriesCache(): List<WatchedSeriesUpdate> {
+        val raw = store.getString(KEY_WATCHED_SERIES_CACHE) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val o = array.optJSONObject(i) ?: continue
+                    val sid = o.optString("sid")
+                    if (sid.isEmpty()) continue
+                    add(
+                        WatchedSeriesUpdate(
+                            seriesId = sid,
+                            seriesTitle = o.optString("stitle"),
+                            kind = o.optString("kind", "novel"),
+                            authorId = o.optString("aid"),
+                            authorName = o.optString("aname"),
+                            latestWorkId = o.optString("wid"),
+                            latestWorkTitle = o.optString("wtitle"),
+                            coverUrl = o.optString("cover"),
+                            episodeCount = o.optInt("count", 0),
+                            xRestrict = o.optInt("xr", 0),
+                            aiType = o.optInt("ai", 0),
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveStringMap(key: String, values: Map<String, String>) {
+        val obj = JSONObject()
+        values.forEach { (k, v) -> obj.put(k, v) }
+        store.putString(key, obj.toString())
+    }
+
+    private fun loadVisitedSeriesKeys(): Map<String, String> {
+        val raw = store.getString(KEY_VISITED_SERIES_KEYS) ?: return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            buildMap {
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k)
+                    if (k.isNotEmpty() && v.isNotEmpty()) put(k, v)
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
     companion object {
         const val KEY = "favorites"
         const val KEY_FOLLOWED = "followed_authors"
         const val KEY_FOLLOWED_SERIES = "followed_series"
+        const val KEY_FOLLOWED_MANGA_SERIES = "followed_manga_series"
+        const val KEY_WATCHED_SERIES_CACHE = "watched_series_cache"
+        const val KEY_VISITED_SERIES_KEYS = "visited_series_keys"
         const val MAX_ENTRIES = 200
+        const val MAX_SERIES_CACHE = 120
     }
 }

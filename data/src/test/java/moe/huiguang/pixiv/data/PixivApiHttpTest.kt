@@ -869,6 +869,10 @@ class PixivApiHttpTest {
                     "/v1/novel/follow" -> 200 to """{"novels":[]}"""
                     "/v1/watchlist/manga" -> 200 to APP_WATCHLIST_MANGA_JSON
                     "/v1/watchlist/novel" -> 200 to APP_WATCHLIST_NOVEL_JSON
+                    "/v1/illust/series" -> 200 to APP_ILLUST_SERIES_JSON
+                    "/v1/watchlist/manga/add" -> 200 to "{}"
+                    "/v2/novel/series" -> 200 to APP_NOVEL_SERIES_JSON
+                    "/v1/watchlist/novel/add" -> 200 to "{}"
                     else -> 404 to "{}"
                 }
                 val bytes = body.toByteArray(Charsets.UTF_8)
@@ -943,11 +947,42 @@ class PixivApiHttpTest {
             assertEquals("301", appMangaSeries.seriesId)
             assertEquals("9100", appMangaSeries.latestWorkId)
             assertEquals("MangaAuthor", appMangaSeries.authorName)
+            assertEquals("https://i.pximg.net/mseries-header.jpg", appMangaSeries.coverUrl)
             assertEquals("manga_301_9100", appMangaSeries.seenKey)
             val appNovelSeries = seriesUpdates.first { it.kind == "novel" }
             assertEquals("700", appNovelSeries.seriesId)
             assertEquals("9200", appNovelSeries.latestWorkId)
+            assertEquals("https://i.pximg.net/nseries-flat.jpg", appNovelSeries.coverUrl)
             assertEquals("novel_700_9200", appNovelSeries.seenKey)
+
+            val mangaDetail = api.seriesDetail(isNovel = false, seriesId = "301")
+            assertNotNull(mangaDetail)
+            assertEquals("MangaHeaderTitle", mangaDetail!!.title)
+            assertEquals("Manga caption", mangaDetail.caption)
+            assertEquals("https://i.pximg.net/mseries-header-lg.jpg", mangaDetail.coverUrl)
+            assertEquals("42", mangaDetail.authorId)
+            assertEquals("MangaAuthor", mangaDetail.authorName)
+            assertEquals("https://i.pximg.net/avatar42.jpg", mangaDetail.authorAvatarUrl)
+            assertEquals(12, mangaDetail.total)
+            assertFalse(mangaDetail.isWatched)
+            assertTrue(api.watchMangaSeries("301", watch = true))
+            assertTrue(api.seriesDetail(isNovel = false, seriesId = "301")!!.isWatched)
+
+            val novelDetail = api.seriesDetail(isNovel = true, seriesId = "700")
+            assertNotNull(novelDetail)
+            assertEquals("NovelHeaderTitle", novelDetail!!.title)
+            assertEquals("https://i.pximg.net/nseries-header.jpg", novelDetail.coverUrl)
+            assertEquals("https://i.pximg.net/avatar43.jpg", novelDetail.authorAvatarUrl)
+            assertEquals(42500, novelDetail.totalCharacterCount)
+            assertTrue(novelDetail.isConcluded)
+            assertEquals("OfficialNovelSeriesTitle", novelDetail.officialTranslation?.title?.text)
+            assertEquals("OfficialNovelSeriesCaption", novelDetail.officialTranslation?.caption?.text)
+            assertFalse(novelDetail.isWatched)
+            assertTrue(api.watchNovelSeries("700", watch = true))
+            assertTrue(api.seriesDetail(isNovel = true, seriesId = "700")!!.isWatched)
+            assertEquals("OfficialMangaSeriesTitle", mangaDetail.officialTranslation?.title?.text)
+            val novelEps = api.novelSeriesContent("700")!!.episodes
+            assertEquals("OfficialCh5", novelEps.first().officialTitleTranslation?.text)
 
             assertTrue(api.setFollowVisibility("42", makePrivate = true))
             assertTrue(capturedFollowRestrict.orEmpty().contains("restrict=private"))
@@ -1813,17 +1848,43 @@ class PixivApiHttpTest {
           "id":301,"title":"MangaSeries",
           "user":{"id":42,"name":"MangaAuthor"},
           "published_content_count":12,
-          "cover_image_urls":{"medium":"https://i.pximg.net/mseries.jpg"},
-          "latest_content":{"id":9100,"title":"Ep 12","x_restrict":0,"illust_ai_type":1}
+          "cover_image_urls":{"medium":"https://i.pximg.net/mseries-header.jpg"},
+          "latest_content":{"id":9100,"title":"Ep 12","x_restrict":0,"illust_ai_type":1,"image_urls":{"medium":"https://i.pximg.net/ep12-thumb.jpg"}}
         }]}
         """
 
+        const val APP_ILLUST_SERIES_JSON = """
+        {"illust_series_detail":{
+          "id":301,"title":"MangaHeaderTitle","caption":"Manga caption",
+          "cover_image_urls":{"large":"https://i.pximg.net/mseries-header-lg.jpg","medium":"https://i.pximg.net/mseries-header.jpg"},
+          "series_work_count":12,"create_date":"2026-01-01T00:00:00+09:00","watchlist_added":false,
+          "translation":{"title":{"text":"OfficialMangaSeriesTitle","type":"manual"}},
+          "user":{"id":42,"name":"MangaAuthor","profile_image_urls":{"medium":"https://i.pximg.net/avatar42.jpg"}}
+        },"illusts":[
+          {"id":9100,"title":"Ep 12","type":"manga","page_count":10,"create_date":"2026-02-01T00:00:00+09:00","image_urls":{"medium":"https://i.pximg.net/ep12.jpg"},"user":{"id":42,"name":"MangaAuthor"}}
+        ]}
+        """
+
+        const val APP_NOVEL_SERIES_JSON = """
+        {"novel_series_detail":{
+          "id":700,"title":"NovelHeaderTitle","caption":"Novel caption",
+          "content_count":8,"total_character_count":42500,"is_concluded":true,"watchlist_added":false,
+          "cover_image_urls":{"medium":"https://i.pximg.net/nseries-header.jpg"},
+          "translation":{"title":{"text":"OfficialNovelSeriesTitle","type":"manual"},"caption":{"text":"OfficialNovelSeriesCaption","type":"auto"}},
+          "user":{"id":43,"name":"NovelAuthor","profile_image_urls":{"medium":"https://i.pximg.net/avatar43.jpg"}}
+        },"novel_series_first_novel":{"id":9190,"image_urls":{"medium":"https://i.pximg.net/nfirst.jpg"}},
+        "novels":[
+          {"id":9200,"title":"Ch 5","translation":{"title":{"text":"OfficialCh5","type":"manual"}},"image_urls":{"medium":"https://i.pximg.net/nch5.jpg"},"user":{"id":43,"name":"NovelAuthor"}}
+        ]}
+        """
+
         const val APP_WATCHLIST_NOVEL_JSON = """
-        {"novels":[{
-          "id":9200,"title":"Ch 5","x_restrict":0,"novel_ai_type":1,
-          "image_urls":{"medium":"https://i.pximg.net/nseries.jpg"},
-          "user":{"id":43,"name":"NovelAuthor"},
-          "series":{"id":700,"title":"NovelSeries"}
+        {"series":[{
+          "id":700,"title":"NovelSeries",
+          "url":"https://i.pximg.net/nseries-flat.jpg",
+          "published_content_count":5,
+          "latest_content_id":9200,
+          "user":{"id":43,"name":"NovelAuthor"}
         }]}
         """
 

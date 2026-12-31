@@ -14,6 +14,7 @@ import android.widget.Toast
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
+import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import coil3.size.Precision
@@ -60,11 +61,13 @@ import moe.huiguang.pixiv.data.store.SharedPreferencesStore
 import moe.huiguang.pixiv.data.store.TagNameEdits
 import java.util.concurrent.ConcurrentHashMap
 import moe.huiguang.pixiv.nav.PendingCover
+import moe.huiguang.pixiv.net.ActiveVpnMonitor
 import moe.huiguang.pixiv.notifications.DownloadForegroundWorker
 import moe.huiguang.pixiv.notifications.HikariNotificationManager
 import moe.huiguang.pixiv.notifications.PixivNotificationPollWorker
 import moe.huiguang.pixiv.storage.StorageUsageInspector
 import moe.huiguang.pixiv.ui.bookmarks.BookmarksCache
+import moe.huiguang.pixiv.ui.comments.CommentMediaDiskCache
 import moe.huiguang.pixiv.ui.detail.ArtworkCache
 import moe.huiguang.pixiv.ui.fanbox.FanboxGalleryCache
 import moe.huiguang.pixiv.ui.fanbox.FanboxPostWebBridge
@@ -73,6 +76,10 @@ import moe.huiguang.pixiv.ui.novel.NovelCache
 import moe.huiguang.pixiv.ui.profile.AccountCoverCache
 import moe.huiguang.pixiv.ui.profile.SelfProfileCache
 import moe.huiguang.pixiv.ui.search.SearchResultsCache
+import moe.huiguang.pixiv.widget.WidgetManagerBridge
+import moe.huiguang.pixiv.widget.WidgetRefreshWorker
+import moe.huiguang.pixiv.widget.WidgetRepository
+import moe.huiguang.pixiv.widget.WidgetStore
 
 /**
  * Manual dependency container — no Hilt, no KSP.
@@ -90,7 +97,11 @@ class AppContainer(context: Context) {
     private val mainStore = CookieEncryptingKeyValueStore(SharedPreferencesStore(mainPrefs))
 
     val settings: SettingsStore = SettingsStore(mainStore)
-    val directNetwork: DirectNetworkSupport = DirectNetworkSupport { settings.current.directNetworkConfig }
+    val vpnMonitor: ActiveVpnMonitor = ActiveVpnMonitor(app)
+    val directNetwork: DirectNetworkSupport = DirectNetworkSupport(
+        configProvider = { settings.current.directNetworkConfig },
+        isVpnActiveProvider = { vpnMonitor.isVpnActiveNow() },
+    )
     val reading: ReadingStore = ReadingStore(SharedPreferencesStore(readingPrefs))
     val mangaProgress: MangaProgressStore = MangaProgressStore(SharedPreferencesStore(readingPrefs))
 
@@ -105,6 +116,11 @@ class AppContainer(context: Context) {
         includeWebR18InRecommendProvider = { settings.current.showR18InRecommend },
         homeRecommendSourceProvider = { settings.current.homeRecommendSource },
         directNetwork = directNetwork,
+        commentAssetsCacheFile = app.cacheDir.resolve("comment_assets_meta.json"),
+    )
+    val commentMediaCache: CommentMediaDiskCache = CommentMediaDiskCache(
+        cacheDir = app.cacheDir.resolve("comment_assets_media"),
+        client = api.client,
     )
     val fanboxApi: FanboxApi = FanboxApi(
         sessionCookieProvider = { settings.peekFanboxCookie() },
@@ -120,6 +136,9 @@ class AppContainer(context: Context) {
         tagEdits = TagNameEdits(SharedPreferencesStore(app.getSharedPreferences("tag_name_edits", Context.MODE_PRIVATE))),
         cacheFile = app.filesDir.resolve("translation_cache/entries.json"),
         legacyCacheFile = app.cacheDir.resolve("translation_cache.json"),
+        isLocalNetworkAccessGranted = {
+            moe.huiguang.pixiv.permission.LocalNetworkPermission.isGranted(app)
+        },
     )
     private val mainHandler = Handler(Looper.getMainLooper())
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -193,7 +212,9 @@ class AppContainer(context: Context) {
     /** On-device favourites fallback/cache. */
     val favorites: FavoriteStore = FavoriteStore(SharedPreferencesStore(mainPrefs))
 
-    val webDavClient: WebDavClient = WebDavClient()
+    val webDavClient: WebDavClient = WebDavClient {
+        moe.huiguang.pixiv.permission.LocalNetworkPermission.isGranted(app)
+    }
     val webDavSyncEngine: WebDavSyncEngine = WebDavSyncEngine(
         client = webDavClient,
         settings = settings,
@@ -232,7 +253,14 @@ class AppContainer(context: Context) {
      */
     val imageLoader: ImageLoader = ImageLoader.Builder(app)
         .components {
-            add(OkHttpNetworkFetcherFactory(callFactory = { imageCallFactory }))
+            add(commentMediaCache.fetcherFactory())
+            // A card can become visible while its prefetch is still writing to disk.
+            add(
+                OkHttpNetworkFetcherFactory(
+                    callFactory = { imageCallFactory },
+                    concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() },
+                ),
+            )
         }
         .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(6))
         .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(2))
@@ -266,6 +294,9 @@ class AppContainer(context: Context) {
         clearImageCaches = {
             imageLoader.memoryCache?.clear()
             imageLoader.diskCache?.clear()
+            commentMediaCache.clear()
+            api.clearCommentAssetsCache()
+            runCatching { app.cacheDir.resolve(WidgetRepository.WIDGET_CACHE_DIR).deleteRecursively() }
         },
         clearTranslationCache = { translation.clearCache() },
         clearFeedAndMemoryCaches = { clearFeedAndMemoryCaches() },
@@ -357,6 +388,19 @@ class AppContainer(context: Context) {
                 }
         }
         appScope.launch {
+            vpnMonitor.isVpnActive
+                .drop(1)
+                .collect {
+                    val s = settings.current
+                    if (s.directAccessEnabled && s.directAutoYieldOnVpn) {
+                        directNetwork.clearDnsCache()
+                        api.evictConnections()
+                        oauthClient.evictConnections()
+                        fanboxApi.evictConnections()
+                    }
+                }
+        }
+        appScope.launch {
             settings.state
                 .map { it.hasFanboxSession }
                 .distinctUntilChanged()
@@ -372,7 +416,7 @@ class AppContainer(context: Context) {
                 .map { it.fanboxCurrencyConvertEnabled }
                 .distinctUntilChanged()
                 .collect { enabled ->
-                    if (enabled) {
+                    if (enabled && settings.current.welcomeAccepted) {
                         val s = settings.current
                         val stale = System.currentTimeMillis() - s.fanboxFxFetchedAtMs >= FanboxExchangeRateClient.CACHE_TTL_MS ||
                             s.fanboxFxRatesJson.isBlank()
@@ -517,6 +561,9 @@ class AppContainer(context: Context) {
         clearFeedAndMemoryCaches()
         imageLoader.memoryCache?.clear()
         imageLoader.diskCache?.clear()
+        commentMediaCache.clear()
+        api.clearCommentAssetsCache()
+        runCatching { app.cacheDir.resolve(WidgetRepository.WIDGET_CACHE_DIR).deleteRecursively() }
         runCatching { app.cacheDir.resolve("updates").deleteRecursively() }
     }
 
@@ -542,6 +589,11 @@ class AppContainer(context: Context) {
         homeFeedCache.clear()
         settings.clearNotificationBaselines()
         PixivNotificationPollWorker.syncSchedule(app, settings.current)
+        WidgetStore.create(app).clearAccountScopedSnapshots()
+        runCatching { app.cacheDir.resolve(WidgetRepository.WIDGET_CACHE_DIR).deleteRecursively() }
+        if (WidgetManagerBridge.hasAnyWidgets(app)) {
+            WidgetRefreshWorker.enqueueImmediate(app, forceNetwork = false)
+        }
     }
 
     /**
@@ -620,6 +672,11 @@ class AppContainer(context: Context) {
         novelCache.clear()
         searchCache.clear()
         homeFeedCache.clear()
+        WidgetStore.create(app).clearAccountScopedSnapshots()
+        runCatching { app.cacheDir.resolve(WidgetRepository.WIDGET_CACHE_DIR).deleteRecursively() }
+        if (WidgetManagerBridge.hasAnyWidgets(app)) {
+            WidgetRefreshWorker.enqueueImmediate(app, forceNetwork = false)
+        }
         clearDeviceSessionCaches()
     }
 

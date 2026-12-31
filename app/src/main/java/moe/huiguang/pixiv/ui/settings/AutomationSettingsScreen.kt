@@ -7,9 +7,10 @@ package moe.huiguang.pixiv.ui.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -19,9 +20,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.itos.coui.effect.couiButtonFeedback
@@ -42,8 +46,6 @@ import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.store.ImmersiveViewingMask
 import moe.huiguang.pixiv.data.store.SettingsStore
-import moe.huiguang.pixiv.design.components.NavigationItem
-import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.SwitchSettingItem
 import moe.huiguang.pixiv.design.components.touchAction
 
@@ -55,9 +57,10 @@ import moe.huiguang.pixiv.design.components.touchAction
 fun AutomationSettingsScreen(
     settings: SettingsStore,
     onBack: () -> Unit,
-    onOpenViewerToolbarSettings: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenViewerToolbarSettings: () -> Unit = {},
 ) {
     val state by settings.state.collectAsState()
+    val dark = CouiTheme.isDark
 
     SettingsSubpageScaffold(
         title = stringResource(R.string.settings_automation),
@@ -68,6 +71,7 @@ fun AutomationSettingsScreen(
                 title = stringResource(R.string.settings_auto_follow_on_bookmark),
                 summary = stringResource(R.string.settings_auto_follow_on_bookmark_summary),
                 checked = state.autoFollowOnBookmark,
+                first = true,
                 onCheckedChange = { settings.setAutoFollowOnBookmark(it) },
             )
             Divider()
@@ -82,6 +86,7 @@ fun AutomationSettingsScreen(
                 title = stringResource(R.string.settings_auto_bookmark_on_download),
                 summary = stringResource(R.string.settings_auto_bookmark_on_download_summary),
                 checked = state.autoBookmarkOnDownload,
+                last = true,
                 onCheckedChange = { settings.setAutoBookmarkOnDownload(it) },
             )
         }
@@ -91,6 +96,7 @@ fun AutomationSettingsScreen(
                 title = stringResource(R.string.settings_default_private_follow),
                 summary = stringResource(R.string.settings_default_private_follow_summary),
                 checked = state.defaultPrivateFollow,
+                first = true,
                 onCheckedChange = { settings.setDefaultPrivateFollow(it) },
             )
             Divider()
@@ -98,6 +104,7 @@ fun AutomationSettingsScreen(
                 title = stringResource(R.string.settings_default_private_bookmark),
                 summary = stringResource(R.string.settings_default_private_bookmark_summary),
                 checked = state.defaultPrivateBookmark,
+                last = true,
                 onCheckedChange = { settings.setDefaultPrivateBookmark(it) },
             )
         }
@@ -141,7 +148,7 @@ fun AutomationSettingsScreen(
                     modifier = Modifier
                         .couiMenuAnchor(anchor)
                         .couiButtonFeedback(
-                            dark = CouiTheme.isDark,
+                            dark = dark,
                             interactionSource = rowSource,
                             list = true,
                             hoverLocked = immersiveMenuExpanded,
@@ -149,6 +156,7 @@ fun AutomationSettingsScreen(
                         .clickable(
                             interactionSource = rowSource,
                             indication = null,
+                            role = Role.Button,
                             onClick = touchAction { anchor.open { immersiveMenuExpanded = true } },
                         ),
                     summary = {
@@ -159,22 +167,25 @@ fun AutomationSettingsScreen(
                         )
                     },
                     trailing = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = valueText,
-                                kind = CouiTextKind.ItemSummary,
+                                kind = CouiTextKind.ItemValue,
                                 color = colors.summary,
+                                textAlign = TextAlign.End,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 160.dp),
+                                modifier = Modifier
+                                    .widthIn(max = 162.dp)
+                                    .padding(start = 16.dp),
                             )
                             Icon(
                                 imageVector = CouiIcons.Outlined.Popup,
                                 contentDescription = null,
-                                tint = colors.summary,
+                                tint = Color(if (dark) 0x4DFFFFFF else 0x42000000),
+                                modifier = Modifier
+                                    .padding(start = 4.dp)
+                                    .size(width = 14.dp, height = 24.dp),
                             )
                         }
                     },
@@ -215,24 +226,6 @@ fun AutomationSettingsScreen(
                         )
                         settings.setImmersiveViewingMask(next)
                     },
-                )
-            }
-            Divider()
-            NavigationItem(
-                onClick = onOpenViewerToolbarSettings,
-                trailing = { NextChevron() },
-                summary = {
-                    Text(
-                        text = stringResource(R.string.settings_viewer_toolbar_summary),
-                        kind = CouiTextKind.ItemSummary,
-                        color = colors.summary,
-                    )
-                },
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_viewer_toolbar),
-                    kind = CouiTextKind.ItemTitle,
-                    color = colors.title,
                 )
             }
         }

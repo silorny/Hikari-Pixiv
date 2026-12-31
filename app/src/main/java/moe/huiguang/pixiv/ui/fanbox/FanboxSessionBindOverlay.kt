@@ -331,7 +331,7 @@ fun FanboxSessionBindOverlay(
     val activePixivUid = settingsState.session?.userId?.takeIf { it.isNotBlank() }
     val hasWebR18Cookie = settingsState.session?.hasCookie == true
     val canSyncWebR18 = pixivApi != null && activePixivUid != null && !hasWebR18Cookie
-    var syncWebR18Also by remember(webSheetVisible) { mutableStateOf(canSyncWebR18) }
+    var syncWebR18Also by remember(webSheetVisible) { mutableStateOf(false) }
     var syncingWebR18Phase by remember { mutableStateOf(false) }
 
     val sheetVisibleState = remember { mutableStateOf(webSheetVisible) }

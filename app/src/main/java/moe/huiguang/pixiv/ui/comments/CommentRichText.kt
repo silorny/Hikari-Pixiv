@@ -54,17 +54,19 @@ internal fun findEmojiMatches(text: CharSequence, emojiMap: Map<String, String>)
     var shift = 0
     var index = 0
     while (index < text.length) {
-        if (text[index] == '(') {
+        val open = text[index]
+        if (open == '(' || open == '（') {
             val close = findEmojiClose(text, index)
             if (close != -1) {
-                val slug = text.substring(index, close + 1)
-                val url = emojiMap[slug]
+                val inner = text.substring(index + 1, close)
+                val normalizedSlug = "($inner)"
+                val url = emojiMap[normalizedSlug]
                 if (url != null) {
                     val end = close + 1
                     matches += CommentEmojiMatch(
                         start = index,
                         end = end,
-                        slug = slug,
+                        slug = normalizedSlug,
                         url = url,
                         transformedOffset = index - shift,
                     )
@@ -111,8 +113,8 @@ private fun findEmojiClose(text: CharSequence, openIndex: Int): Int {
     val limit = (openIndex + 34).coerceAtMost(text.length)
     for (i in openIndex + 1 until limit) {
         val ch = text[i]
-        if (ch == ')') return if (i > openIndex + 1) i else -1
-        if (ch == '(' || ch.isWhitespace()) return -1
+        if (ch == ')' || ch == '）') return if (i > openIndex + 1) i else -1
+        if (ch == '(' || ch == '（' || ch.isWhitespace()) return -1
     }
     return -1
 }
@@ -199,8 +201,9 @@ private fun buildEmojiInlineContent(segments: List<CommentTextSegment>): Map<Str
                 InlineTextContent(
                     Placeholder(width = 20.sp, height = 20.sp, placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter),
                 ) {
+                    val request = rememberCommentAssetImageRequest(emoji.url, isStamp = false)
                     AsyncImage(
-                        model = emoji.url,
+                        model = request,
                         contentDescription = emoji.slug,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),

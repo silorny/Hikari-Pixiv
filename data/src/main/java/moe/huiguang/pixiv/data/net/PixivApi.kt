@@ -6,11 +6,18 @@
 package moe.huiguang.pixiv.data.net
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +25,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -43,6 +51,8 @@ import moe.huiguang.pixiv.data.model.CommentStamp
 import moe.huiguang.pixiv.data.model.CommentWriteResult
 import moe.huiguang.pixiv.data.model.HomeFeed
 import moe.huiguang.pixiv.data.model.HistoryEntry
+import moe.huiguang.pixiv.data.model.OfficialTextTranslation
+import moe.huiguang.pixiv.data.model.SeriesDetail
 import moe.huiguang.pixiv.data.model.IllustDetail
 import moe.huiguang.pixiv.data.model.IllustPage
 import moe.huiguang.pixiv.data.model.NovelDetail
@@ -63,7 +73,9 @@ import moe.huiguang.pixiv.data.model.SearchSortOrder
 import moe.huiguang.pixiv.data.model.SearchStreamPage
 import moe.huiguang.pixiv.data.model.SeriesContent
 import moe.huiguang.pixiv.data.model.SeriesLink
+import moe.huiguang.pixiv.data.store.CommentAssetsCache
 import moe.huiguang.pixiv.data.store.HomeRecommendSource
+import java.io.File
 import moe.huiguang.pixiv.data.model.SeriesNav
 import moe.huiguang.pixiv.data.model.TagEncyclopediaKind
 import moe.huiguang.pixiv.data.model.TagMetadata
@@ -167,6 +179,7 @@ class PixivApi(
     private val includeWebR18InRecommendProvider: () -> Boolean = { false },
     private val homeRecommendSourceProvider: () -> HomeRecommendSource = { HomeRecommendSource.APP },
     private val directNetwork: DirectNetworkSupport = DirectNetworkSupport { DirectNetworkConfig() },
+    commentAssetsCacheFile: File? = null,
 ) {
 
     companion object {
@@ -781,6 +794,12 @@ class PixivApi(
                     } else {
                         webAllPair.first
                     }
+                    if (includeR18) {
+                        logApi(
+                            "homeFeed r18 mix: source=WEB baseCount=${webAllPair.first.size} " +
+                                "r18Count=${r18Items.size} webExpired=${_webR18SessionExpired.value}",
+                        )
+                    }
                     return@withContext appFeed.copy(
                         recommended = combined.ifEmpty { appFeed.recommended },
                         novelRecommended = webAllPair.second.ifEmpty { appFeed.novelRecommended },
@@ -795,6 +814,10 @@ class PixivApi(
                     app.await() to r18.await()
                 }
                 if (appFeed == null) return@withContext null
+                logApi(
+                    "homeFeed r18 mix: source=APP baseCount=${appFeed.recommended.size} " +
+                        "r18Count=${r18Items.size} webExpired=${_webR18SessionExpired.value}",
+                )
                 return@withContext if (r18Items.isNotEmpty()) {
                     appFeed.copy(
                         recommended = interleaveR18Recommended(
@@ -1003,6 +1026,126 @@ class PixivApi(
             isFallback = true,
         )
     }
+
+    /** Refreshes ONLY the Recommend section without calling Ranking or Following APIs. */
+    suspend fun refreshHomeRecommend(
+        includePixivision: Boolean = true,
+        paging: HomePaging = appApi.defaultPaging,
+    ): RecommendRefreshResult? = withContext(Dispatchers.IO) {
+        if (useAppApi()) {
+            val hasWebCookie = !cookieProvider().isNullOrBlank()
+            val useWebSource = homeRecommendSourceProvider() == HomeRecommendSource.WEB && hasWebCookie
+            val includeR18 = includeWebR18InRecommendProvider() && hasWebCookie
+            if (useWebSource) {
+                val (appRes, webAllPair, r18Items) = coroutineScope {
+                    val app = async { appApi.refreshHomeRecommend(includePixivision, paging) { pixivisionList() } }
+                    val web = async { webAllTopFeed() }
+                    val r18 = if (includeR18) async { webR18TopFeed() } else null
+                    Triple(app.await(), web.await(), r18?.await().orEmpty())
+                }
+                if (appRes == null) return@withContext null
+                if (webAllPair != null) {
+                    val combined = if (r18Items.isNotEmpty()) {
+                        interleaveR18Recommended(sfw = webAllPair.first, r18 = r18Items, stride = 2)
+                    } else {
+                        webAllPair.first
+                    }
+                    if (includeR18) {
+                        logApi(
+                            "refreshHomeRecommend r18 mix: source=WEB baseCount=${webAllPair.first.size} " +
+                                "r18Count=${r18Items.size} webExpired=${_webR18SessionExpired.value}",
+                        )
+                    }
+                    return@withContext appRes.copy(
+                        recommended = combined.ifEmpty { appRes.recommended },
+                        novelRecommended = webAllPair.second.ifEmpty { appRes.novelRecommended },
+                    )
+                }
+                return@withContext appRes
+            }
+            if (includeR18) {
+                val (appRes, r18Items) = coroutineScope {
+                    val app = async { appApi.refreshHomeRecommend(includePixivision, paging) { pixivisionList() } }
+                    val r18 = async { webR18TopFeed() }
+                    app.await() to r18.await()
+                }
+                if (appRes == null) return@withContext null
+                logApi(
+                    "refreshHomeRecommend r18 mix: source=APP baseCount=${appRes.recommended.size} " +
+                        "r18Count=${r18Items.size} webExpired=${_webR18SessionExpired.value}",
+                )
+                return@withContext if (r18Items.isNotEmpty()) {
+                    appRes.copy(
+                        recommended = interleaveR18Recommended(
+                            sfw = appRes.recommended,
+                            r18 = r18Items,
+                            stride = 2,
+                        ),
+                    )
+                } else {
+                    appRes
+                }
+            }
+            return@withContext appApi.refreshHomeRecommend(includePixivision, paging) { pixivisionList() }
+        }
+        val (illustPair, features) = coroutineScope {
+            val illust = async {
+                try {
+                    homeFeedRaw()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    throw PixivException(e.message ?: "network")
+                }
+            }
+            val manga = async { runCatching { homeMangaRaw() }.getOrNull() }
+            val novel = async { runCatching { homeNovelRaw() }.getOrNull() }
+            val pixivision = if (includePixivision) {
+                async { runCatching { pixivisionList() }.getOrDefault(emptyList()) }
+            } else {
+                null
+            }
+            listOf(illust.await(), manga.await(), novel.await()) to pixivision?.await().orEmpty()
+        }
+        val (code, body) = illustPair[0] ?: return@withContext null
+        if (code == 400 || code == 401) return@withContext null
+        if (code != 200) throw PixivException("HTTP $code", code)
+        val illustFeed = parseHomePayload(body, novel = false) ?: return@withContext null
+        val mangaFeed = illustPair[1]?.takeIf { it.first == 200 }?.let { (_, raw) ->
+            runCatching { parseHomePayload(raw, novel = false) }.getOrNull()
+        }
+        val novelFeed = illustPair[2]?.takeIf { it.first == 200 }?.let { (_, raw) ->
+            runCatching { parseHomePayload(raw, novel = true) }.getOrNull()
+        }
+        RecommendRefreshResult(
+            recommended = interleaveRecommendedStreams(
+                illusts = illustFeed.recommended,
+                mangas = mangaFeed?.recommended.orEmpty().map { it.copy(category = SearchCategory.MANGA) },
+            ),
+            novelRecommended = novelFeed?.recommended.orEmpty(),
+            pixivision = features,
+        )
+    }
+
+    /** Logged-out fallback refresh for the Recommend section only (no ranking calls). */
+    suspend fun fallbackRecommendRefresh(includePixivision: Boolean = true): RecommendRefreshResult =
+        withContext(Dispatchers.IO) {
+            val (artDisc, novelDisc, features) = coroutineScope {
+                val a = async { runCatching { illustDiscovery(limit = 30) }.getOrDefault(emptyList()) }
+                val n = async { runCatching { novelDiscovery(limit = 16) }.getOrDefault(emptyList()) }
+                val p = if (includePixivision) {
+                    async { runCatching { pixivisionList() }.getOrDefault(emptyList()) }
+                } else {
+                    null
+                }
+                Triple(a.await(), n.await(), p?.await().orEmpty())
+            }
+            RecommendRefreshResult(
+                recommended = artDisc.distinctBy { it.category to it.id },
+                novelRecommended = novelDisc.distinctBy { it.category to it.id },
+                pixivision = features,
+            )
+        }
 
     /**
      * Loads the next page for the home waterfall (section: 0=recommend, 1=ranking,
@@ -1632,18 +1775,45 @@ class PixivApi(
         appApi.comments(workId, novel, nextCursor, parentCommentId)
     }
 
+    private val commentAssetsCache = CommentAssetsCache(commentAssetsCacheFile, clockMillis = clockMillis)
+
     @Volatile
     private var cachedCommentEmojis: List<CommentEmoji>? = null
 
+    @Volatile
+    private var cachedCommentStamps: List<CommentStamp>? = null
+
+    fun peekCachedCommentEmojis(): List<CommentEmoji>? =
+        cachedCommentEmojis?.takeIf { it.isNotEmpty() }
+            ?: commentAssetsCache.loadEmojis(allowStale = false)?.also { cachedCommentEmojis = it }
+
+    fun peekCachedCommentStamps(): List<CommentStamp>? =
+        cachedCommentStamps?.takeIf { it.isNotEmpty() }
+            ?: commentAssetsCache.loadStamps(allowStale = false)?.also { cachedCommentStamps = it }
+
+    fun clearCommentAssetsCache() {
+        cachedCommentEmojis = null
+        cachedCommentStamps = null
+        commentAssetsCache.clear()
+    }
+
     suspend fun commentStamps(): List<CommentStamp> = withContext(Dispatchers.IO) {
         if (!useAppApi()) throw PixivException("Comments require login", 401)
-        appApi.commentStamps()
+        peekCachedCommentStamps() ?: appApi.commentStamps().also { loaded ->
+            if (loaded.isNotEmpty()) {
+                cachedCommentStamps = loaded
+                commentAssetsCache.saveStamps(loaded)
+            }
+        }
     }
 
     suspend fun commentEmojis(): List<CommentEmoji> = withContext(Dispatchers.IO) {
         if (!useAppApi()) throw PixivException("Comments require login", 401)
-        cachedCommentEmojis?.takeIf { it.isNotEmpty() } ?: appApi.commentEmojis().also { loaded ->
-            if (loaded.isNotEmpty()) cachedCommentEmojis = loaded
+        peekCachedCommentEmojis() ?: appApi.commentEmojis().also { loaded ->
+            if (loaded.isNotEmpty()) {
+                cachedCommentEmojis = loaded
+                commentAssetsCache.saveEmojis(loaded)
+            }
         }
     }
 
@@ -2256,6 +2426,14 @@ class PixivApi(
                 val latestWork = worksById[latestId]
                 val count = s.optInt("publishedContentCount", s.optInt("total", 0))
                 if (latestId.isEmpty() && count <= 0) continue
+                val coverUrls = s.optJSONObject("cover")?.optJSONObject("urls")
+                val coverUrl = s.optString("coverImage").cleanSeriesUrl()
+                    .ifEmpty { coverUrls?.optString("medium").cleanSeriesUrl() }
+                    .ifEmpty { coverUrls?.optString("original").cleanSeriesUrl() }
+                    .ifEmpty { coverUrls?.optString("480mw").cleanSeriesUrl() }
+                    .ifEmpty { coverUrls?.optString("240mw").cleanSeriesUrl() }
+                    .ifEmpty { s.optJSONObject("cover")?.optString("url").cleanSeriesUrl() }
+                    .ifEmpty { latestWork?.optString("url").cleanSeriesUrl() }
                 add(
                     WatchedSeriesUpdate(
                         seriesId = seriesId,
@@ -2265,9 +2443,7 @@ class PixivApi(
                         authorName = s.optString("userName").ifEmpty { latestWork?.optString("userName").orEmpty() },
                         latestWorkId = latestId,
                         latestWorkTitle = latestWork?.optString("title").orEmpty(),
-                        coverUrl = s.optString("coverImage").ifEmpty {
-                            s.optJSONObject("cover")?.optJSONObject("urls")?.optString("medium").orEmpty()
-                        }.ifEmpty { latestWork?.optString("url").orEmpty() },
+                        coverUrl = coverUrl,
                         episodeCount = count,
                         xRestrict = s.optInt("xRestrict", latestWork?.optInt("xRestrict", 0) ?: 0),
                         aiType = latestWork?.optInt("aiType", 0) ?: 0,
@@ -3646,54 +3822,98 @@ class PixivApi(
      * Fetches tag preview metadata for smart-autocomplete cards:
      * resolves Pixiv's official preset tag cover (`pixpedia.image` / `popular`) first,
      * falling back to the first safe artwork thumbnail when absent, plus total work counts.
+     * [onCoverReady] receives the official URL on the caller's coroutine, before
+     * counts are required. A cache hit returns the complete preview directly.
      */
     suspend fun tagSuggestionPreview(
         word: String,
         rating: SearchRatingFilter = SearchRatingFilter.SAFE,
-    ): TagMetadata? = withContext(Dispatchers.IO) {
+        countDelayMillis: Long = 0L,
+        onCoverReady: ((String) -> Unit)? = null,
+    ): TagMetadata? {
+        currentCoroutineContext().ensureActive()
         val trimmed = word.trim().trimStart('#')
-        if (trimmed.isEmpty() || shouldSkipAutocomplete(trimmed)) return@withContext null
-        val cacheKey = "${if (useAppApi()) "app" else "web"}|${rating.apiMode}|${trimmed.lowercase()}"
-        val now = clockMillis()
-        synchronized(tagSuggestionCache) {
-            tagSuggestionCache[cacheKey]?.takeIf { now < it.expiresAtMs }?.let { cached ->
-                return@withContext cached.metadata
-            }
+        if (trimmed.isEmpty() || shouldSkipAutocomplete(trimmed)) return null
+        val key = TagSuggestionKey(
+            oauthUserIdProvider(), useAppApi(), !cookieProvider().isNullOrBlank(), rating, trimmed.lowercase(),
+        )
+        val request = synchronized(tagSuggestionCache) {
+            tagSuggestionCache[key]?.takeIf { clockMillis() < it.expiresAtMs }?.let { return it.metadata }
+            tagSuggestionRequests.getOrPut(key) {
+                val cover = CompletableDeferred<String?>()
+                val result = tagSuggestionScope.async(start = CoroutineStart.LAZY) {
+                    fetchTagSuggestionPreview(trimmed, key, cover, countDelayMillis)
+                }
+                // Also release cover waiters on session changes, errors or cancellation before start.
+                result.invokeOnCompletion { cover.complete(null) }
+                TagSuggestionRequest(result, cover)
+            }.also { it.readers++ }
         }
-        val metadata = coroutineScope {
+        try {
+            if (onCoverReady != null) {
+                request.result.start()
+                request.cover.await()?.let { url ->
+                    currentCoroutineContext().ensureActive()
+                    onCoverReady(url)
+                }
+            }
+            val metadata = request.result.await()
+            synchronized(tagSuggestionCache) {
+                // A cleared session must never be repopulated by a late response.
+                if (tagSuggestionRequests.remove(key, request)) {
+                    tagSuggestionCache[key] = CachedTagSuggestionEntry(metadata, clockMillis() + TAG_COVER_CACHE_TTL_MS)
+                }
+            }
+            return metadata
+        } finally {
+            // A recycled row may leave while another search surface still needs the same response.
+            val abandoned = synchronized(tagSuggestionCache) {
+                request.readers--
+                request.readers == 0 && tagSuggestionRequests.remove(key, request)
+            }
+            if (abandoned) request.result.cancel()
+        }
+    }
+
+    private suspend fun fetchTagSuggestionPreview(
+        trimmed: String,
+        key: TagSuggestionKey,
+        cover: CompletableDeferred<String?>,
+        countDelayMillis: Long,
+    ): TagMetadata? =
+        coroutineScope {
             val enc = URLEncoder.encode(trimmed, "UTF-8")
             val pathEnc = enc.replace("+", "%20")
-            val webRating = if (cookieProvider().isNullOrBlank()) "all" else rating.apiMode
-            val artJob = async {
-                runCatching {
-                    getJson(
-                        url = "$baseUrl/ajax/search/artworks/$pathEnc?word=$enc&order=date_d&mode=$webRating&p=1&s_mode=s_tag&type=all&lang=en",
-                        userAgent = DESKTOP_UA,
-                    )
+            val webRating = if (key.hasCookie) key.rating.apiMode else "all"
+            suspend fun fetchPreviewPart(path: String): Pair<Int, String>? {
+                val response = runCatching {
+                    getJson(url = "$baseUrl/ajax/search/$path", userAgent = DESKTOP_UA)
                 }.getOrNull()
+                currentCoroutineContext().ensureActive()
+                // Fail the group immediately, even while another endpoint is stalled.
+                if (response?.first == 429) throw PixivException("HTTP 429", 429)
+                return response
+            }
+            val missingCover = CompletableDeferred<Unit>()
+            val tagJob = async {
+                val response = fetchPreviewPart("tags/$pathEnc")
+                val url = response?.takeIf { it.first == 200 }?.let { parseTagOfficialCover(it.second) }
+                cover.complete(url)
+                if (url == null) missingCover.complete(Unit)
+                response
+            }
+            // A changing query can discard both heavy search pages. The grace interval
+            // overlaps the tag request and never waits for a slow tag server to finish.
+            if (countDelayMillis > 0) withTimeoutOrNull(countDelayMillis) { missingCover.await() }
+            val artJob = async {
+                fetchPreviewPart("artworks/$pathEnc?word=$enc&order=date_d&mode=$webRating&p=1&s_mode=s_tag&type=all&lang=en")
             }
             val novelJob = async {
-                runCatching {
-                    getJson(
-                        url = "$baseUrl/ajax/search/novels/$pathEnc?word=$enc&order=date_d&mode=$webRating&p=1&s_mode=s_tag&lang=en",
-                        userAgent = DESKTOP_UA,
-                    )
-                }.getOrNull()
-            }
-            val tagJob = async {
-                runCatching {
-                    getJson(
-                        url = "$baseUrl/ajax/search/tags/$pathEnc",
-                        userAgent = DESKTOP_UA,
-                    )
-                }.getOrNull()
+                fetchPreviewPart("novels/$pathEnc?word=$enc&order=date_d&mode=$webRating&p=1&s_mode=s_tag&lang=en")
             }
             val (artCode, artBody) = artJob.await() ?: (-1 to "")
             val (novelCode, novelBody) = novelJob.await() ?: (-1 to "")
             val tagPair = tagJob.await()
-            if (artCode == 429 || novelCode == 429 || tagPair?.first == 429) {
-                throw PixivException("HTTP 429", 429)
-            }
             val webMeta = if (artCode == 200 || novelCode == 200 || tagPair?.first == 200) {
                 parseWebTagMetadata(
                     word = trimmed,
@@ -3717,7 +3937,7 @@ class PixivApi(
                 } else {
                     null
                 }
-                webFirst ?: if (useAppApi()) {
+                webFirst ?: if (key.useAppApi) {
                     appApi.searchArtworksPage(
                         word = trimmed,
                         mode = SearchMode.TAG,
@@ -3742,14 +3962,6 @@ class PixivApi(
                 null
             }
         }
-        synchronized(tagSuggestionCache) {
-            tagSuggestionCache[cacheKey] = CachedTagSuggestionEntry(
-                metadata = metadata,
-                expiresAtMs = clockMillis() + TAG_COVER_CACHE_TTL_MS,
-            )
-        }
-        metadata
-    }
 
     /**
      * Fetches a safe representative cover thumbnail URL for [word], caching hits
@@ -3943,6 +4155,30 @@ class PixivApi(
             tagEncyclopediaCache[cacheKey] = parsed
         }
         parsed
+    }
+
+    /** History and tag lists only need a cover. Keep the filtered work fallback in the caller. */
+    suspend fun officialTagCover(word: String): String? = withContext(Dispatchers.IO) {
+        if (word.isBlank()) return@withContext null
+        val enc = URLEncoder.encode(word, "UTF-8")
+        val pathEnc = enc.replace("+", "%20")
+        val webRating = if (cookieProvider().isNullOrBlank()) "all" else SearchRatingFilter.SAFE.apiMode
+        suspend fun body(path: String): String? {
+            currentCoroutineContext().ensureActive()
+            return try {
+                val (code, json) = getJson("$baseUrl/ajax/search/$path", userAgent = DESKTOP_UA)
+                json.takeIf { code == 200 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                null
+            }
+        }
+        parseTagOfficialCover(tagBody = body("tags/$pathEnc?lang=zh"))
+            ?: parseTagOfficialCover(
+                tagBody = null,
+                artBody = body("artworks/$pathEnc?word=$enc&order=date_d&mode=$webRating&p=1&s_mode=s_tag&type=all&lang=en"),
+            )
     }
 
     /**
@@ -4140,16 +4376,140 @@ class PixivApi(
         val expiresAtMs: Long,
     )
 
-    private val tagSuggestionCache = object : LinkedHashMap<String, CachedTagSuggestionEntry>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedTagSuggestionEntry>?): Boolean =
+    private data class TagSuggestionKey(
+        val owner: String?,
+        val useAppApi: Boolean,
+        val hasCookie: Boolean,
+        val rating: SearchRatingFilter,
+        val tag: String,
+    )
+
+    private class TagSuggestionRequest(
+        val result: Deferred<TagMetadata?>,
+        val cover: Deferred<String?>,
+        var readers: Int = 0,
+    )
+
+    private val tagSuggestionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tagSuggestionRequests = HashMap<TagSuggestionKey, TagSuggestionRequest>()
+    private val tagSuggestionCache = object : LinkedHashMap<TagSuggestionKey, CachedTagSuggestionEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TagSuggestionKey, CachedTagSuggestionEntry>?): Boolean =
             size > TAG_COVER_CACHE_MAX
     }
 
     private val seriesCache = LinkedHashMap<String, List<SeriesLink>>()
     private val seriesMetaCache = HashMap<String, NovelSeries>()
+    private val seriesDetailCache = HashMap<String, SeriesDetail>()
+
+    private fun String?.cleanSeriesUrl(): String =
+        this?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }.orEmpty()
 
     private fun seriesKey(seriesId: String, isNovel: Boolean): String =
         (if (isNovel) "n:" else "i:") + seriesId
+
+    /** Unified series metadata for both manga/illust and novel series. */
+    suspend fun seriesDetail(
+        isNovel: Boolean,
+        seriesId: String,
+        forceRefresh: Boolean = false,
+    ): SeriesDetail? = withContext(Dispatchers.IO) {
+        if (!isValidPathId(seriesId)) return@withContext null
+        val key = seriesKey(seriesId, isNovel)
+        if (!forceRefresh) {
+            synchronized(seriesDetailCache) { seriesDetailCache[key] }?.let { return@withContext it }
+        }
+        val result = if (isNovel) {
+            if (useAppApi()) {
+                appApi.novelSeriesDetail(seriesId)
+            } else {
+                novelSeries(seriesId)?.let { meta ->
+                    SeriesDetail(
+                        id = meta.id,
+                        kind = "novel",
+                        title = meta.title,
+                        caption = meta.caption,
+                        coverUrl = meta.coverUrl,
+                        authorId = meta.userId,
+                        authorName = meta.userName,
+                        authorAvatarUrl = meta.userAvatarUrl,
+                        total = meta.total,
+                        isConcluded = meta.isConcluded,
+                        isWatched = meta.isWatched,
+                        totalCharacterCount = meta.totalCharacterCount,
+                        officialTranslation = meta.officialTranslation,
+                    )
+                }
+            }
+        } else {
+            if (useAppApi()) {
+                appApi.illustSeriesDetail(seriesId, forceRefresh = forceRefresh)
+            } else {
+                fetchWebIllustSeriesDetail(seriesId)
+            }
+        } ?: return@withContext null
+        synchronized(seriesDetailCache) { seriesDetailCache[key] = result }
+        result
+    }
+
+    private suspend fun fetchWebIllustSeriesDetail(seriesId: String): SeriesDetail? {
+        val (code, body) = getJson("$baseUrl/ajax/series/$seriesId?lang=zh")
+        if (code != 200) return null
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        if (json.optBoolean("error")) return null
+        val b = json.optJSONObject("body") ?: return null
+        val seriesArr = b.optJSONArray("illustSeries")
+        val targetSeries = if (seriesArr != null) {
+            var matched: JSONObject? = null
+            for (i in 0 until seriesArr.length()) {
+                val obj = seriesArr.optJSONObject(i) ?: continue
+                if (obj.optString("id") == seriesId) {
+                    matched = obj
+                    break
+                }
+            }
+            matched ?: seriesArr.optJSONObject(0)
+        } else {
+            b.optJSONObject("page")?.optJSONObject("series")
+                ?: b.optJSONObject("illustSeries")
+        } ?: return null
+
+        val userId = targetSeries.optString("userId").cleanSeriesUrl()
+        val usersArr = b.optJSONArray("users")
+        var authorName = targetSeries.optString("userName").cleanSeriesUrl()
+        var authorAvatar = ""
+        if (usersArr != null) {
+            for (i in 0 until usersArr.length()) {
+                val u = usersArr.optJSONObject(i) ?: continue
+                if (u.optString("userId") == userId || u.optString("id") == userId) {
+                    if (authorName.isEmpty()) authorName = u.optString("name").cleanSeriesUrl()
+                    authorAvatar = u.optString("imageBig").cleanSeriesUrl()
+                        .ifEmpty { u.optString("image").cleanSeriesUrl() }
+                    break
+                }
+            }
+        }
+        val coverUrls = targetSeries.optJSONObject("cover")?.optJSONObject("urls")
+        val coverUrl = targetSeries.optString("coverImage").cleanSeriesUrl()
+            .ifEmpty { coverUrls?.optString("medium").cleanSeriesUrl() }
+            .ifEmpty { coverUrls?.optString("original").cleanSeriesUrl() }
+            .ifEmpty { coverUrls?.optString("480mw").cleanSeriesUrl() }
+            .ifEmpty { targetSeries.optString("url").cleanSeriesUrl() }
+        return SeriesDetail(
+            id = targetSeries.optString("id").ifEmpty { seriesId },
+            kind = "manga",
+            title = targetSeries.optString("title"),
+            caption = targetSeries.optString("description").ifEmpty { targetSeries.optString("caption") },
+            coverUrl = coverUrl,
+            authorId = userId,
+            authorName = authorName,
+            authorAvatarUrl = authorAvatar,
+            total = targetSeries.optInt("total", targetSeries.optInt("publishedContentCount", 0)),
+            isConcluded = false,
+            isWatched = targetSeries.optBoolean("isWatched", false),
+            createDate = targetSeries.optString("createDate").cleanSeriesUrl(),
+            officialTranslation = parseWorkOfficialTranslation(targetSeries),
+        )
+    }
 
     /** Novel series metadata; this endpoint answers without a session. */
     suspend fun novelSeries(seriesId: String): NovelSeries? = withContext(Dispatchers.IO) {
@@ -4167,16 +4527,26 @@ class PixivApi(
         if (json.optBoolean("error")) return@withContext null
         val b = json.optJSONObject("body") ?: return@withContext null
         val published = b.optInt("publishedContentCount")
+        val coverObj = b.optJSONObject("cover")
+        val coverUrls = coverObj?.optJSONObject("urls")
+        val coverUrl = coverUrls?.optString("medium").cleanSeriesUrl()
+            .ifEmpty { coverUrls?.optString("original").cleanSeriesUrl() }
+            .ifEmpty { coverUrls?.optString("480mw").cleanSeriesUrl() }
+            .ifEmpty { coverUrls?.optString("240mw").cleanSeriesUrl() }
+            .ifEmpty { coverObj?.optString("url").cleanSeriesUrl() }
         val result = NovelSeries(
             id = b.optString("id").ifEmpty { seriesId },
             title = b.optString("title"),
             userId = b.optString("userId"),
             userName = b.optString("userName"),
             caption = b.optString("caption"),
-            coverUrl = b.optJSONObject("cover")?.optString("url").orEmpty(),
+            coverUrl = coverUrl,
             total = if (published > 0) published else b.optInt("total"),
             isConcluded = b.optBoolean("isConcluded"),
             isWatched = b.optBoolean("isWatched", false),
+            userAvatarUrl = b.optString("profileImageUrl").cleanSeriesUrl(),
+            totalCharacterCount = b.optInt("publishedTotalCharacterCount", b.optInt("totalCharacters", 0)),
+            officialTranslation = parseWorkOfficialTranslation(b),
         )
         synchronized(seriesMetaCache) { seriesMetaCache[seriesId] = result }
         result
@@ -4191,6 +4561,12 @@ class PixivApi(
                 synchronized(seriesMetaCache) {
                     seriesMetaCache[seriesId]?.let { existing ->
                         seriesMetaCache[seriesId] = existing.copy(isWatched = watch)
+                    }
+                }
+                synchronized(seriesDetailCache) {
+                    val key = seriesKey(seriesId, isNovel = true)
+                    seriesDetailCache[key]?.let { existing ->
+                        seriesDetailCache[key] = existing.copy(isWatched = watch)
                     }
                 }
             }
@@ -4212,6 +4588,50 @@ class PixivApi(
             synchronized(seriesMetaCache) {
                 seriesMetaCache[seriesId]?.let { existing ->
                     seriesMetaCache[seriesId] = existing.copy(isWatched = watch)
+                }
+            }
+            synchronized(seriesDetailCache) {
+                val key = seriesKey(seriesId, isNovel = true)
+                seriesDetailCache[key]?.let { existing ->
+                    seriesDetailCache[key] = existing.copy(isWatched = watch)
+                }
+            }
+        }
+        ok
+    }
+
+    /** Adds or removes a manga series from Pixiv's watchlist. */
+    suspend fun watchMangaSeries(seriesId: String, watch: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!isValidPathId(seriesId)) return@withContext false
+        if (useAppApi()) {
+            val ok = appApi.watchMangaSeries(seriesId, watch)
+            if (ok) {
+                synchronized(seriesDetailCache) {
+                    val key = seriesKey(seriesId, isNovel = false)
+                    seriesDetailCache[key]?.let { existing ->
+                        seriesDetailCache[key] = existing.copy(isWatched = watch)
+                    }
+                }
+            }
+            return@withContext ok
+        }
+        val action = if (watch) "add" else "delete"
+        val (code, body) = postWithCsrf(
+            url = "$baseUrl/ajax/illust/series/$seriesId/watch_list/$action",
+            referer = "$baseUrl/user/0/series/$seriesId",
+        ) {
+            "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+        }
+        logApi("watchMangaSeries($seriesId, watch=$watch) -> HTTP $code")
+        if (code == 429) throw PixivException("HTTP 429", 429)
+        if (code !in 200..299) return@withContext false
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext false
+        val ok = !json.optBoolean("error", true)
+        if (ok) {
+            synchronized(seriesDetailCache) {
+                val key = seriesKey(seriesId, isNovel = false)
+                seriesDetailCache[key]?.let { existing ->
+                    seriesDetailCache[key] = existing.copy(isWatched = watch)
                 }
             }
         }
@@ -4283,6 +4703,7 @@ class PixivApi(
                         userName = work.optString("userName"),
                         illustType = -1,
                         pageCount = 0,
+                        officialTitleTranslation = parseWorkOfficialTranslation(work)?.title,
                     ),
                 )
             }
@@ -4349,6 +4770,7 @@ class PixivApi(
             userName = startWork.userName,
             illustType = startWork.illustType,
             pageCount = startWork.pageCount,
+            officialTitleTranslation = startWork.officialTitleTranslation,
         )
 
         fun emit() = onProgress(before.asReversed().toList() + me + after)
@@ -4368,6 +4790,7 @@ class PixivApi(
                     userName = work.userName,
                     illustType = work.illustType,
                     pageCount = work.pageCount,
+                    officialTitleTranslation = work.officialTitleTranslation,
                 ),
             )
             emit()
@@ -4389,6 +4812,7 @@ class PixivApi(
                     userName = work.userName,
                     illustType = work.illustType,
                     pageCount = work.pageCount,
+                    officialTitleTranslation = work.officialTitleTranslation,
                 ),
             )
             emit()
@@ -4447,16 +4871,17 @@ class PixivApi(
         val illustType: Int,
         val pageCount: Int,
         val series: SeriesNav?,
+        val officialTitleTranslation: OfficialTextTranslation? = null,
     )
 
     private suspend fun seriesWork(id: String, isNovel: Boolean): SeriesWork? =
         if (isNovel) {
             novel(id)?.let {
-                SeriesWork(it.title, it.coverUrl, it.userName, -1, 0, it.series)
+                SeriesWork(it.title, it.coverUrl, it.userName, -1, 0, it.series, it.officialTranslation?.title)
             }
         } else {
             illust(id)?.let {
-                SeriesWork(it.title, it.thumbUrl, it.userName, it.illustType, it.pageCount, it.series)
+                SeriesWork(it.title, it.thumbUrl, it.userName, it.illustType, it.pageCount, it.series, it.officialTranslation?.title)
             }
         }
     /** Drops cached series listings, e.g. after signing in or out. */
@@ -4464,9 +4889,14 @@ class PixivApi(
         synchronized(bookmarkCounts) { bookmarkCounts.clear() }
         synchronized(seriesCache) { seriesCache.clear() }
         synchronized(seriesMetaCache) { seriesMetaCache.clear() }
+        synchronized(seriesDetailCache) { seriesDetailCache.clear() }
         synchronized(autocompleteCache) { autocompleteCache.clear() }
         synchronized(tagCoverCache) { tagCoverCache.clear() }
-        synchronized(tagSuggestionCache) { tagSuggestionCache.clear() }
+        val pendingPreviews = synchronized(tagSuggestionCache) {
+            tagSuggestionCache.clear()
+            tagSuggestionRequests.values.toList().also { tagSuggestionRequests.clear() }
+        }
+        pendingPreviews.forEach { it.result.cancel() }
         webRateLimitUntilMs = 0L
         appApi.clearSessionCaches()
     }

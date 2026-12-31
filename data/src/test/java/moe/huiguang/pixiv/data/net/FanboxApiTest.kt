@@ -298,6 +298,62 @@ class FanboxApiTest {
         assertNull(parseFanboxUrl("not a url"))
     }
 
+    @Test
+    fun `parseFanboxUrl supports creator plans and posts subpages`() {
+        assertEquals(
+            FanboxLinkTarget.Creator("artist"),
+            parseFanboxUrl("https://artist.fanbox.cc/plans"),
+        )
+        assertEquals(
+            FanboxLinkTarget.Creator("artist"),
+            parseFanboxUrl("https://artist.fanbox.cc/posts"),
+        )
+        assertEquals(
+            FanboxLinkTarget.Creator("artist"),
+            parseFanboxUrl("https://artist.fanbox.cc/plans/123456"),
+        )
+        assertEquals(
+            FanboxLinkTarget.Creator("artist"),
+            parseFanboxUrl("https://www.fanbox.cc/@artist/plans"),
+        )
+        assertEquals(
+            FanboxLinkTarget.Creator("artist"),
+            parseFanboxUrl("https://www.fanbox.cc/@artist/posts"),
+        )
+        assertEquals(
+            FanboxLinkTarget.Creator("artist"),
+            parseFanboxUrl("https://www.fanbox.cc/@artist/plans/123456"),
+        )
+    }
+
+    @Test
+    fun `parseFanboxLinksFromHtml unwraps jump redirects and deduplicates targets`() {
+        val html = """
+            支援はこちら <a href="https://www.pixiv.net/jump.php?url=https%3A%2F%2Fartist.fanbox.cc%2Fplans">支援プラン</a>
+            同じ作者 https://artist.fanbox.cc/
+            最新投稿 <a href="https://www.fanbox.cc/@artist/posts/987654">限定差分</a>
+            外部 <a href="https://example.com/">ignored</a>
+        """.trimIndent()
+        val parsed = moe.huiguang.pixiv.data.model.parseFanboxLinksFromHtml(html)
+        assertEquals(2, parsed.size)
+        assertEquals(FanboxLinkTarget.Creator("artist"), parsed[0].target)
+        assertEquals("支援プラン", parsed[0].label)
+        assertEquals(FanboxLinkTarget.Post("987654", "artist"), parsed[1].target)
+        assertEquals("限定差分", parsed[1].label)
+    }
+
+    @Test
+    fun `extractFanboxLinksFromProfile scans webpage social links and comment`() {
+        val links = moe.huiguang.pixiv.data.model.extractFanboxLinksFromProfile(
+            comment = "新作投稿 https://artist.fanbox.cc/posts/555666。",
+            webpage = "https://artist.fanbox.cc/",
+            socialLinks = listOf("https://www.fanbox.cc/@artist/plans", "https://x.com/artist"),
+        )
+        assertEquals(2, links.size)
+        assertEquals(FanboxLinkTarget.Creator("artist"), links[0].target)
+        assertEquals(FanboxLinkTarget.Post("555666", "artist"), links[1].target)
+    }
+
     // --- cookie normalization & host isolation ---
 
     @Test

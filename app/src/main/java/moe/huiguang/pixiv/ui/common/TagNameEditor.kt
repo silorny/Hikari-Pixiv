@@ -40,6 +40,7 @@ import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.store.TagNameEdits
 import moe.huiguang.pixiv.design.WindowWidthTier
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.softClickable
 import moe.huiguang.pixiv.design.components.touchAction
 import moe.huiguang.pixiv.design.rememberWindowWidthTier
@@ -148,7 +149,7 @@ internal fun TagNameEditor(
         message = "#$tag\n${resolvedTranslationTargetLabel(target)}",
         backdrop = backdrop,
         material = material,
-        placement = if (large) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+        placement = rememberAdaptiveDialogPlacement(),
         actionRows = buildList {
             if (config?.isEnabled == true) {
                 add(listOf(search))

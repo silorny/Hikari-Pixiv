@@ -115,6 +115,7 @@ import moe.huiguang.pixiv.design.components.isDarkBackdrop
 import moe.huiguang.pixiv.design.components.resolveCardLiked
 import moe.huiguang.pixiv.design.components.toFavoriteEntry
 import moe.huiguang.pixiv.ui.common.SecondaryTopBar
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.smoothScrollListToTop
 import moe.huiguang.pixiv.ui.common.smoothScrollStaggeredGridToTop
 import moe.huiguang.pixiv.ui.common.workMeta
@@ -633,7 +634,8 @@ fun BookmarksScreen(
                     landscapeSwitcher()
                     Spacer(Modifier.width(8.dp))
                 }
-                Box {
+                val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+                Box(menuBounds.anchorModifier) {
                     CircleTopBarButton(
                         icon = CouiIcons.Filled.More,
                         contentDescription = stringResource(R.string.search_filter_menu),
@@ -706,7 +708,7 @@ fun BookmarksScreen(
                         showSelectionCheckmark = true,
                         headerText = stringResource(R.string.search_menu_category_header),
                         headerTextAlign = TextAlign.Start,
-                        modifier = Modifier.widthIn(min = 168.dp),
+                        modifier = menuBounds.menuModifier(minWidth = 168.dp),
                         offset = DpOffset(0.dp, 8.dp),
                         items = menuItems,
                         onItemClick = touchSelection { item ->
@@ -971,7 +973,9 @@ private fun BookmarksContent(
                                         },
                                     ) {
                                         WorkRowBody(
+                                            isNovel = item.kind == HistoryEntry.KIND_NOVEL,
                                             thumbUrl = item.thumbUrl,
+                                            fullUrl = item.fullUrl,
                                             title = item.title,
                                             author = item.userName,
                                             meta = workMeta(item.kind, item.illustType, item.id),
@@ -988,7 +992,9 @@ private fun BookmarksContent(
                                     }
                                 } else {
                                     WorkRow(
+                                        isNovel = item.kind == HistoryEntry.KIND_NOVEL,
                                         thumbUrl = item.thumbUrl,
+                                        fullUrl = item.fullUrl,
                                         title = item.title,
                                         author = item.userName,
                                         meta = workMeta(item.kind, item.illustType, item.id),

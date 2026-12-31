@@ -92,6 +92,7 @@ import moe.huiguang.pixiv.data.model.parseFanboxUrl
 import moe.huiguang.pixiv.data.net.FanboxApi
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.CenteredReadableBox
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.ArcLoadingSpinner
 import moe.huiguang.pixiv.design.components.GlowChip
 import moe.huiguang.pixiv.design.components.NextChevron
@@ -739,6 +740,7 @@ fun FanboxSearchPage(
         onDismissRequest = { pendingDeleteHistory = null },
         title = stringResource(R.string.search_delete_term_title),
         message = stringResource(R.string.search_delete_term_message, pendingDeleteHistory.orEmpty()),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
@@ -761,6 +763,7 @@ fun FanboxSearchPage(
         onDismissRequest = { confirmClearHistory = false },
         title = stringResource(R.string.search_clear_term_history),
         message = stringResource(R.string.search_clear_term_history_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(

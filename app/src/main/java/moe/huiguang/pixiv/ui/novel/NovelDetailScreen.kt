@@ -12,6 +12,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.design.components.softClickable
 import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.ui.common.rememberEditedTagNames
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -96,17 +98,23 @@ import moe.huiguang.pixiv.data.media.DownloadPageTarget
 import moe.huiguang.pixiv.data.media.DownloadWorkRequest
 import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.model.CaptionTarget
+import moe.huiguang.pixiv.App
 import moe.huiguang.pixiv.data.model.FanboxLinkTarget
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.NovelBlocks
 import moe.huiguang.pixiv.data.model.NovelDetail
 import moe.huiguang.pixiv.data.model.ShareFormatter
+import moe.huiguang.pixiv.data.model.parseFanboxLinksFromHtml
 import moe.huiguang.pixiv.data.model.parseFanboxUrl
+import moe.huiguang.pixiv.data.net.FanboxApi
 import moe.huiguang.pixiv.data.net.PixivApi
+import moe.huiguang.pixiv.ui.fanbox.FanboxLinksSection
 import moe.huiguang.pixiv.data.repo.EngagementEvent
 import moe.huiguang.pixiv.data.repo.EngagementKind
 import moe.huiguang.pixiv.data.repo.EngagementRepository
 import moe.huiguang.pixiv.data.store.FavoriteEntry
+import moe.huiguang.pixiv.data.store.FavoriteStore
+import moe.huiguang.pixiv.data.store.SettingsState
 import moe.huiguang.pixiv.design.AdaptiveTokens
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.design.CenteredReadableBox
@@ -171,6 +179,7 @@ fun NovelDetailScreen(
     onOpenFanboxPost: (String) -> Unit = {},
     settings: moe.huiguang.pixiv.data.store.SettingsStore,
     translation: moe.huiguang.pixiv.data.net.TranslationService? = null,
+    favorites: FavoriteStore? = null,
 ) {
     val colors = CouiPageDefaults.themeColors()
     val context = LocalContext.current
@@ -532,7 +541,12 @@ fun NovelDetailScreen(
                         },
                     )
                 } else {
+                    val fanboxEnabled = settingsState.showFanboxEntry && settingsState.hasFanboxSession
+                    val resolvedFanboxApi = remember(context, fanboxEnabled) {
+                        if (fanboxEnabled) (context.applicationContext as? App)?.container?.fanboxApi else null
+                    }
                     NovelDetailContent(
+                        parentScroll = scroll,
                         novel = current,
                         preview = preview,
                         avatar = avatar,
@@ -583,7 +597,8 @@ fun NovelDetailScreen(
                             tagSheetVisible.value = true
                         },
                         onExternalLink = { url ->
-                            when (val fanbox = parseFanboxUrl(url)) {
+                            val fanbox = if (fanboxEnabled) parseFanboxUrl(url) else null
+                            when (fanbox) {
                                 is FanboxLinkTarget.Creator -> onOpenFanboxCreator(fanbox.creatorId)
                                 is FanboxLinkTarget.Post -> onOpenFanboxPost(fanbox.postId)
                                 null -> {
@@ -594,6 +609,12 @@ fun NovelDetailScreen(
                         },
                         translation = translation,
                         translationConfig = settingsState.translationConfig,
+                        favorites = favorites,
+                        fanboxEnabled = fanboxEnabled,
+                        fanboxApi = resolvedFanboxApi,
+                        settingsState = settingsState,
+                        onOpenFanboxCreator = onOpenFanboxCreator,
+                        onOpenFanboxPost = onOpenFanboxPost,
                     )
                 }
             }
@@ -873,7 +894,8 @@ private fun NovelTopBar(
                     },
             )
             if (hasNovel) {
-                Box {
+                val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+                Box(menuBounds.anchorModifier) {
                     CircleTopBarButton(
                         icon = CouiIcons.Filled.More,
                         contentDescription = stringResource(R.string.action_more),
@@ -885,7 +907,7 @@ private fun NovelTopBar(
                     Menu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
-                        modifier = Modifier.widthIn(min = 168.dp),
+                        modifier = menuBounds.menuModifier(minWidth = 168.dp),
                         offset = DpOffset(0.dp, 8.dp),
                         items = buildVisibilityMenuItems(
                             isActive = isFavorite,
@@ -928,6 +950,7 @@ private fun Modifier.novelCover(): Modifier = width(120.dp).height(170.dp).clip(
 
 @Composable
 private fun NovelDetailContent(
+    parentScroll: ScrollableState,
     novel: NovelDetail,
     preview: Painter?,
     avatar: String?,
@@ -955,6 +978,12 @@ private fun NovelDetailContent(
     onExternalLink: (String) -> Unit,
     translation: moe.huiguang.pixiv.data.net.TranslationService? = null,
     translationConfig: moe.huiguang.pixiv.data.net.TranslationConfig? = null,
+    favorites: FavoriteStore? = null,
+    fanboxEnabled: Boolean = false,
+    fanboxApi: FanboxApi? = null,
+    settingsState: SettingsState? = null,
+    onOpenFanboxCreator: (String) -> Unit = {},
+    onOpenFanboxPost: (String) -> Unit = {},
 ) {
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val density = LocalDensity.current
@@ -1074,6 +1103,7 @@ private fun NovelDetailContent(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
             )
             IntroCard(
+                parentScroll = parentScroll,
                 text = description,
                 colors = colors,
                 rawHtml = novel.description,
@@ -1092,6 +1122,21 @@ private fun NovelDetailContent(
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
+        val fanboxLinks = remember(novel.description, fanboxEnabled) {
+            if (fanboxEnabled) parseFanboxLinksFromHtml(novel.description) else emptyList()
+        }
+        if (fanboxEnabled && fanboxLinks.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            FanboxLinksSection(
+                links = fanboxLinks,
+                fanboxApi = fanboxApi,
+                settingsState = settingsState,
+                onOpenCreator = onOpenFanboxCreator,
+                onOpenPost = onOpenFanboxPost,
+                titleHorizontalPadding = 24.dp,
+                cardHorizontalPadding = 20.dp,
+            )
+        }
 
         // Series.
         novel.series?.let { series ->
@@ -1105,6 +1150,8 @@ private fun NovelDetailContent(
                 onOpenSeries = { onOpenSeries(series.seriesId, novel.id) },
                 translation = translation,
                 translationConfig = translationConfig,
+                favorites = favorites,
+                officialSeriesTitle = novel.officialTranslation?.seriesTitle,
             )
         }
 

@@ -13,11 +13,13 @@ class RouteCodecTest {
         val routes = listOf(
             Route.Home, Route.Search, Route.Profile, Route.Login,
             Route.AccountManagement, Route.AccountInfo, Route.Settings,
-            Route.LanguageSettings, Route.TranslationSettings, Route.TranslationProfiles, Route.TranslationEditor(),
+            Route.LanguageSettings, Route.TranslationSettings, Route.TranslationContentScopes, Route.TranslationProfiles, Route.TranslationEditor(),
             Route.TranslationEditor("legacy"), Route.AutomationSettings,
+            Route.InteractionSettings, Route.ExternalLinksSettings,
             Route.NotificationSettings,
+            Route.HomeWidgetsSettings,
             Route.ContentFilter, Route.QualitySettings, Route.ShareFormat,
-            Route.History, Route.Bookmarks, Route.TagBookmarks(0), Route.TagBookmarks(1),
+            Route.History, Route.WatchedSeries, Route.Bookmarks, Route.TagBookmarks(0), Route.TagBookmarks(1),
             Route.About, Route.AboutDoc("licenses"),
             Route.AboutDoc("license:coui-notice"),
             Route.DeveloperOptions, Route.DevMockPage("home"),
@@ -32,6 +34,7 @@ class RouteCodecTest {
             Route.Comments("manga", "42", replyId = "97", authorId = "3215185"),
             Route.Comments("novel", "42", compose = true, authorId = "3215185"),
             Route.Author("3215185"),
+            Route.Author("3215185", fromComments = true),
             Route.Series("illust", "900", "776"),
             Route.Reader("29404946"),
             Route.NovelImageViewer("29404946", 0),
@@ -45,6 +48,7 @@ class RouteCodecTest {
             Route.FanboxHome,
             Route.FanboxSettings,
             Route.FanboxCreator("artist_01"),
+            Route.FanboxPlanDetail("artist_01", "12345"),
             Route.FanboxPost("12986267"),
             Route.FanboxComments("12986267"),
             Route.FanboxComments("12986267", "artist_01"),
@@ -78,6 +82,8 @@ class RouteCodecTest {
         assertNull(RouteCodec.decode("comments|illust|42|author|12|extra"))
         assertNull(RouteCodec.decode("detail|illust|42|write"))
         assertNull(RouteCodec.decode("author|12|34"))
+        assertNull(RouteCodec.decode("author|bad|comments"))
+        assertNull(RouteCodec.decode("author|12|comments|extra"))
         assertNull(RouteCodec.decode("aboutdoc|../secret"))
         assertNull(RouteCodec.decode("viewer|150930584|-1"))
         assertNull(RouteCodec.decode("novelviewer|12|-1"))
@@ -114,7 +120,9 @@ class RouteTest {
     fun `secondary routes are pages`() {
         val pages = listOf(
             Route.Login, Route.AccountManagement, Route.AccountInfo, Route.Settings, Route.LanguageSettings, Route.TranslationSettings, Route.AutomationSettings,
+            Route.InteractionSettings, Route.ExternalLinksSettings,
             Route.NotificationSettings,
+            Route.HomeWidgetsSettings,
             Route.ContentFilter, Route.QualitySettings, Route.ShareFormat,
             Route.History, Route.Bookmarks, Route.TagBookmarks(0), Route.About, Route.AboutDoc("ack"),
             Route.DeveloperOptions, Route.DevMockPage("author"),

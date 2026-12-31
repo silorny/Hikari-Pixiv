@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +36,7 @@ import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import coil3.memory.MemoryCache
 import coil3.compose.rememberConstraintsSizeResolver
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.allowRgb565
 import coil3.size.Precision
@@ -75,6 +77,7 @@ fun RetryableImage(
     loadingPreview: Painter? = null,
     filterQuality: FilterQuality = FilterQuality.Low,
     onCacheKey: ((MemoryCache.Key?) -> Unit)? = null,
+    cacheKey: String? = null,
 ) {
     if (url == LOCAL_APP_ICON_URI) {
         Box(
@@ -101,11 +104,17 @@ fun RetryableImage(
     var isError by remember(url, attempt) { mutableStateOf(false) }
     var isTimedOut by remember(url, attempt) { mutableStateOf(false) }
     val sizeResolver = if (constrainToBounds && maxDecodeSizePx <= 0) rememberConstraintsSizeResolver() else null
-    val request = remember(context, url, attempt, sizeResolver, allowRgb565, maxDecodeSizePx) {
+    val request = remember(context, url, attempt, sizeResolver, allowRgb565, maxDecodeSizePx, cacheKey) {
         ImageRequest.Builder(context)
             .data(url)
             .allowRgb565(allowRgb565)
             .apply {
+                // A failed HTTP response may already be in Coil's disk cache.
+                if (attempt > 0) diskCachePolicy(CachePolicy.WRITE_ONLY)
+                if (!cacheKey.isNullOrEmpty()) {
+                    memoryCacheKey(cacheKey)
+                    diskCacheKey(cacheKey)
+                }
                 when {
                     maxDecodeSizePx > 0 -> {
                         size(Size(maxDecodeSizePx, maxDecodeSizePx))
@@ -126,39 +135,42 @@ fun RetryableImage(
     }
     val placeholderPainter = remember(placeholder) { ColorPainter(placeholder) }
 
-    val painter = rememberAsyncImagePainter(
-        model = request,
-        placeholder = loadingPreview ?: placeholderPainter,
-        contentScale = contentScale,
-        filterQuality = filterQuality,
-        onLoading = {
-            onCacheKey?.invoke(null)
-            onReadyChanged?.invoke(false)
-            if (!isLoading) isLoading = true
-            if (isError) isError = false
-        },
-        onSuccess = { success ->
-            onCacheKey?.invoke(success.result.memoryCacheKey)
-            onReadyChanged?.invoke(true)
-            if (isLoading) isLoading = false
-            if (isError) isError = false
-            if (isTimedOut) isTimedOut = false
-            val intrinsic = success.painter.intrinsicSize
-            if (intrinsic.width > 0f && intrinsic.height > 0f &&
-                intrinsic.width.isFinite() && intrinsic.height.isFinite()
-            ) {
-                onIntrinsicAspectRatio?.invoke(intrinsic.width / intrinsic.height)
-                onIntrinsicSize?.invoke(IntSize(intrinsic.width.roundToInt(), intrinsic.height.roundToInt()))
-            }
-        },
-        onError = { errState ->
-            onCacheKey?.invoke(null)
-            onReadyChanged?.invoke(false)
-            if (isLoading) isLoading = false
-            isTimedOut = isTimeoutThrowable(errState.result.throwable)
-            if (!isError) isError = true
-        },
-    )
+    // A new attempt can otherwise compare equal to the failed painter input.
+    val painter = key(attempt) {
+        rememberAsyncImagePainter(
+            model = request,
+            placeholder = loadingPreview ?: placeholderPainter,
+            contentScale = contentScale,
+            filterQuality = filterQuality,
+            onLoading = {
+                onCacheKey?.invoke(null)
+                onReadyChanged?.invoke(false)
+                if (!isLoading) isLoading = true
+                if (isError) isError = false
+            },
+            onSuccess = { success ->
+                onCacheKey?.invoke(success.result.memoryCacheKey)
+                onReadyChanged?.invoke(true)
+                if (isLoading) isLoading = false
+                if (isError) isError = false
+                if (isTimedOut) isTimedOut = false
+                val intrinsic = success.painter.intrinsicSize
+                if (intrinsic.width > 0f && intrinsic.height > 0f &&
+                    intrinsic.width.isFinite() && intrinsic.height.isFinite()
+                ) {
+                    onIntrinsicAspectRatio?.invoke(intrinsic.width / intrinsic.height)
+                    onIntrinsicSize?.invoke(IntSize(intrinsic.width.roundToInt(), intrinsic.height.roundToInt()))
+                }
+            },
+            onError = { errState ->
+                onCacheKey?.invoke(null)
+                onReadyChanged?.invoke(false)
+                if (isLoading) isLoading = false
+                isTimedOut = isTimeoutThrowable(errState.result.throwable)
+                if (!isError) isError = true
+            },
+        )
+    }
     Box(
         modifier = modifier.let { if (sizeResolver != null) it.then(sizeResolver) else it },
     ) {

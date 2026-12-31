@@ -115,7 +115,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
@@ -173,7 +172,9 @@ import moe.huiguang.pixiv.design.components.RetryableImage
 import moe.huiguang.pixiv.design.components.formatUiError
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.nav.rememberDetailPreview
+import moe.huiguang.pixiv.ui.common.AdjacentPageImagePrefetch
 import moe.huiguang.pixiv.ui.common.openExternalUrl
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.detail.ArtworkCache
 import moe.huiguang.pixiv.ui.manga.MangaViewerContent
 import moe.huiguang.pixiv.ui.manga.computeContinuousStripProgress
@@ -516,7 +517,7 @@ fun ImageViewerContent(
         remember(workId, downloads) { UgoiraPlayback(workId, downloads.ugoira, offlineRecord?.localGifUri) }
     } else null
     // Keep downloads on the source pages. Display and adjacent prefetch share one quality policy.
-    val quality = settingsState?.illustViewerQuality ?: ImageQuality.HIGH
+    val quality = settingsState?.illustViewerQuality ?: ImageQuality.ORIGINAL
     val effectivePages = remember(pages, localPageUris, quality) {
         pages.mapIndexed { idx, page ->
             val local = localPageUris[idx]
@@ -540,9 +541,9 @@ fun ImageViewerContent(
     SideEffect {
         pageHost?.reportViewerVisualReady(workId, effectivePages.isNotEmpty() || coverPreview != null)
     }
+    val settled = activeSinglePage != null ||
+        (if (vertical) !listState.isScrollInProgress else !pagerState.isScrollInProgress)
     if (currentPage in pages.indices) {
-        val settled = activeSinglePage != null ||
-            (if (vertical) !listState.isScrollInProgress else !pagerState.isScrollInProgress)
         SideEffect { pageHost?.reportViewerPage(workId, currentPage, settled) }
     }
 
@@ -561,15 +562,14 @@ fun ImageViewerContent(
 
     LaunchedEffect(currentPage, vertical, activeSinglePage) { zoomed = false }
 
-    // Preload adjacent pages (both direction neighbors) from resolved local/remote sources once offline check completes.
-    LaunchedEffect(currentPage, effectivePages, offlineChecked) {
-        if (!offlineChecked || effectivePages.isEmpty()) return@LaunchedEffect
-        val loader = SingletonImageLoader.get(context)
-        listOf(currentPage - 1, currentPage + 1, currentPage + 2).forEach { idx ->
-            effectivePages.getOrNull(idx)?.originalUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                loader.enqueue(ImageRequest.Builder(context).data(url).build())
-            }
-        }
+    if (offlineChecked) {
+        AdjacentPageImagePrefetch(
+            pages = effectivePages,
+            currentPage = currentPage,
+            ahead = 2,
+            settled = appliedInitialPage && settled && !isScrubbingBar,
+            stripState = listState.takeIf { vertical && activeSinglePage == null },
+        )
     }
 
     fun jumpToPage(target: Int) {
@@ -1422,7 +1422,8 @@ fun ImageViewerContent(
                 }
                 if (effectivePages.size > 1 || artworkUrl != null || onOpenToolbarSettings != null) {
                     Spacer(Modifier.width(8.dp))
-                    Box {
+                    val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+                    Box(menuBounds.anchorModifier) {
                         CircleTopBarButton(
                             icon = CouiIcons.Filled.More,
                             contentDescription = stringResource(R.string.action_more),
@@ -1530,7 +1531,7 @@ fun ImageViewerContent(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
                             showSelectionCheckmark = true,
-                            modifier = Modifier.widthIn(min = 176.dp),
+                            modifier = menuBounds.menuModifier(minWidth = 176.dp),
                             offset = DpOffset(0.dp, 8.dp),
                             style = CouiMenuDefaults.style(dark = effectiveDarkChrome),
                             items = menuItems,

@@ -5,6 +5,7 @@
  */
 package moe.huiguang.pixiv.design.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
@@ -18,20 +19,43 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.doOnPreDraw
 import com.itos.coui.layout.CouiPageDefaults
 import com.itos.coui.layout.Item
+import com.itos.coui.theme.CouiTheme
 
 @Composable
 internal fun NavigationItem(
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     identity: Any = Unit,
     radius: Dp = 0.dp,
+    enabled: Boolean = true,
+    selected: Boolean = false,
+    disableSharedMotion: Boolean = false,
+    icon: (@Composable () -> Unit)? = null,
+    iconSize: Dp = SettingsLeadingBadgeSize,
+    first: Boolean = false,
+    last: Boolean = false,
     trailing: @Composable () -> Unit = {},
     summary: (@Composable () -> Unit)? = null,
     title: @Composable () -> Unit,
 ) {
-    val anchor = rememberControlAnchor(identity, radius)
+    val anchor = if (!disableSharedMotion) rememberControlAnchor(identity, radius) else null
+    val selectionBg = if (selected) {
+        Modifier.background(Color(if (CouiTheme.isDark) 0x24FFFFFF else 0x14000000))
+    } else {
+        Modifier
+    }
     Item(
-        modifier = Modifier.controlSource(anchor, CouiPageDefaults.themeColors().card),
-        onClick = touchAction { anchor.withMotion(onClick) },
+        modifier = modifier
+            .then(selectionBg)
+            .settingRowMinHeight(first, last)
+            .controlSource(anchor, CouiPageDefaults.themeColors().card),
+        icon = icon,
+        iconSize = iconSize,
+        enabled = enabled,
+        contentPadding = settingRowPadding(first, last),
+        onClick = touchAction {
+            if (anchor != null) anchor.withMotion(onClick) else onClick()
+        },
         trailing = trailing,
         summary = summary,
         title = title,

@@ -48,6 +48,7 @@ import moe.huiguang.pixiv.data.net.TranslationProvider
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.net.TranslationTargetLanguage
+import moe.huiguang.pixiv.data.net.TranslationTokenProtector
 import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
 import moe.huiguang.pixiv.design.components.GlowChip
 import moe.huiguang.pixiv.design.components.softClickable
@@ -83,10 +84,13 @@ internal class InlineTranslationController(
     private val config: TranslationConfig?,
     private val appLocaleTag: String,
     private val scope: CoroutineScope,
-    ignoredTokens: Set<String> = emptySet(),
-    translationScope: TranslationScope = TranslationScope.CAPTION,
+    private val ignoredTokens: Set<String> = emptySet(),
+    private val translationScope: TranslationScope = TranslationScope.CAPTION,
     private val isTagName: Boolean = false,
     private val officialTranslation: OfficialTextTranslation? = null,
+    private val protectUrls: Boolean = false,
+    private val protectedInputOverride: String? = null,
+    private val restoreOverride: ((String) -> String)? = null,
 ) {
     private var effectiveConfig: TranslationConfig? = config?.forScope(translationScope)
 
@@ -204,13 +208,30 @@ internal class InlineTranslationController(
         job?.cancel()
         job = scope.launch {
             try {
+                val (requestText, restoreFn) = when {
+                    protectedInputOverride != null && restoreOverride != null -> {
+                        protectedInputOverride to restoreOverride
+                    }
+                    translationScope == TranslationScope.COMMENT -> {
+                        val p = TranslationTokenProtector.protectCommentTokens(sourceText, ignoredTokens)
+                        p.protectedText to { out: String -> TranslationTokenProtector.restore(out, p.tokens) }
+                    }
+                    protectUrls || ignoredTokens.isNotEmpty() -> {
+                        val p = TranslationTokenProtector.protectUrlsAndTokens(
+                            text = sourceText,
+                            exactTokens = ignoredTokens,
+                        )
+                        p.protectedText to { out: String -> TranslationTokenProtector.restore(out, p.tokens) }
+                    }
+                    else -> sourceText to { out: String -> out }
+                }
                 val result = svc.translate(
-                    text = sourceText,
+                    text = requestText,
                     config = cfg,
                     appLocaleTag = appLocaleTag,
                     isTagName = isTagName,
                 )
-                translatedText = result.translatedText
+                translatedText = restoreFn(result.translatedText)
                 origin = TranslationOrigin.SERVICE
                 showingTranslated = true
             } catch (e: CancellationException) {
@@ -233,6 +254,9 @@ internal fun rememberInlineTranslation(
     translationScope: TranslationScope = TranslationScope.CAPTION,
     isTagName: Boolean = false,
     officialTranslation: OfficialTextTranslation? = null,
+    protectUrls: Boolean = false,
+    protectedInputOverride: String? = null,
+    restoreOverride: ((String) -> String)? = null,
 ): InlineTranslationController {
     val scope = rememberCoroutineScope()
     val localeTag = LocalLocale.current.platformLocale.toLanguageTag()
@@ -247,6 +271,8 @@ internal fun rememberInlineTranslation(
         translationScope,
         isTagName,
         officialTranslation,
+        protectUrls,
+        protectedInputOverride,
     ) {
         InlineTranslationController(
             sourceText = sourceText,
@@ -258,6 +284,9 @@ internal fun rememberInlineTranslation(
             translationScope = translationScope,
             isTagName = isTagName,
             officialTranslation = officialTranslation,
+            protectUrls = protectUrls,
+            protectedInputOverride = protectedInputOverride,
+            restoreOverride = restoreOverride,
         )
     }
     androidx.compose.runtime.DisposableEffect(controller) { onDispose { controller.dispose() } }

@@ -168,6 +168,12 @@ class SearchAutocompleteTest {
             ),
             committedTokens = emptyList(),
             contentFilter = ContentFilter(blockedTags = setOf("blockedTag")),
+            earlyCovers = mapOf(
+                "初音ミク" to "https://example.test/early.jpg",
+                "初音ミク1000users入り" to "https://example.test/previous.jpg",
+                "初音ミク履歴" to "https://example.test/history.jpg",
+                "blockedtag" to "https://example.test/blocked.jpg",
+            ),
             resolvedMetadata = mapOf(
                 "初音ミク1000users入り" to TagMetadata(
                     tag = "初音ミク1000users入り",
@@ -180,11 +186,14 @@ class SearchAutocompleteTest {
         assertEquals(3, merged.size)
         assertEquals("初音ミク", merged[0].text)
         assertEquals(SearchSuggestionKind.REMOTE, merged[0].kind)
+        assertEquals("https://example.test/early.jpg", merged[0].coverUrl)
+        assertEquals(0, merged[0].totalWorks)
         assertEquals("初音ミク1000users入り", merged[1].text)
         assertEquals("https://i.pximg.net/1000.jpg", merged[1].coverUrl)
         assertEquals(1234, merged[1].totalWorks)
         assertEquals(SearchSuggestionKind.REMOTE, merged[1].kind)
         assertEquals("初音ミク履歴", merged[2].text)
+        assertEquals("https://example.test/history.jpg", merged[2].coverUrl)
         assertEquals(SearchSuggestionKind.HISTORY, merged[2].kind)
     }
 

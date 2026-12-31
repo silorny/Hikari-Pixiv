@@ -833,7 +833,7 @@ class StoreTest {
         // List cards must never keep ORIGINAL; it coerces down to HIGH.
         assertEquals(ImageQuality.HIGH, reloaded.listQuality)
         assertEquals(ImageQuality.ORIGINAL, reloaded.detailQuality)
-        assertEquals(ImageQuality.HIGH, reloaded.illustViewerQuality)
+        assertEquals(ImageQuality.ORIGINAL, reloaded.illustViewerQuality)
         assertEquals(ImageQuality.HIGH, reloaded.mangaViewerQuality)
         assertEquals(0, reloaded.mangaPreloadPages)
         assertTrue(reloaded.showFanboxEntry)
@@ -855,24 +855,45 @@ class StoreTest {
 
         val kv = InMemoryKeyValueStore()
         val store = SettingsStore(kv)
-        assertEquals(ImageQuality.HIGH, store.current.illustViewerQuality)
+        assertEquals(ImageQuality.ORIGINAL, store.current.illustViewerQuality)
         assertEquals(ImageQuality.HIGH, store.current.mangaViewerQuality)
         assertEquals(0, store.current.mangaPreloadPages)
         assertTrue(store.current.showFanboxEntry)
 
-        store.setIllustViewerQuality(ImageQuality.ORIGINAL)
+        store.setIllustViewerQuality(ImageQuality.HIGH)
         store.setMangaViewerQuality(ImageQuality.LOW)
         store.setMangaPreloadPages(99)
         store.setShowFanboxEntry(false)
 
         val reloaded = SettingsStore(kv).current
-        assertEquals(ImageQuality.ORIGINAL, reloaded.illustViewerQuality)
+        assertEquals(ImageQuality.HIGH, reloaded.illustViewerQuality)
         assertEquals(ImageQuality.LOW, reloaded.mangaViewerQuality)
         assertEquals(6, reloaded.mangaPreloadPages)
         assertFalse(reloaded.showFanboxEntry)
 
         store.setMangaPreloadPages(-3)
         assertEquals(0, SettingsStore(kv).current.mangaPreloadPages)
+    }
+
+    @Test
+    fun `directAutoYieldOnVpn defaults on persists resets and exports cleanly`() {
+        val kv = InMemoryKeyValueStore()
+        val store = SettingsStore(kv)
+        assertTrue(store.current.directAutoYieldOnVpn)
+        assertTrue(store.current.directNetworkConfig.autoYieldOnVpn)
+
+        store.setDirectAutoYieldOnVpn(false)
+        assertFalse(SettingsStore(kv).current.directAutoYieldOnVpn)
+        assertFalse(SettingsStore(kv).current.directNetworkConfig.autoYieldOnVpn)
+
+        val exported = store.exportSyncSettingsJson()
+        assertFalse(exported.getBoolean("directAutoYieldOnVpn"))
+
+        store.resetDirectNetworkConfig()
+        assertTrue(SettingsStore(kv).current.directAutoYieldOnVpn)
+
+        store.applySyncSettingsJson(exported, merge = false)
+        assertFalse(SettingsStore(kv).current.directAutoYieldOnVpn)
     }
 
     @Test
@@ -1465,6 +1486,101 @@ class UrlTest {
         assertEquals(
             "pixiv_100_p0.jpg",
             ImageDownloader.fileNameFor("https://i.pximg.net/img/100_p0.jpg?x=1", "100", 0),
+        )
+    }
+
+    @Test
+    fun `legacySettingsLayout defaults to false and persists toggle`() {
+        val kv = InMemoryKeyValueStore()
+        val store = SettingsStore(kv)
+        assertFalse(store.current.legacySettingsLayout)
+
+        store.setLegacySettingsLayout(true)
+        assertTrue(SettingsStore(kv).current.legacySettingsLayout)
+
+        store.setLegacySettingsLayout(false)
+        assertFalse(SettingsStore(kv).current.legacySettingsLayout)
+    }
+
+    @Test
+    fun `browseHistoryLimit persists, syncs, blocks writes in incognito, trims when lowered, and supports unlimited`() {
+        val kv = InMemoryKeyValueStore()
+        val store = SettingsStore(kv)
+        assertEquals(
+            moe.huiguang.pixiv.data.store.BrowseHistoryLimit.LIMIT_60,
+            store.current.browseHistoryLimit,
+        )
+
+        fun historyItem(idx: Int) = HistoryEntry(
+            pid = "p$idx",
+            kind = HistoryEntry.KIND_ILLUST,
+            title = "Work $idx",
+            thumbUrl = "https://i.pximg.net/$idx.jpg",
+            at = 1_700_000_000_000L + idx * 1000L,
+        )
+
+        // UNLIMITED retains >120 entries without truncation.
+        store.setBrowseHistoryLimit(moe.huiguang.pixiv.data.store.BrowseHistoryLimit.UNLIMITED)
+        repeat(150) { store.addHistory(historyItem(it)) }
+        assertEquals(150, store.current.history.size)
+        assertEquals("p149", store.current.history.first().pid)
+
+        // Reload preserves limit and all 150 entries.
+        val reloadedUnlimited = SettingsStore(kv)
+        assertEquals(
+            moe.huiguang.pixiv.data.store.BrowseHistoryLimit.UNLIMITED,
+            reloadedUnlimited.current.browseHistoryLimit,
+        )
+        assertEquals(150, reloadedUnlimited.current.history.size)
+
+        // Lowering limit to LIMIT_120 keeps all 150 saved entries (30 folded excess).
+        reloadedUnlimited.setBrowseHistoryLimit(moe.huiguang.pixiv.data.store.BrowseHistoryLimit.LIMIT_120)
+        assertEquals(150, reloadedUnlimited.current.history.size)
+        assertEquals(30, reloadedUnlimited.current.excessHistoryCount)
+        assertEquals("p149", reloadedUnlimited.current.history.first().pid)
+
+        // Adding a new visit while over cap does not silently discard existing excess entries.
+        reloadedUnlimited.addHistory(historyItem(200))
+        assertEquals(150, reloadedUnlimited.current.history.size)
+        assertEquals(30, reloadedUnlimited.current.excessHistoryCount)
+        assertEquals("p200", reloadedUnlimited.current.history.first().pid)
+
+        // Explicit trimHistoryToLimit() removes excess entries and persists.
+        assertEquals(30, reloadedUnlimited.trimHistoryToLimit())
+        assertEquals(120, reloadedUnlimited.current.history.size)
+        assertEquals(0, reloadedUnlimited.current.excessHistoryCount)
+        assertEquals(120, SettingsStore(kv).current.history.size)
+
+        // Lowering to LIMIT_30 preserves 120 until explicitly trimmed.
+        reloadedUnlimited.setBrowseHistoryLimit(moe.huiguang.pixiv.data.store.BrowseHistoryLimit.LIMIT_30)
+        assertEquals(120, reloadedUnlimited.current.history.size)
+        assertEquals(90, reloadedUnlimited.current.excessHistoryCount)
+        assertEquals(90, reloadedUnlimited.trimHistoryToLimit())
+        assertEquals(30, reloadedUnlimited.current.history.size)
+        assertEquals(30, SettingsStore(kv).current.history.size)
+
+        // INCOGNITO preserves existing entries and blocks new Pixiv + FANBOX writes.
+        val beforeFanbox = historyItem(300)
+        reloadedUnlimited.addFanboxHistory(beforeFanbox)
+        assertEquals(1, reloadedUnlimited.current.fanboxHistory.size)
+        reloadedUnlimited.setBrowseHistoryLimit(moe.huiguang.pixiv.data.store.BrowseHistoryLimit.INCOGNITO)
+        assertEquals(30, reloadedUnlimited.current.history.size)
+        assertEquals(1, reloadedUnlimited.current.fanboxHistory.size)
+        reloadedUnlimited.addHistory(historyItem(999))
+        reloadedUnlimited.addFanboxHistory(historyItem(998))
+        assertEquals(30, reloadedUnlimited.current.history.size)
+        assertEquals("p200", reloadedUnlimited.current.history.first().pid)
+        assertEquals(1, reloadedUnlimited.current.fanboxHistory.size)
+        assertEquals("p300", reloadedUnlimited.current.fanboxHistory.first().pid)
+
+        // Settings sync JSON round-trip.
+        val exported = reloadedUnlimited.exportSyncSettingsJson()
+        assertEquals("incognito", exported.optString("browseHistoryLimit"))
+        val target = SettingsStore(InMemoryKeyValueStore())
+        target.applySyncSettingsJson(exported, merge = false)
+        assertEquals(
+            moe.huiguang.pixiv.data.store.BrowseHistoryLimit.INCOGNITO,
+            target.current.browseHistoryLimit,
         )
     }
 }

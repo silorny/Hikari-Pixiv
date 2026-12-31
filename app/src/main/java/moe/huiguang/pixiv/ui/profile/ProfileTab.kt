@@ -142,6 +142,7 @@ fun ProfileTab(
     onOpenAccountManagement: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenWatchedSeries: () -> Unit = {},
     onOpenBookmarks: () -> Unit,
     onOpenTagBookmarks: () -> Unit = {},
     onOpenContentFilter: () -> Unit = {},
@@ -314,6 +315,19 @@ fun ProfileTab(
             ) {
                 Text(
                     text = stringResource(R.string.profile_history),
+                    kind = CouiTextKind.ItemTitle,
+                    color = colors.title,
+                )
+            }
+            Divider()
+            val watchedSeries = rememberControlAnchor(R.string.settings_series_tracking, 0.dp)
+            Item(
+                modifier = Modifier.controlSource(watchedSeries, colors.card),
+                onClick = touchAction { watchedSeries.withMotion(onOpenWatchedSeries) },
+                trailing = { NextChevron() },
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_series_tracking),
                     kind = CouiTextKind.ItemTitle,
                     color = colors.title,
                 )

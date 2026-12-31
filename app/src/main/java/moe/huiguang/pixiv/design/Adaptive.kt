@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import com.itos.coui.dialog.CouiDialogPlacement
 
 enum class WindowWidthTier {
     Compact,
@@ -78,6 +79,27 @@ fun rememberAdaptiveLayoutMetrics(): AdaptiveLayoutMetrics {
 
 @Composable
 fun rememberIsLandscapeSplit(): Boolean = rememberAdaptiveLayoutMetrics().isLandscapeSplit
+
+/**
+ * Selects COUI dialog placement adaptively:
+ * - Portrait compact phones use [CouiDialogPlacement.Bottom].
+ * - Landscape phones (including < 600dp width) and tablets use [CouiDialogPlacement.Center].
+ */
+fun computeAdaptiveDialogPlacement(
+    windowWidth: Dp,
+    windowHeight: Dp,
+): CouiDialogPlacement =
+    if (windowWidth >= 600.dp || windowWidth > windowHeight) {
+        CouiDialogPlacement.Center
+    } else {
+        CouiDialogPlacement.Bottom
+    }
+
+@Composable
+fun rememberAdaptiveDialogPlacement(): CouiDialogPlacement {
+    val size = rememberWindowSizeDp()
+    return computeAdaptiveDialogPlacement(windowWidth = size.width, windowHeight = size.height)
+}
 
 fun computeAdaptiveGridColumns(
     availableWidth: Dp,

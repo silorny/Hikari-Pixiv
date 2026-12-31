@@ -6,6 +6,7 @@
 package moe.huiguang.pixiv.ui.search
 
 import moe.huiguang.pixiv.design.components.BarRole
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -150,6 +151,7 @@ import moe.huiguang.pixiv.design.components.resolveListThumbUrl
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.ui.common.smoothScrollListToTop
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 
 private const val COLLAPSED_SEARCH_HISTORY_COUNT = 12
 private val SEARCH_PAGE_STIFFNESS = ((2.0 * PI / 0.35) * (2.0 * PI / 0.35)).toFloat()
@@ -368,8 +370,9 @@ fun SearchTopBar(
                     }
                     val actionScale = 0.85f + 0.15f * actionAlpha
                     if (actionAlpha > 0.01f) {
+                        val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
                         Box(
-                            Modifier
+                            menuBounds.anchorModifier
                                 .graphicsLayer {
                                     alpha = actionAlpha
                                     scaleX = actionScale
@@ -392,7 +395,7 @@ fun SearchTopBar(
                             Menu(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false },
-                                modifier = Modifier.widthIn(min = 168.dp),
+                                modifier = menuBounds.menuModifier(minWidth = 168.dp),
                                 offset = DpOffset(0.dp, 8.dp),
                                 items = listOf(
                                     CouiMenuItem(
@@ -1002,6 +1005,7 @@ fun SearchTab(
         onDismissRequest = { tabState.confirmClear = false },
         title = stringResource(R.string.search_clear_term_history),
         message = stringResource(R.string.search_clear_term_history_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
@@ -1025,6 +1029,7 @@ fun SearchTab(
         onDismissRequest = { pendingDeleteQuery = null },
         title = stringResource(R.string.search_delete_term_title),
         message = stringResource(R.string.search_delete_term_message, lastDeleteQuery),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(

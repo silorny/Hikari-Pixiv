@@ -77,12 +77,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.imageLoader
-import coil3.request.Disposable
-import coil3.request.ImageRequest
-import coil3.request.allowRgb565
-import coil3.size.Precision
-import coil3.size.Size
 import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
@@ -100,8 +94,6 @@ import com.itos.coui.text.rememberCouiTextStyle
 import com.itos.coui.theme.CouiTheme
 import com.itos.coui.topappbar.CouiTopAppBarDefaults
 import com.itos.coui.topappbar.TopAppBarSurface
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -137,10 +129,10 @@ import moe.huiguang.pixiv.design.components.isDarkBackdrop
 import moe.huiguang.pixiv.design.components.isTimeoutError
 import moe.huiguang.pixiv.design.components.rememberCardPressIndication
 import moe.huiguang.pixiv.design.components.resolveCardLiked
-import moe.huiguang.pixiv.design.components.resolveWaterfallThumbUrl
 import moe.huiguang.pixiv.design.components.toFavoriteEntry
-import moe.huiguang.pixiv.design.components.waterfallMaxDecodeSizePx
+import moe.huiguang.pixiv.ui.common.WaterfallImagePrefetch
 import moe.huiguang.pixiv.ui.common.MENU_VISIBILITY_PRIVATE
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.MENU_VISIBILITY_PUBLIC
 import moe.huiguang.pixiv.ui.common.MENU_VISIBILITY_REMOVE
 import moe.huiguang.pixiv.ui.common.VisibilityChoiceDialog
@@ -159,6 +151,7 @@ import moe.huiguang.pixiv.ui.common.smoothScrollStaggeredGridToTop
 @Composable
 fun AuthorScreen(
     userId: String,
+    fromComments: Boolean,
     api: PixivApi,
     engagement: EngagementRepository,
     onBack: () -> Unit,
@@ -185,9 +178,9 @@ fun AuthorScreen(
     val bookmarkedNovels by engagement.bookmarkedNovels.collectAsState()
     val scope = rememberCoroutineScope()
 
-    val resolvedFanboxApi = fanboxApi ?: (context.applicationContext as? App)?.container?.fanboxApi
-    val vm: AuthorViewModel = viewModel(key = "author-$userId") {
-        AuthorViewModel(userId, api, engagement, settings, resolvedFanboxApi)
+    val fanboxEnabled = settingsState.showFanboxEntry && settingsState.hasFanboxSession
+    val vm: AuthorViewModel = viewModel(key = "author-$userId-$fromComments") {
+        AuthorViewModel(userId, api, engagement, settings, fromComments)
     }
     val uiState by vm.uiState.collectAsState()
     val profile = uiState.profile
@@ -323,7 +316,8 @@ fun AuthorScreen(
     var linkDialogVisible by remember { mutableStateOf(false) }
 
     fun handleExternalLinkRequest(link: AuthorLink) {
-        when (val fanboxTarget = parseFanboxUrl(link.url)) {
+        val fanboxTarget = if (fanboxEnabled) parseFanboxUrl(link.url) else null
+        when (fanboxTarget) {
             is FanboxLinkTarget.Creator -> onOpenFanboxCreator(fanboxTarget.creatorId)
             is FanboxLinkTarget.Post -> onOpenFanboxPost(fanboxTarget.postId)
             null -> {
@@ -427,6 +421,7 @@ fun AuthorScreen(
                             ),
                     ) {
                         ProfileHeader(
+                            parentScroll = profilePaneScroll,
                             userId = userId,
                             profile = profile,
                             bookmarksCount = bookmarksCount,
@@ -450,8 +445,6 @@ fun AuthorScreen(
                             onOpenImagePreview = onOpenImagePreview,
                             translation = translation,
                             translationConfig = settingsState.translationConfig,
-                            fanboxCreator = uiState.fanboxCreator,
-                            onOpenFanboxCreator = onOpenFanboxCreator,
                         )
                     }
                     HorizontalPager(
@@ -465,6 +458,7 @@ fun AuthorScreen(
                         AuthorWorksPage(
                             userId = userId,
                             pageFilter = pageFilter,
+                            prefetchEnabled = pageFilter == filter,
                             categoryState = categoryState,
                             gridState = gridStates[pageFilter],
                             navBottom = navBottom,
@@ -540,6 +534,7 @@ fun AuthorScreen(
                                         .fillMaxWidth(),
                                 ) {
                                     ProfileHeader(
+                                        parentScroll = gridStates[activeFilter],
                                         userId = userId,
                                         profile = profile,
                                         bookmarksCount = bookmarksCount,
@@ -563,8 +558,6 @@ fun AuthorScreen(
                                         onOpenImagePreview = onOpenImagePreview,
                                         translation = translation,
                                         translationConfig = settingsState.translationConfig,
-                                        fanboxCreator = uiState.fanboxCreator,
-                                        onOpenFanboxCreator = onOpenFanboxCreator,
                                     )
                                 }
                                 Text(
@@ -747,12 +740,12 @@ private fun AuthorWorksPage(
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
     onOpenWork: (String, String) -> Unit,
+    prefetchEnabled: Boolean = true,
     columns: Int = rememberAdaptiveGridColumns(),
     topPadding: Dp = 0.dp,
     horizontalContentPadding: Dp = 16.dp,
     headerContent: (@Composable () -> Unit)? = null,
 ) {
-    val appContext = LocalContext.current
     val pageOverscroll = rememberCouiOverscrollEffect()
     val cardTextMeasurer = rememberTextMeasurer(cacheSize = 64)
     val visibleWorks = remember(categoryState.items, contentFilter) {
@@ -764,44 +757,7 @@ private fun AuthorWorksPage(
     val latestLoading by rememberUpdatedState(isLoading)
     val latestEnded by rememberUpdatedState(isEnded)
 
-    LaunchedEffect(gridState, userId, pageFilter, waterfallQuality) {
-        val enqueuedUrls = HashSet<String>(96)
-        val activePreloads = ArrayDeque<Pair<Int, Disposable>>(24)
-        snapshotFlow {
-            val visibleInfo = gridState.layoutInfo.visibleItemsInfo
-            val first = visibleInfo.firstOrNull()?.index ?: 0
-            val last = visibleInfo.lastOrNull()?.index ?: 0
-            first to last
-        }
-            .distinctUntilChanged()
-            .collectLatest { (firstIndex, lastIndex) ->
-                while (activePreloads.isNotEmpty() && activePreloads.first().first < firstIndex - 2) {
-                    activePreloads.removeFirst().second.dispose()
-                }
-                val list = latestWorks
-                if (list.isEmpty()) return@collectLatest
-                delay(65L)
-                if (enqueuedUrls.size > 240) enqueuedUrls.clear()
-                val start = (lastIndex + 1).coerceAtLeast(0)
-                val end = (lastIndex + 9).coerceAtMost(list.size)
-                if (start >= end) return@collectLatest
-                val loader = appContext.imageLoader
-                val maxDecode = waterfallMaxDecodeSizePx(waterfallQuality)
-                for (i in start until end) {
-                    val item = list[i]
-                    if (item.thumbUrl.isBlank() && item.fullUrl.isBlank()) continue
-                    val url = resolveWaterfallThumbUrl(item.thumbUrl, item.fullUrl, waterfallQuality)
-                    if (url.isBlank() || !enqueuedUrls.add(url)) continue
-                    val reqBuilder = ImageRequest.Builder(appContext)
-                        .data(url)
-                        .allowRgb565(waterfallQuality != ImageQuality.ORIGINAL)
-                        .precision(Precision.INEXACT)
-                    if (maxDecode > 0) reqBuilder.size(Size(maxDecode, maxDecode))
-                    val disposable = loader.enqueue(reqBuilder.build())
-                    activePreloads.addLast(i to disposable)
-                }
-            }
-    }
+    WaterfallImagePrefetch(gridState, visibleWorks, waterfallQuality, contentFilter, enabled = prefetchEnabled)
 
     LaunchedEffect(gridState, userId, pageFilter) {
         snapshotFlow {
@@ -1031,7 +987,8 @@ private fun AuthorTopBar(
                 floatingSwitcher()
                 Spacer(Modifier.width(8.dp))
             }
-            Box {
+            val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+            Box(menuBounds.anchorModifier) {
                 CircleTopBarButton(
                     icon = CouiIcons.Filled.More,
                     contentDescription = stringResource(R.string.action_more),
@@ -1060,7 +1017,7 @@ private fun AuthorTopBar(
                     showSelectionCheckmark = true,
                     headerText = stringResource(R.string.search_menu_category_header),
                     headerTextAlign = TextAlign.Start,
-                    modifier = Modifier.widthIn(min = 168.dp),
+                    modifier = menuBounds.menuModifier(minWidth = 168.dp),
                     offset = DpOffset(0.dp, 8.dp),
                     items = listOf(
                         CouiMenuItem(

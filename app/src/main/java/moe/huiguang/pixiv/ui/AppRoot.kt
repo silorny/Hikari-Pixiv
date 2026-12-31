@@ -44,7 +44,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -86,6 +86,7 @@ import com.itos.coui.navigation.CouiNavigationItem
 import com.itos.coui.navigation.NavigationBar
 import kotlin.math.hypot
 import moe.huiguang.pixiv.AppContainer
+import moe.huiguang.pixiv.MainLaunchDirective
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.model.SearchMode
 import moe.huiguang.pixiv.data.search.SearchIntentParser
@@ -110,6 +111,8 @@ import moe.huiguang.pixiv.ui.profile.ProfileTopBar
 import moe.huiguang.pixiv.ui.search.SearchTab
 import moe.huiguang.pixiv.ui.search.SearchTopBar
 import moe.huiguang.pixiv.ui.search.rememberSearchTabState
+import moe.huiguang.pixiv.widget.WidgetManagerBridge
+import moe.huiguang.pixiv.widget.WidgetRefreshWorker
 
 /**
  * Bottom-tab shell, assembled the same way as the COUI demo:
@@ -123,7 +126,11 @@ import moe.huiguang.pixiv.ui.search.rememberSearchTabState
 private val OnboardingRevealEasing = CubicBezierEasing(0.32f, 0.08f, 0.17f, 1f)
 
 @Composable
-fun AppRoot(container: AppContainer) {
+fun AppRoot(
+    container: AppContainer,
+    launchDirective: MainLaunchDirective? = null,
+    onLaunchDirectiveConsumed: (MainLaunchDirective) -> Unit = {},
+) {
     val context = LocalContext.current
     val settingsState by container.settings.state.collectAsState()
 
@@ -152,7 +159,12 @@ fun AppRoot(container: AppContainer) {
             } else {
                 1f
             }
-            AppMainShell(container = container, revealScale = shellScale)
+            AppMainShell(
+                container = container,
+                revealScale = shellScale,
+                launchDirective = launchDirective,
+                onLaunchDirectiveConsumed = onLaunchDirectiveConsumed,
+            )
         }
 
         if (!settingsState.welcomeAccepted || showOnboardingOverlay) {
@@ -217,6 +229,10 @@ fun AppRoot(container: AppContainer) {
                         val updated = container.settings.current
                         AppUpdateCheckWorker.syncSchedule(context, updated)
                         PixivNotificationPollWorker.syncSchedule(context, updated)
+                        if (WidgetManagerBridge.hasAnyWidgets(context)) {
+                            WidgetRefreshWorker.syncSchedule(context)
+                            WidgetRefreshWorker.enqueueImmediate(context, forceNetwork = false)
+                        }
                         if (openLogin) {
                             PageActivity.open(context, Route.Login)
                         }
@@ -232,6 +248,8 @@ fun AppRoot(container: AppContainer) {
 private fun AppMainShell(
     container: AppContainer,
     revealScale: Float,
+    launchDirective: MainLaunchDirective?,
+    onLaunchDirectiveConsumed: (MainLaunchDirective) -> Unit,
 ) {
     val context = LocalContext.current
     val settingsState by container.settings.state.collectAsState()
@@ -257,21 +275,18 @@ private fun AppMainShell(
     val homeColumns = rememberAdaptiveGridColumns().coerceAtLeast(1)
     var homeScrollTopActive by remember { mutableStateOf(false) }
     var homeAutoScrollingToTop by remember { mutableStateOf(false) }
-    val activeHomeFirstItem by remember(homeTabState) {
-        derivedStateOf { homeTabState.gridStates[homeTabState.section].firstVisibleItemIndex }
-    }
     val homeShowThreshold = 4 * homeColumns + 1
     val homeHideThreshold = 2 * homeColumns
-    LaunchedEffect(homeTabState.section, activeHomeFirstItem, homeShowThreshold, homeHideThreshold, homeAutoScrollingToTop) {
-        if (homeAutoScrollingToTop) {
-            homeScrollTopActive = false
-            if (activeHomeFirstItem <= 1) {
-                homeAutoScrollingToTop = false
+    LaunchedEffect(homeTabState, homeColumns, homeAutoScrollingToTop) {
+        snapshotFlow { homeTabState.gridStates[homeTabState.section].firstVisibleItemIndex }.collect { first ->
+            when {
+                homeAutoScrollingToTop -> {
+                    homeScrollTopActive = false
+                    if (first <= 1) homeAutoScrollingToTop = false
+                }
+                first >= homeShowThreshold -> homeScrollTopActive = true
+                first <= homeHideThreshold -> homeScrollTopActive = false
             }
-        } else if (!homeScrollTopActive && activeHomeFirstItem >= homeShowThreshold) {
-            homeScrollTopActive = true
-        } else if (homeScrollTopActive && activeHomeFirstItem <= homeHideThreshold) {
-            homeScrollTopActive = false
         }
     }
     fun triggerHomeScrollToTop() {
@@ -281,19 +296,16 @@ private fun AppMainShell(
     }
     var searchScrollTopActive by remember { mutableStateOf(false) }
     var searchAutoScrollingToTop by remember { mutableStateOf(false) }
-    val activeSearchFirstItem by remember(searchTabState) {
-        derivedStateOf { searchTabState.scrollState.firstVisibleItemIndex }
-    }
-    LaunchedEffect(activeSearchFirstItem, searchAutoScrollingToTop) {
-        if (searchAutoScrollingToTop) {
-            searchScrollTopActive = false
-            if (activeSearchFirstItem <= 1) {
-                searchAutoScrollingToTop = false
+    LaunchedEffect(searchTabState, searchAutoScrollingToTop) {
+        snapshotFlow { searchTabState.scrollState.firstVisibleItemIndex }.collect { first ->
+            when {
+                searchAutoScrollingToTop -> {
+                    searchScrollTopActive = false
+                    if (first <= 1) searchAutoScrollingToTop = false
+                }
+                first >= 5 -> searchScrollTopActive = true
+                first <= 2 -> searchScrollTopActive = false
             }
-        } else if (!searchScrollTopActive && activeSearchFirstItem >= 5) {
-            searchScrollTopActive = true
-        } else if (searchScrollTopActive && activeSearchFirstItem <= 2) {
-            searchScrollTopActive = false
         }
     }
     fun triggerSearchScrollToTop() {
@@ -308,6 +320,19 @@ private fun AppMainShell(
             container.settings.addSearchHistory(text, resolvedMode)
         }
         open(route)
+    }
+
+    LaunchedEffect(launchDirective?.nonce) {
+        val directive = launchDirective ?: return@LaunchedEffect
+        page = directive.tab.coerceIn(0, 2)
+        directive.homeSection?.let { section ->
+            homeTabState.section = section
+        }
+        if (directive.focusSearch && directive.tab == 1) {
+            searchTabState.searching = true
+            searchTabState.focusPending = true
+        }
+        onLaunchDirectiveConsumed(directive)
     }
 
     LaunchedEffect(page) {
@@ -480,6 +505,7 @@ private fun AppMainShell(
                         onOpenAccountManagement = { open(Route.AccountManagement) },
                         onOpenSettings = { open(Route.Settings) },
                         onOpenHistory = { open(Route.History) },
+                        onOpenWatchedSeries = { open(Route.WatchedSeries) },
                         onOpenBookmarks = { open(Route.Bookmarks) },
                         onOpenTagBookmarks = { open(Route.TagBookmarks(initialTab = 0)) },
                         onOpenContentFilter = { open(Route.ContentFilter) },

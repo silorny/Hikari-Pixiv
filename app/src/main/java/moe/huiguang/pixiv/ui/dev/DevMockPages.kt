@@ -888,7 +888,9 @@ private fun MockFollowingScreen(
                 items(works, key = { "fw-${it.id}" }) { work ->
                     CenteredReadableBox {
                         WorkRow(
+                            isNovel = work.category == SearchCategory.NOVEL,
                             thumbUrl = work.thumbUrl,
+                            fullUrl = work.fullUrl,
                             title = work.title,
                             author = work.userName,
                             meta = workMeta(
@@ -990,6 +992,7 @@ private fun MockAuthorScreen(
                     item(span = StaggeredGridItemSpan.FullLine, key = "mock-author-header-$pageIndex") {
                         CenteredReadableBox {
                             ProfileHeader(
+                                parentScroll = gridState,
                                 userId = MOCK_UID,
                                 profile = profile,
                                 bookmarksCount = 128,
@@ -1217,6 +1220,7 @@ private fun MockDetailScreen(
                             }
                             Spacer(Modifier.height(14.dp))
                             IntroCard(
+                                parentScroll = gridState,
                                 text = detail.description,
                                 colors = colors,
                                 onInternalLink = { onOfflineNotice() },
@@ -1459,7 +1463,9 @@ private fun MockTabbedCollectionScreen(
                             items(visible, key = { "row-$pageIndex-${it.id}" }) { work ->
                                 CenteredReadableBox {
                                     WorkRow(
+                                        isNovel = work.category == SearchCategory.NOVEL,
                                         thumbUrl = work.thumbUrl,
+                                        fullUrl = work.fullUrl,
                                         title = work.title,
                                         author = work.userName,
                                         meta = workMeta(

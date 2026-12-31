@@ -95,6 +95,7 @@ import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.design.rememberIsLandscapeSplit
 import moe.huiguang.pixiv.ui.common.SecondaryTopBar
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.smoothScrollListToTop
 import moe.huiguang.pixiv.ui.common.workMeta
 
@@ -352,6 +353,7 @@ fun ProfileListScreen(
                         items(works, key = { "${it.kind}-${it.id}" }) { item ->
                             CenteredReadableBox {
                                 WorkRow(
+                                    isNovel = item.kind == HistoryEntry.KIND_NOVEL,
                                     thumbUrl = item.thumbUrl,
                                     title = item.title,
                                     author = item.author,
@@ -729,7 +731,8 @@ private fun FollowingProfileListScreen(
                     landscapeSwitcher()
                     Spacer(Modifier.width(8.dp))
                 }
-                Box {
+                val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+                Box(menuBounds.anchorModifier) {
                     CircleTopBarButton(
                         icon = CouiIcons.Filled.More,
                         contentDescription = stringResource(R.string.action_more),
@@ -769,7 +772,7 @@ private fun FollowingProfileListScreen(
                         onDismissRequest = { menuExpanded = false },
                         showSelectionCheckmark = true,
                         headerTextAlign = TextAlign.Start,
-                        modifier = Modifier.widthIn(min = 180.dp),
+                        modifier = menuBounds.menuModifier(minWidth = 180.dp),
                         offset = DpOffset(0.dp, 8.dp),
                         items = menuItems,
                         onItemClick = touchSelection { item ->

@@ -75,20 +75,34 @@ object RecommendQualityEngine {
         if (eligible.isEmpty() || config.level == RecommendQualityLevel.OFF) return eligible
 
         val maxPosWeight = if (config.level == RecommendQualityLevel.STRICT) 1.5 else 2.6
-        val scored = eligible.mapIndexed { index, item ->
-            val rankBonus = ((eligible.size - index).toDouble() / eligible.size) * maxPosWeight
-            val score = if (item.bookmarkCount >= 0) {
-                qualityScore(item) + rankBonus
-            } else {
-                rankBonus
+        val hasWithStats = eligible.any { it.bookmarkCount >= 0 }
+        val hasWithoutStats = eligible.any { it.bookmarkCount < 0 }
+
+        fun rankByQuality(pool: List<SearchItem>): List<SearchItem> {
+            val scored = pool.mapIndexed { index, item ->
+                val rankBonus = ((pool.size - index).toDouble() / pool.size) * maxPosWeight
+                item to (qualityScore(item) + rankBonus)
             }
-            item to score
+            return scored.sortedByDescending { it.second }.map { it.first }
         }
 
-        val ordered = if (eligible.any { it.bookmarkCount >= 0 }) {
-            scored.sortedByDescending { it.second }.map { it.first }
-        } else {
-            eligible
+        val ordered = when {
+            !hasWithStats -> eligible
+            !hasWithoutStats -> rankByQuality(eligible)
+            else -> {
+                // Keep statless Web R-18 entries anchored in their interleaved slots while
+                // still quality-reranking App API entries relative to one another.
+                val slotHasStats = eligible.map { it.bookmarkCount >= 0 }
+                val rankedWithStats = rankByQuality(eligible.filter { it.bookmarkCount >= 0 })
+                val statless = eligible.filter { it.bookmarkCount < 0 }
+                var sIdx = 0
+                var wIdx = 0
+                ArrayList<SearchItem>(eligible.size).apply {
+                    for (hasStats in slotHasStats) {
+                        add(if (hasStats) rankedWithStats[sIdx++] else statless[wIdx++])
+                    }
+                }
+            }
         }
 
         val maxPerAuthor = if (config.level == RecommendQualityLevel.STRICT) 1 else 2

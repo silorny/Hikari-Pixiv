@@ -131,6 +131,7 @@ import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.store.SettingsState
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.CenteredReadableBox
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.WindowWidthTier
 import moe.huiguang.pixiv.design.components.ArcLoadingSpinner
 import moe.huiguang.pixiv.design.components.BarRole
@@ -241,12 +242,7 @@ internal fun fanboxRedContainerColor(dark: Boolean): Color =
     if (dark) Color(0x2EFF6B6B) else Color(0x1AD93025)
 
 @Composable
-internal fun fanboxDialogPlacement(): CouiDialogPlacement =
-    if (rememberWindowWidthTier() != WindowWidthTier.Compact) {
-        CouiDialogPlacement.Center
-    } else {
-        CouiDialogPlacement.Bottom
-    }
+internal fun fanboxDialogPlacement(): CouiDialogPlacement = rememberAdaptiveDialogPlacement()
 
 @Composable
 internal fun fanboxDialogMaterial(

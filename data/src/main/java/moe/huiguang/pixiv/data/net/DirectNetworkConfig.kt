@@ -26,6 +26,7 @@ enum class DirectDohProvider(val key: String) {
 
 data class DirectNetworkConfig(
     val enabled: Boolean = false,
+    val autoYieldOnVpn: Boolean = true,
     val sniBypassEnabled: Boolean = true,
     val dohProvider: DirectDohProvider = DirectDohProvider.DNSPOD,
     val customDohUrl: String = "",

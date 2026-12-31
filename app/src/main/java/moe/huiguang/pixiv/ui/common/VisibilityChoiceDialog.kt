@@ -42,6 +42,7 @@ import com.itos.coui.menu.CouiMenuItem
 import com.itos.coui.theme.CouiTheme
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.design.components.softClickable
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.touchAction
 import moe.huiguang.pixiv.design.icons.LucideThin
 
@@ -111,7 +112,7 @@ fun VisibilityChoiceDialog(
         dark = dark,
         title = title,
         message = message,
-        placement = CouiDialogPlacement.Bottom,
+        placement = rememberAdaptiveDialogPlacement(),
         material = material,
         backdrop = backdrop,
         confirmAction = if (isActive) {

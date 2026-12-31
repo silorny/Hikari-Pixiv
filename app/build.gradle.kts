@@ -49,8 +49,8 @@ android {
         applicationId = "moe.huiguang.pixiv"
         minSdk = 34
         targetSdk = 37
-        versionCode = 43
-        versionName = "0.4.2"
+        versionCode = 44
+        versionName = "0.4.3"
     }
 
     val releaseSigning = if (signingValues.isNotEmpty()) {
@@ -144,4 +144,5 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling.preview)
 
     testImplementation(libs.junit)
+    testImplementation(libs.android.json)
 }

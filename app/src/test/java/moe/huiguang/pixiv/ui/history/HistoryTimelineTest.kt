@@ -6,6 +6,8 @@
 package moe.huiguang.pixiv.ui.history
 
 import moe.huiguang.pixiv.data.model.HistoryEntry
+import moe.huiguang.pixiv.data.store.InMemoryKeyValueStore
+import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.components.FastScrollTarget
 import moe.huiguang.pixiv.design.components.FastScrollVisibleItem
 import moe.huiguang.pixiv.design.components.computeFastScrollTarget
@@ -29,6 +31,38 @@ class HistoryTimelineTest {
         thumbUrl = "",
         at = at,
     )
+
+    @Test
+    fun revisitingYesterdayKeepsItsSlotAndDateUntilThePageIsReopened() {
+        val store = SettingsStore(InMemoryKeyValueStore())
+        val yesterday = entry("2", nowMs - 86_400_000)
+        store.addHistory(entry("3", nowMs - 172_800_000))
+        store.addHistory(yesterday)
+        store.addHistory(entry("1", nowMs - 60_000))
+        val session = HistorySession(store.current.history)
+        fun timeline(page: HistorySession, ascending: Boolean) = buildHistoryTimeline(
+            sortHistoryEntries(page.entries, ascending), nowMs, zone,
+        )
+        val before = listOf(false, true).map { ascending -> timeline(session, ascending).map { it.key } }
+        store.addHistory(yesterday.copy(at = nowMs, thumbUrl = "updated"))
+        session.sync(store.current.history)
+        assertEquals(before, listOf(false, true).map { ascending -> timeline(session, ascending).map { it.key } })
+        val row = timeline(session, false).filterIsInstance<HistoryListItem.Row>()[1]
+        assertEquals(HistoryDateBucket.Yesterday, row.bucket)
+        assertEquals("updated", row.entry.thumbUrl)
+        val reopened = HistorySession(store.current.history)
+        val first = timeline(reopened, false).filterIsInstance<HistoryListItem.Row>().first()
+        assertEquals(yesterday.pid, first.entry.pid)
+        assertEquals(HistoryDateBucket.Today, first.bucket)
+    }
+
+    @Test
+    fun accountSwitchStartsANewSessionEvenWithMatchingWorkIds() {
+        val session = HistorySession(listOf(entry("1", 0L)), "a")
+        val latest = listOf(entry("1", nowMs), entry("2", nowMs - 1))
+        assertTrue(session.sync(latest, "b"))
+        assertEquals(latest, session.entries)
+    }
 
     @Test
     fun groupsMixedDatedAndLegacyEntriesInOrder() {

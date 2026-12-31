@@ -90,7 +90,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.R
+import moe.huiguang.pixiv.data.net.isLocalNetworkPermissionRequired
 import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
+import moe.huiguang.pixiv.permission.LocalNetworkPermission
+import moe.huiguang.pixiv.permission.rememberLocalNetworkPermissionController
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.data.sync.SyncMode
 import moe.huiguang.pixiv.data.sync.WebDavBackupEntry
@@ -98,6 +101,7 @@ import moe.huiguang.pixiv.data.sync.WebDavConfig
 import moe.huiguang.pixiv.data.sync.WebDavSyncEngine
 import moe.huiguang.pixiv.data.sync.WebDavSyncSummary
 import moe.huiguang.pixiv.design.AdaptiveTokens
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.WindowWidthTier
 import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.SwitchSettingItem
@@ -140,6 +144,8 @@ fun WebDavSyncScreen(
     val autofillManager = LocalAutofillManager.current
     val locale = LocalLocale.current.platformLocale
     val resources = LocalResources.current
+    val lanPermission = rememberLocalNetworkPermissionController(windowBackdrop = windowBackdrop)
+    val lanDeniedMessage = resources.getString(R.string.local_network_permission_error)
     val isLargeScreen = rememberWindowWidthTier() != WindowWidthTier.Compact
     val state by settings.state.collectAsState()
 
@@ -215,7 +221,7 @@ fun WebDavSyncScreen(
         syncAccountTokens = state.webdavSyncAccounts,
     )
 
-    fun runSync(mode: SyncMode) {
+    fun runSync(mode: SyncMode, allowPermissionRetry: Boolean = true) {
         val cfg = currentConfig()
         if (!cfg.isConfigured) {
             errorMessage = resources.getString(R.string.webdav_error_incomplete)
@@ -229,31 +235,189 @@ fun WebDavSyncScreen(
             errorMessage = resources.getString(R.string.webdav_error_passphrase_required_encrypt_all)
             return
         }
-        busy = true
-        statusMessage = null
-        errorMessage = null
-        scope.launch {
-            try {
-                val result = syncEngine.sync(cfg, mode)
-                val summaryRecord = WebDavSyncSummary.Synced(
-                    moduleCount = result.syncedModules.size,
-                    encryptedCount = result.encryptedModules.size,
-                )
-                val encodedSummary = summaryRecord.encode()
-                val displaySummary = resources.formatWebDavSyncSummary(encodedSummary, compact = false)
-                autofillManager?.commit()
-                settings.recordWebDavSyncResult(encodedSummary, result.syncedAtMillis)
-                statusMessage = displaySummary
-                Toast.makeText(context, displaySummary, Toast.LENGTH_SHORT).show()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                errorMessage = sanitizeUserFacingError(
-                    e.message,
-                    resources.getString(R.string.webdav_sync_failed_generic),
-                )
-            } finally {
-                busy = false
+        lanPermission.runWithAccess(
+            url = cfg.serverUrl,
+            onDenied = { errorMessage = lanDeniedMessage },
+        ) {
+            busy = true
+            statusMessage = null
+            errorMessage = null
+            scope.launch {
+                try {
+                    val result = syncEngine.sync(cfg, mode)
+                    val summaryRecord = WebDavSyncSummary.Synced(
+                        moduleCount = result.syncedModules.size,
+                        encryptedCount = result.encryptedModules.size,
+                    )
+                    val encodedSummary = summaryRecord.encode()
+                    val displaySummary = resources.formatWebDavSyncSummary(encodedSummary, compact = false)
+                    autofillManager?.commit()
+                    settings.recordWebDavSyncResult(encodedSummary, result.syncedAtMillis)
+                    statusMessage = displaySummary
+                    Toast.makeText(context, displaySummary, Toast.LENGTH_SHORT).show()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (e.isLocalNetworkPermissionRequired()) {
+                        if (allowPermissionRetry &&
+                            LocalNetworkPermission.isRequiredOnDevice() &&
+                            !LocalNetworkPermission.isGranted(context)
+                        ) {
+                            lanPermission.requestOnDemand(
+                                onDenied = { errorMessage = lanDeniedMessage },
+                            ) {
+                                runSync(mode, allowPermissionRetry = false)
+                            }
+                        } else {
+                            errorMessage = lanDeniedMessage
+                        }
+                    } else {
+                        errorMessage = sanitizeUserFacingError(
+                            e.message,
+                            resources.getString(R.string.webdav_sync_failed_generic),
+                        )
+                    }
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+
+    fun runTestConnection(allowPermissionRetry: Boolean = true) {
+        val cfg = currentConfig()
+        if (!cfg.isConfigured) {
+            errorMessage = resources.getString(R.string.webdav_error_incomplete)
+            return
+        }
+        lanPermission.runWithAccess(
+            url = cfg.serverUrl,
+            onDenied = { errorMessage = lanDeniedMessage },
+        ) {
+            busy = true
+            statusMessage = null
+            errorMessage = null
+            scope.launch {
+                try {
+                    syncEngine.testConnection(cfg)
+                    autofillManager?.commit()
+                    statusMessage = resources.getString(R.string.webdav_test_ok)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (e.isLocalNetworkPermissionRequired()) {
+                        if (allowPermissionRetry &&
+                            LocalNetworkPermission.isRequiredOnDevice() &&
+                            !LocalNetworkPermission.isGranted(context)
+                        ) {
+                            lanPermission.requestOnDemand(
+                                onDenied = { errorMessage = lanDeniedMessage },
+                            ) {
+                                runTestConnection(allowPermissionRetry = false)
+                            }
+                        } else {
+                            errorMessage = lanDeniedMessage
+                        }
+                    } else {
+                        errorMessage = sanitizeUserFacingError(
+                            e.message,
+                            resources.getString(R.string.webdav_sync_failed_generic),
+                        )
+                    }
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+
+    fun runListBackups(allowPermissionRetry: Boolean = true) {
+        val cfg = currentConfig()
+        if (!cfg.isConfigured) {
+            errorMessage = resources.getString(R.string.webdav_error_incomplete)
+            return
+        }
+        lanPermission.runWithAccess(
+            url = cfg.serverUrl,
+            onDenied = { errorMessage = lanDeniedMessage },
+        ) {
+            backupsDialogVisible = true
+            loadingBackups = true
+            scope.launch {
+                try {
+                    backups = syncEngine.listBackups(cfg)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    backups = emptyList()
+                    if (e.isLocalNetworkPermissionRequired()) {
+                        backupsDialogVisible = false
+                        if (allowPermissionRetry &&
+                            LocalNetworkPermission.isRequiredOnDevice() &&
+                            !LocalNetworkPermission.isGranted(context)
+                        ) {
+                            lanPermission.requestOnDemand(
+                                onDenied = { errorMessage = lanDeniedMessage },
+                            ) {
+                                runListBackups(allowPermissionRetry = false)
+                            }
+                        } else {
+                            errorMessage = lanDeniedMessage
+                        }
+                    } else {
+                        errorMessage = sanitizeUserFacingError(
+                            e.message,
+                            resources.getString(R.string.webdav_sync_failed_generic),
+                        )
+                    }
+                } finally {
+                    loadingBackups = false
+                }
+            }
+        }
+    }
+
+    fun runRestoreBackup(file: String, allowPermissionRetry: Boolean = true) {
+        val cfg = currentConfig()
+        lanPermission.runWithAccess(
+            url = cfg.serverUrl,
+            onDenied = { errorMessage = lanDeniedMessage },
+        ) {
+            busy = true
+            statusMessage = null
+            errorMessage = null
+            scope.launch {
+                try {
+                    val result = syncEngine.restoreBackup(cfg, file)
+                    val summaryRecord = WebDavSyncSummary.Restored(result.syncedModules.size)
+                    val encodedSummary = summaryRecord.encode()
+                    val msg = resources.formatWebDavSyncSummary(encodedSummary, compact = false)
+                    settings.recordWebDavSyncResult(encodedSummary, result.syncedAtMillis)
+                    statusMessage = msg
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (e.isLocalNetworkPermissionRequired()) {
+                        if (allowPermissionRetry &&
+                            LocalNetworkPermission.isRequiredOnDevice() &&
+                            !LocalNetworkPermission.isGranted(context)
+                        ) {
+                            lanPermission.requestOnDemand(
+                                onDenied = { errorMessage = lanDeniedMessage },
+                            ) {
+                                runRestoreBackup(file, allowPermissionRetry = false)
+                            }
+                        } else {
+                            errorMessage = lanDeniedMessage
+                        }
+                    } else {
+                        errorMessage = e.message?.takeIf { it.isNotBlank() }
+                            ?: resources.getString(R.string.webdav_sync_failed_generic)
+                    }
+                } finally {
+                    busy = false
+                }
             }
         }
     }
@@ -461,30 +625,7 @@ fun WebDavSyncScreen(
                                 enabled = !busy,
                                 style = CouiButtonStyle.Secondary,
                                 onClick = touchAction(HapticFeedbackType.Confirm) {
-                                    val cfg = currentConfig()
-                                    if (!cfg.isConfigured) {
-                                        errorMessage = resources.getString(R.string.webdav_error_incomplete)
-                                        return@touchAction
-                                    }
-                                    busy = true
-                                    statusMessage = null
-                                    errorMessage = null
-                                    scope.launch {
-                                        try {
-                                            syncEngine.testConnection(cfg)
-                                            autofillManager?.commit()
-                                            statusMessage = resources.getString(R.string.webdav_test_ok)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Throwable) {
-                                            errorMessage = sanitizeUserFacingError(
-                                                e.message,
-                                                resources.getString(R.string.webdav_sync_failed_generic),
-                                            )
-                                        } finally {
-                                            busy = false
-                                        }
-                                    }
+                                    runTestConnection()
                                 },
                             ) {
                                 Text(
@@ -499,28 +640,7 @@ fun WebDavSyncScreen(
                                 enabled = !busy,
                                 style = CouiButtonStyle.Secondary,
                                 onClick = touchAction(HapticFeedbackType.Confirm) {
-                                    val cfg = currentConfig()
-                                    if (!cfg.isConfigured) {
-                                        errorMessage = resources.getString(R.string.webdav_error_incomplete)
-                                        return@touchAction
-                                    }
-                                    backupsDialogVisible = true
-                                    loadingBackups = true
-                                    scope.launch {
-                                        try {
-                                            backups = syncEngine.listBackups(cfg)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Throwable) {
-                                            backups = emptyList()
-                                            errorMessage = sanitizeUserFacingError(
-                                                e.message,
-                                                resources.getString(R.string.webdav_sync_failed_generic),
-                                            )
-                                        } finally {
-                                            loadingBackups = false
-                                        }
-                                    }
+                                    runListBackups()
                                 },
                             ) {
                                 Text(
@@ -635,7 +755,7 @@ fun WebDavSyncScreen(
             onDismissRequest = { confirmUploadVisible = false },
             title = stringResource(R.string.webdav_upload_overwrite),
             message = stringResource(R.string.webdav_upload_overwrite_confirm),
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             material = dialogMaterial,
             backdrop = windowBackdrop,
             confirmAction = CouiDialogAction(
@@ -657,7 +777,7 @@ fun WebDavSyncScreen(
             onDismissRequest = { confirmDownloadVisible = false },
             title = stringResource(R.string.webdav_download_overwrite),
             message = stringResource(R.string.webdav_download_overwrite_confirm),
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             material = dialogMaterial,
             backdrop = windowBackdrop,
             confirmAction = CouiDialogAction(
@@ -704,7 +824,7 @@ fun WebDavSyncScreen(
                     ),
                 ),
             ),
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             backdrop = windowBackdrop,
         )
 
@@ -713,7 +833,7 @@ fun WebDavSyncScreen(
             onDismissRequest = { backupsDialogVisible = false },
             title = stringResource(R.string.webdav_action_backups),
             message = stringResource(R.string.webdav_backups_empty),
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             material = dialogMaterial,
             backdrop = windowBackdrop,
             confirmAction = CouiDialogAction(
@@ -728,7 +848,7 @@ fun WebDavSyncScreen(
             onDismissRequest = { pendingRestoreFile = null },
             title = stringResource(R.string.webdav_restore_backup_title),
             message = stringResource(R.string.webdav_restore_backup_confirm, pendingRestoreFile.orEmpty()),
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             material = dialogMaterial,
             backdrop = windowBackdrop,
             confirmAction = CouiDialogAction(
@@ -736,27 +856,7 @@ fun WebDavSyncScreen(
                 onClick = touchAction(HapticFeedbackType.Confirm) {
                     val file = pendingRestoreFile ?: return@touchAction
                     pendingRestoreFile = null
-                    busy = true
-                    statusMessage = null
-                    errorMessage = null
-                    scope.launch {
-                        try {
-                            val result = syncEngine.restoreBackup(currentConfig(), file)
-                            val summaryRecord = WebDavSyncSummary.Restored(result.syncedModules.size)
-                            val encodedSummary = summaryRecord.encode()
-                            val msg = resources.formatWebDavSyncSummary(encodedSummary, compact = false)
-                            settings.recordWebDavSyncResult(encodedSummary, result.syncedAtMillis)
-                            statusMessage = msg
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            errorMessage = e.message?.takeIf { it.isNotBlank() }
-                                ?: resources.getString(R.string.webdav_sync_failed_generic)
-                        } finally {
-                            busy = false
-                        }
-                    }
+                    runRestoreBackup(file)
                 },
                 style = CouiDialogActionStyle.Primary,
                 colors = destructiveColors,

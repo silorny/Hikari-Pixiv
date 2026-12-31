@@ -116,6 +116,8 @@ internal class CommentsViewModel(
     private val fetchEmojis: suspend () -> List<CommentEmoji> = { emptyList() },
     private val initialTotalComments: Int? = null,
     private val fetchTotalCount: (suspend () -> Int?)? = null,
+    private val initialEmojis: List<CommentEmoji>? = null,
+    private val initialStamps: List<CommentStamp>? = null,
 ) : ViewModel() {
     private val scope = scopeOverride ?: viewModelScope
     private val state = MutableStateFlow(CommentsState())
@@ -143,17 +145,22 @@ internal class CommentsViewModel(
                 uncertain.clear()
                 // Reserve the original destination even if a newer comment appears during navigation.
                 val target = initialReplyId?.takeIf { firstAccount && id != null && !initialCommentsDisabled }
+                val cachedEmojis = state.value.emojis ?: initialEmojis?.takeIf { it.isNotEmpty() }
+                val cachedStamps = state.value.stamps ?: initialStamps?.takeIf { it.isNotEmpty() }
                 state.value = CommentsState(
                     account = id,
                     loginRequired = id == null,
                     commentsDisabled = initialCommentsDisabled,
+                    stamps = cachedStamps,
+                    emojis = cachedEmojis,
+                    emojiMap = cachedEmojis?.asSlugMap().orEmpty(),
                     pendingReplyId = target,
                     focusComposer = firstAccount && id != null && !initialCommentsDisabled && target == null && initialCompose,
                 )
                 firstAccount = false
                 if (id != null) {
                     refresh()
-                    loadEmojis(silent = true)
+                    if (cachedEmojis.isNullOrEmpty()) loadEmojis(silent = true)
                 }
             }
         }

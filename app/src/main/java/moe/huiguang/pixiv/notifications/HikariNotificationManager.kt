@@ -52,6 +52,7 @@ import kotlin.math.min
 /** Data payload for a single system-styled work-update notification card. */
 data class WorkUpdateNotice(
     val notificationId: Int,
+    val channelId: String = HikariNotificationManager.CHANNEL_WORK_UPDATES,
     val groupKey: String = HikariNotificationManager.GROUP_WORK_UPDATES,
     val authorId: String,
     val authorName: String,
@@ -118,6 +119,13 @@ class HikariNotificationManager(
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
                 description = appContext.getString(R.string.notif_channel_work_updates_desc)
+            },
+            NotificationChannel(
+                CHANNEL_SERIES_UPDATES,
+                appContext.getString(R.string.notif_channel_series_updates),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = appContext.getString(R.string.notif_channel_series_updates_desc)
             },
         )
         systemManager?.createNotificationChannels(channels)
@@ -269,7 +277,7 @@ class HikariNotificationManager(
             putString(EXTRA_PREVIEW_TEXT, bodyText)
         }
 
-        val builder = NotificationCompat.Builder(appContext, CHANNEL_WORK_UPDATES)
+        val builder = NotificationCompat.Builder(appContext, notice.channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(bodyText)
@@ -610,8 +618,10 @@ class HikariNotificationManager(
         const val CHANNEL_DOWNLOAD_EVENTS = "hikari_download_events"
         const val CHANNEL_APP_UPDATES = "hikari_app_updates"
         const val CHANNEL_WORK_UPDATES = "hikari_work_updates"
+        const val CHANNEL_SERIES_UPDATES = "hikari_series_updates"
 
         const val GROUP_WORK_UPDATES = "hikari_work_updates_group"
+        const val GROUP_SERIES_UPDATES = "hikari_series_updates_group"
 
         const val NOTIFICATION_ID_DOWNLOAD_ACTIVE = 2001
         const val NOTIFICATION_ID_APP_UPDATE = 2002

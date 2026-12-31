@@ -233,20 +233,29 @@ internal fun applySearchHighlight(
     base: AnnotatedString,
     query: String,
     highlightColor: Color,
+    paragraphText: String = base.text,
+    sliceStart: Int = 0,
 ): AnnotatedString {
     val needle = query.trim()
     if (needle.isEmpty() || base.text.isEmpty()) return base
-    val text = base.text
-    var firstMatch = text.indexOf(needle, startIndex = 0, ignoreCase = true)
-    if (firstMatch < 0) return base
-    return buildAnnotatedString {
-        append(base)
-        while (firstMatch >= 0) {
-            val end = firstMatch + needle.length
-            addStyle(SpanStyle(background = highlightColor), firstMatch, end)
-            firstMatch = text.indexOf(needle, startIndex = end.coerceAtLeast(firstMatch + 1), ignoreCase = true)
+    // Match in the rendered paragraph (including inline alternatives) before clipping to
+    // the visible slice. A match may continue across a page break, even for repeated text.
+    val sliceEnd = sliceStart + base.length
+    var builder: AnnotatedString.Builder? = null
+    var start = paragraphText.indexOf(needle, ignoreCase = true)
+    while (start in 0 until sliceEnd) {
+        val end = start + needle.length
+        if (end > sliceStart) {
+            if (builder == null) builder = AnnotatedString.Builder().apply { append(base) }
+            builder.addStyle(
+                SpanStyle(background = highlightColor),
+                maxOf(start, sliceStart) - sliceStart,
+                minOf(end, sliceEnd) - sliceStart,
+            )
         }
+        start = paragraphText.indexOf(needle, startIndex = end, ignoreCase = true)
     }
+    return builder?.toAnnotatedString() ?: base
 }
 
 @Composable

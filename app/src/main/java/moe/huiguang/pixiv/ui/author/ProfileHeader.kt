@@ -5,11 +5,9 @@
  */
 package moe.huiguang.pixiv.ui.author
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -70,14 +70,12 @@ import com.itos.coui.shape.CouiCapsuleShape
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import moe.huiguang.pixiv.R
-import moe.huiguang.pixiv.data.model.FanboxCreator
 import moe.huiguang.pixiv.data.model.UserProfile
 import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.design.components.FollowChip
 import moe.huiguang.pixiv.design.components.GlowChip
-import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.StatCapsule
 import moe.huiguang.pixiv.design.components.GlowSurface
 import moe.huiguang.pixiv.design.components.ArtworkAnchor
@@ -87,13 +85,12 @@ import moe.huiguang.pixiv.design.components.rememberArtworkAnchor
 import moe.huiguang.pixiv.design.components.softClickable
 import moe.huiguang.pixiv.design.components.withMotion
 import moe.huiguang.pixiv.design.components.StatValue
+import moe.huiguang.pixiv.ui.common.AnimatedExpandableTextBlock
 import moe.huiguang.pixiv.ui.common.TranslatedStatusNote
 import moe.huiguang.pixiv.ui.common.TranslationGlowChip
 import moe.huiguang.pixiv.ui.common.copyPlainText
+import moe.huiguang.pixiv.ui.common.rememberCollapsedTextMetrics
 import moe.huiguang.pixiv.ui.common.rememberInlineTranslation
-import moe.huiguang.pixiv.ui.common.rememberTextHasOverflow
-import moe.huiguang.pixiv.ui.fanbox.FanboxBadgePill
-import moe.huiguang.pixiv.ui.fanbox.FanboxGoldChipColor
 
 private val AuthorCoverShape = RoundedCornerShape(20.dp)
 private val UidChipShape = RoundedCornerShape(6.dp)
@@ -106,6 +103,7 @@ private val BioCardShape = RoundedCornerShape(20.dp)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ProfileHeader(
+    parentScroll: ScrollableState,
     userId: String,
     profile: UserProfile?,
     bookmarksCount: Int?,
@@ -125,8 +123,6 @@ internal fun ProfileHeader(
     onOpenImagePreview: (imageUrl: String, tag: String) -> Unit = { _, _ -> },
     translation: TranslationService? = null,
     translationConfig: TranslationConfig? = null,
-    fanboxCreator: FanboxCreator? = null,
-    onOpenFanboxCreator: (creatorId: String) -> Unit = {},
 ) {
     val colors = CouiPageDefaults.themeColors()
     val context = LocalContext.current
@@ -348,6 +344,7 @@ internal fun ProfileHeader(
         if (profile != null && commentText.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
             AuthorBioCard(
+                parentScroll = parentScroll,
                 comment = commentText,
                 inlineLinks = inlineLinks,
                 colors = colors,
@@ -389,128 +386,7 @@ internal fun ProfileHeader(
                 backdrop = backdrop,
                 dark = dark,
             )
-            if (fanboxCreator != null) {
-                Spacer(Modifier.height(10.dp))
-                FanboxCreatorBannerCard(
-                    creator = fanboxCreator,
-                    dark = dark,
-                    colors = colors,
-                    onClick = { onOpenFanboxCreator(fanboxCreator.creatorId) },
-                )
-            }
         }
-    }
-}
-
-@Composable
-private fun FanboxCreatorBannerCard(
-    creator: FanboxCreator,
-    dark: Boolean,
-    colors: CouiPageColors,
-    onClick: () -> Unit,
-) {
-    val accentTextColor = if (dark) Color(0xFFFFB53D) else Color(0xFFC27800)
-    val tintOverlay = FanboxGoldChipColor.copy(alpha = if (dark) 0.14f else 0.08f)
-    val borderColor = FanboxGoldChipColor.copy(alpha = if (dark) 0.34f else 0.24f)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(BioCardShape)
-            .background(colors.card, BioCardShape)
-            .background(tintOverlay, BioCardShape)
-            .border(1.dp, borderColor, BioCardShape)
-            .softClickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (creator.avatarUrl.isNotBlank()) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .border(1.5.dp, FanboxGoldChipColor, CircleShape)
-                    .padding(1.5.dp),
-            ) {
-                RetryableImage(
-                    url = creator.avatarUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                        .background(colors.background),
-                )
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(FanboxGoldChipColor, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                BasicText(
-                    text = "F",
-                    style = TextStyle(
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    ),
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                BasicText(
-                    text = stringResource(R.string.fanbox_title),
-                    style = TextStyle(
-                        color = accentTextColor,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    ),
-                    maxLines = 1,
-                )
-                BasicText(
-                    text = "@${creator.creatorId}",
-                    style = TextStyle(
-                        color = colors.summary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Normal,
-                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (creator.isSupported) {
-                    FanboxBadgePill(
-                        text = stringResource(R.string.fanbox_author_supported_badge),
-                        backgroundColor = FanboxGoldChipColor,
-                        contentColor = Color.White,
-                    )
-                }
-            }
-            Text(
-                text = stringResource(R.string.fanbox_author_banner_subtitle),
-                kind = CouiTextKind.ItemSummary,
-                color = colors.summary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        NextChevron()
     }
 }
 
@@ -576,6 +452,7 @@ internal fun UidCopyChip(
 
 @Composable
 private fun AuthorBioCard(
+    parentScroll: ScrollableState,
     comment: String,
     inlineLinks: List<AuthorLink>,
     colors: CouiPageColors,
@@ -585,12 +462,13 @@ private fun AuthorBioCard(
     translation: TranslationService? = null,
     translationConfig: TranslationConfig? = null,
 ) {
-    var expanded by remember(comment) { mutableStateOf(false) }
+    var expanded by rememberSaveable(comment.length, comment.hashCode()) { mutableStateOf(false) }
     val translator = rememberInlineTranslation(
         sourceText = comment,
         service = translation,
         config = translationConfig,
         translationScope = TranslationScope.AUTHOR,
+        protectUrls = true,
     )
     val displayText = if (translator.showingTranslated && !translator.translatedText.isNullOrBlank()) {
         translator.translatedText.orEmpty()
@@ -599,16 +477,17 @@ private fun AuthorBioCard(
     }
 
     val annotatedComment = remember(displayText, comment, inlineLinks, translator.showingTranslated, colors.accent) {
-        if (translator.showingTranslated) {
-            androidx.compose.ui.text.AnnotatedString(displayText)
+        val activeLinks = if (translator.showingTranslated) {
+            extractInlineLinkSpans(displayText)
         } else {
-            buildLinkedBioAnnotatedString(
-                text = comment,
-                inlineLinks = inlineLinks,
-                linkColor = colors.accent,
-                onLinkClick = onLinkClick,
-            )
+            inlineLinks
         }
+        buildLinkedBioAnnotatedString(
+            text = displayText,
+            inlineLinks = activeLinks,
+            linkColor = colors.accent,
+            onLinkClick = onLinkClick,
+        )
     }
     val bioTextStyle = remember(colors.title) {
         TextStyle(
@@ -620,32 +499,35 @@ private fun AuthorBioCard(
     }
     val horizontalInsetPx = with(LocalDensity.current) { 32.dp.roundToPx() }
 
+    val cardFill = remember(colors.card, colors.background) {
+        colors.card.compositeOver(colors.background)
+    }
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .clip(BioCardShape)
-            .background(colors.card, BioCardShape)
-            .animateContentSize(
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
-            ),
+            .background(cardFill, BioCardShape),
     ) {
         val textMaxWidthPx = (constraints.maxWidth - horizontalInsetPx).coerceAtLeast(0)
-        val canExpand = rememberTextHasOverflow(
+        val metrics = rememberCollapsedTextMetrics(
             text = annotatedComment,
             style = bioTextStyle,
             maxLines = 3,
             maxWidthPx = textMaxWidthPx,
         )
+        val canExpand = metrics.hasOverflow
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
         ) {
-            BasicText(
+            AnimatedExpandableTextBlock(
+                parentScroll = parentScroll,
                 text = annotatedComment,
                 style = bioTextStyle,
-                maxLines = if (expanded) Int.MAX_VALUE else 3,
-                overflow = TextOverflow.Ellipsis,
+                collapsedLines = 3,
+                collapsedHeightPx = metrics.collapsedHeightPx,
+                expanded = expanded,
+                fadeColor = cardFill,
                 modifier = Modifier.fillMaxWidth(),
             )
 

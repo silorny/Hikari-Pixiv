@@ -6,6 +6,7 @@
 package moe.huiguang.pixiv.ui.home
 
 import moe.huiguang.pixiv.design.components.placeChrome
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.captureBeforePress
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
@@ -78,7 +79,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -97,14 +97,6 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.imageLoader
-import coil3.request.Disposable
-import coil3.request.ImageRequest
-import coil3.request.allowRgb565
-import coil3.size.Precision
-import coil3.size.Size
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -142,7 +134,6 @@ import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementRepository
 import moe.huiguang.pixiv.data.store.HomeFeedCache
-import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.AdaptiveTokens
 import moe.huiguang.pixiv.design.CenteredReadableBox
@@ -169,10 +160,10 @@ import moe.huiguang.pixiv.design.components.WaterfallSkeleton
 import moe.huiguang.pixiv.design.components.rememberAdaptiveSegmentedControlWidth
 import moe.huiguang.pixiv.design.components.rememberCardPressIndication
 import moe.huiguang.pixiv.design.components.resolveCardLiked
-import moe.huiguang.pixiv.design.components.resolveWaterfallThumbUrl
 import moe.huiguang.pixiv.design.components.toFavoriteEntry
-import moe.huiguang.pixiv.design.components.waterfallMaxDecodeSizePx
+import moe.huiguang.pixiv.ui.common.WaterfallImagePrefetch
 import moe.huiguang.pixiv.ui.common.rememberTranslatedPixivisionCardTitle
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.smoothScrollStaggeredGridToTop
 
 internal const val HOME_SECTION_RECOMMEND = 0
@@ -480,7 +471,7 @@ fun HomeTopBar(
         visible = tabState.rankingDatePickerVisible,
         onDismissRequest = { tabState.rankingDatePickerVisible = false },
         title = stringResource(R.string.ranking_date_dialog_title),
-        placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+        placement = rememberAdaptiveDialogPlacement(),
         confirmAction = CouiDialogAction(
             text = stringResource(R.string.action_confirm),
             onClick = touchAction(HapticFeedbackType.Confirm) {
@@ -560,12 +551,13 @@ fun HomeScreen(
         settingsState.homeRecommendSource,
         settingsState.session?.hasCookie == true,
     )
-    var lastRecommendR18State by remember { mutableStateOf(recommendR18State) }
     LaunchedEffect(recommendR18State, sessionId) {
-        if (recommendR18State != lastRecommendR18State) {
-            lastRecommendR18State = recommendR18State
-            vm.refresh(sessionId, activeSection = HOME_SECTION_RECOMMEND)
-        }
+        vm.syncRecommendSourceConfig(
+            sessionId = sessionId,
+            showR18InRecommend = recommendR18State.first,
+            source = recommendR18State.second,
+            hasWebCookie = recommendR18State.third,
+        )
     }
     val state by vm.state.collectAsState()
     val rankingBuckets by vm.rankingBuckets.collectAsState()
@@ -580,7 +572,7 @@ fun HomeScreen(
     val loadMoreErrors by vm.loadMoreErrors.collectAsState()
     val loadMoreErrorMessages by vm.loadMoreErrorMessages.collectAsState()
     val endReached by vm.endReached.collectAsState()
-    val refreshing by vm.refreshing.collectAsState()
+    val refreshingSections by vm.refreshingSections.collectAsState()
     val pendingRefreshFeed by vm.pendingRefreshFeed.collectAsState()
     val recommendedHeadCutoff by vm.recommendedHeadCutoff.collectAsState()
     val followingHeadCutoff by vm.followingHeadCutoff.collectAsState()
@@ -603,6 +595,7 @@ fun HomeScreen(
 
     val gridStates = tabState.gridStates
     val section = tabState.section.coerceIn(0, HOME_SECTION_COUNT - 1)
+    val refreshing = section in refreshingSections
     val recommendedFilter = tabState.recommendedFilter
     val rankingTab = tabState.rankingTab
     val rankingDate = tabState.rankingDate
@@ -643,9 +636,7 @@ fun HomeScreen(
     }
 
     LaunchedEffect(section, rankingTab, rankingDate, bookmarkPrivate, state, sessionId, refreshing) {
-        if (section == HOME_SECTION_RECOMMEND && state is HomeUiState.Content) {
-            vm.ensurePixivisionLoaded()
-        } else if (section == HOME_SECTION_RANKING && state is HomeUiState.Content) {
+        if (section == HOME_SECTION_RANKING && state is HomeUiState.Content) {
             if (rankingTab != 0 || rankingDate != null) {
                 vm.ensureRankingTab(rankingTab, rankingDate)
             }
@@ -676,7 +667,7 @@ fun HomeScreen(
     LaunchedEffect(sessionId, localeTag) {
         if (localeTag != lastLocaleTag) {
             lastLocaleTag = localeTag
-            vm.refresh(sessionId)
+            vm.refresh(sessionId, forceAll = true)
         } else {
             vm.ensureLoaded(sessionId)
         }
@@ -795,7 +786,7 @@ fun HomeScreen(
                 1 -> ErrorState(
                     message = (state as? HomeUiState.Error)?.message ?: "",
                     backdrop = refreshBackdrop,
-                ) { vm.refresh(sessionId) }
+                ) { vm.refresh(sessionId, forceAll = true) }
 
                 else -> {
                     val current = state as? HomeUiState.Content ?: return@Crossfade
@@ -918,52 +909,36 @@ fun HomeScreen(
                         }
                         val gridState = gridStates[selected]
                         val pageOverscroll = rememberCouiOverscrollEffect()
-                        val appContext = LocalContext.current
-
-                        val latestVisible by rememberUpdatedState(visible)
-                        LaunchedEffect(gridState, selected, activeCategory, waterfallQuality) {
-                            val enqueuedUrls = HashSet<String>(96)
-                            val activePreloads = ArrayDeque<Pair<Int, Disposable>>(24)
-                            snapshotFlow {
-                                val visibleInfo = gridState.layoutInfo.visibleItemsInfo
-                                val first = visibleInfo.firstOrNull()?.index ?: 0
-                                val last = visibleInfo.lastOrNull()?.index ?: 0
-                                first to last
-                            }
-                                .distinctUntilChanged()
-                                .collectLatest { (firstIndex, lastIndex) ->
-                                    while (activePreloads.isNotEmpty() && activePreloads.first().first < firstIndex - 2) {
-                                        activePreloads.removeFirst().second.dispose()
-                                    }
-                                    val list = latestVisible
-                                    if (list.isEmpty()) return@collectLatest
-                                    // Wait briefly through peak fling velocity so stale HTTP/decode
-                                    // requests don't saturate OkHttp/Coil ahead of scrolled-past rows.
-                                    delay(100L)
-                                    if (enqueuedUrls.size > 240) enqueuedUrls.clear()
-                                    val start = lastIndex.coerceAtLeast(0)
-                                    val end = (lastIndex + 7).coerceAtMost(list.size)
-                                    if (start >= end) return@collectLatest
-                                    val loader = appContext.imageLoader
-                                    val maxDecode = waterfallMaxDecodeSizePx(waterfallQuality)
-                                    for (i in start until end) {
-                                        val item = list[i]
-                                        if (item.thumbUrl.isBlank() && item.fullUrl.isBlank()) continue
-                                        val url = resolveWaterfallThumbUrl(item.thumbUrl, item.fullUrl, waterfallQuality)
-                                        if (url.isBlank() || !enqueuedUrls.add(url)) continue
-                                        val reqBuilder = ImageRequest.Builder(appContext)
-                                            .data(url)
-                                            .allowRgb565(waterfallQuality != ImageQuality.ORIGINAL)
-                                            .precision(Precision.INEXACT)
-                                        if (maxDecode > 0) reqBuilder.size(Size(maxDecode, maxDecode))
-                                        val disposable = loader.enqueue(reqBuilder.build())
-                                        activePreloads.addLast(i to disposable)
-                                    }
-                                }
+                        val showLoginHint = !needsLogin && (sessionId == null || current.feed.isFallback) &&
+                            selected <= HOME_SECTION_RANKING
+                        val showPixivision = selected == HOME_SECTION_RECOMMEND && current.feed.pixivision.isNotEmpty()
+                        val showRankingDate = selected == HOME_SECTION_RANKING && rankingDate != null
+                        WaterfallImagePrefetch(
+                            gridState = gridState,
+                            items = visible,
+                            quality = waterfallQuality,
+                            contentFilter = contentFilter,
+                            headerCount = 1 + (if (showLoginHint) 1 else 0) + (if (showPixivision) 2 else 0) +
+                                (if (showRankingDate) 1 else 0),
+                            ahead = 7,
+                            debounceMillis = 100L,
+                            enabled = selected == section && !needsLogin,
+                        )
+                        val tabError = when {
+                            selected == HOME_SECTION_RANKING && (rankingTab != 0 || rankingDate != null) &&
+                                activeRankingKey !in rankingBuckets -> rankingErrors[activeRankingKey]
+                            selected == HOME_SECTION_BOOKMARKS && bmFeed == null -> bookmarkErrors[bookmarkPrivate]
+                            else -> null
                         }
-
-                        LaunchedEffect(gridState, selected, activeCategory, rankingDate, isLoadingMore, isEnd, hasLoadError, needsLogin) {
-                            if (needsLogin || isEnd || isLoadingMore || hasLoadError) return@LaunchedEffect
+                        // Headers and the footer keep the grid non-empty even when every result was filtered.
+                        var automaticPages by remember(bucket, rankingDate, sessionId, visible.size, refreshing) {
+                            mutableIntStateOf(0)
+                        }
+                        val manualMore = automaticPages >= 3 && !isEnd && !isLoadingMore && tabError == null && !needsLogin
+                        val canAutoPage = selected == section && !needsLogin && !isEnd && !isLoadingMore &&
+                            !hasLoadError && tabError == null && !manualMore && !refreshing
+                        LaunchedEffect(gridState, selected, activeCategory, rankingDate, canAutoPage, visible.size, sessionId) {
+                            if (!canAutoPage) return@LaunchedEffect
                             snapshotFlow {
                                 val info = gridState.layoutInfo
                                 val total = info.totalItemsCount
@@ -973,6 +948,7 @@ fun HomeScreen(
                                 .distinctUntilChanged()
                                 .filter { it }
                                 .collect {
+                                    automaticPages++
                                     if (selected == HOME_SECTION_RANKING) {
                                         vm.loadMoreRanking(rankingTab, rankingDate)
                                     } else {
@@ -1003,9 +979,7 @@ fun HomeScreen(
                                 Spacer(Modifier.fillMaxWidth().height(1.dp))
                             }
 
-                            if (!needsLogin && (sessionId == null || current.feed.isFallback) &&
-                                selected <= HOME_SECTION_RANKING
-                            ) {
+                            if (showLoginHint) {
                                 item(span = StaggeredGridItemSpan.FullLine, key = "login-hint") {
                                     CenteredReadableBox {
                                         Group {
@@ -1030,7 +1004,7 @@ fun HomeScreen(
                                 }
                             }
 
-                            if (selected == HOME_SECTION_RECOMMEND && current.feed.pixivision.isNotEmpty()) {
+                            if (showPixivision) {
                                 item(span = StaggeredGridItemSpan.FullLine, key = "pixivision-header") {
                                     SectionHeader(text = stringResource(R.string.home_section_pixivision))
                                 }
@@ -1110,11 +1084,6 @@ fun HomeScreen(
                                     )
                                 }
                             } else if (visible.isEmpty() && !isLoadingMore) {
-                                val tabError = when {
-                                    selected == HOME_SECTION_RANKING && (rankingTab != 0 || rankingDate != null) -> rankingErrors[activeRankingKey]
-                                    selected == HOME_SECTION_BOOKMARKS -> bookmarkErrors[bookmarkPrivate]
-                                    else -> null
-                                }
                                 item(span = StaggeredGridItemSpan.FullLine, key = "empty-$selected-$activeCategory") {
                                     if (tabError != null) {
                                         RetryErrorState(
@@ -1214,6 +1183,10 @@ fun HomeScreen(
                                         backdrop = staticBackdrop,
                                         fillScreen = false,
                                     )
+                                } else if (manualMore) {
+                                    Item(onClick = touchAction { automaticPages = 0 }) {
+                                        Text(text = stringResource(R.string.search_load_more), kind = CouiTextKind.ItemTitle)
+                                    }
                                 } else {
                                     Box(
                                         Modifier
@@ -1249,7 +1222,7 @@ fun HomeScreen(
                         titleColor = colors.title,
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
-                    if (!refreshing && pendingRefreshFeed != null && section == 0) {
+                    if (HOME_SECTION_RECOMMEND !in refreshingSections && pendingRefreshFeed != null && section == 0) {
                         GlowSurface(
                             backdrop = refreshBackdrop,
                             dark = dark,
@@ -1455,7 +1428,8 @@ private fun HomeTopBarSurface(
                 }.motionBar(top = true, role = BarRole.Surface) { alphaState.value * 1.35f < 1f },
             )
             Spacer(Modifier.weight(1f))
-            Box(Modifier.motionBar(top = true, role = BarRole.Capsule)) {
+            val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+            Box(Modifier.motionBar(top = true, role = BarRole.Capsule).then(menuBounds.anchorModifier)) {
                 CircleTopBarButton(
                     icon = CouiIcons.Filled.More,
                     contentDescription = stringResource(R.string.search_menu_category_header),
@@ -1473,7 +1447,7 @@ private fun HomeTopBarSurface(
                     showSelectionCheckmark = true,
                     headerText = menuHeaderText,
                     headerTextAlign = TextAlign.Start,
-                    modifier = Modifier.widthIn(min = 168.dp),
+                    modifier = menuBounds.menuModifier(minWidth = 168.dp),
                     offset = DpOffset(0.dp, 8.dp),
                     items = categoryItems,
                     onItemClick = touchSelection { item ->

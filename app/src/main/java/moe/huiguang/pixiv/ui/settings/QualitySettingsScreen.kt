@@ -34,6 +34,7 @@ import kotlin.math.roundToInt
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.data.store.SettingsStore
+import moe.huiguang.pixiv.design.components.MenuSettingItem
 
 /** Secondary settings page for thumbnail, detail, viewer image quality, and manga preload depth. */
 @Composable
@@ -69,7 +70,7 @@ fun QualitySettingsScreen(
             MenuSettingItem(
                 title = stringResource(title),
                 summary = stringResource(summary),
-                valueText = options.first { it.first == selected }.second,
+                valueText = options.firstOrNull { it.first == selected }?.second.orEmpty(),
                 items = options.map { (tier, label) ->
                     CouiMenuItem(value = tier, text = label, selected = tier == selected)
                 },
@@ -129,7 +130,7 @@ fun QualitySettingsScreen(
                     )
                     Text(
                         text = valueLabel,
-                        kind = CouiTextKind.ItemSummary,
+                        kind = CouiTextKind.ItemValue,
                         color = if (roundedPreload == 0) colors.summary else colors.accent,
                     )
                 }

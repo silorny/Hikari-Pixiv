@@ -7,8 +7,11 @@ package moe.huiguang.pixiv.ui.fanbox
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -47,6 +51,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.dialog.CouiDialogAction
@@ -70,6 +75,7 @@ import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.CenteredReadableBox
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.CircleTopBarButton
 import moe.huiguang.pixiv.design.components.LazyListFastScrollerOverlay
 import moe.huiguang.pixiv.design.components.SwipeRevealRow
@@ -81,12 +87,15 @@ import moe.huiguang.pixiv.design.components.touchAction
 import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.ui.common.SecondaryTopBar
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.smoothScrollListToTop
 import moe.huiguang.pixiv.ui.history.HistoryControls
 import moe.huiguang.pixiv.ui.history.HistoryDateBucket
 import moe.huiguang.pixiv.ui.history.HistoryFilterOption
+import moe.huiguang.pixiv.ui.history.HistoryFoldToggleCard
 import moe.huiguang.pixiv.ui.history.HistoryListItem
 import moe.huiguang.pixiv.ui.history.HistoryPanel
+import moe.huiguang.pixiv.ui.history.HistorySession
 import moe.huiguang.pixiv.ui.history.buildHistoryTimeline
 import moe.huiguang.pixiv.ui.history.formatHistoryBucketLabel
 import moe.huiguang.pixiv.ui.history.rememberPanelLift
@@ -113,11 +122,17 @@ fun FanboxHistoryScreen(
     val windowBackdrop = rememberCouiWindowBackdrop()
     val scope = rememberCoroutineScope()
     val state by settings.state.collectAsState()
+    val session = viewModel { HistorySession(state.fanboxHistory) }
+    LaunchedEffect(state.fanboxHistory) { session.sync(state.fanboxHistory) }
     var confirmClear by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var panel by rememberSaveable { mutableStateOf<HistoryPanel?>(null) }
     var filterMask by rememberSaveable { mutableIntStateOf(0) }
     var sortAscending by rememberSaveable { mutableStateOf(false) }
+    var showOverflowHistory by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.browseHistoryLimit) {
+        showOverflowHistory = false
+    }
     val filterLift = rememberPanelLift(panel == HistoryPanel.FILTER)
     val search = rememberTextFieldState()
     val query = search.text.toString()
@@ -136,6 +151,12 @@ fun FanboxHistoryScreen(
     fun resetScroll() {
         swipeController.close()
         listState.requestScrollToItem(0)
+    }
+
+    fun refreshHistory() {
+        filterMask = 0
+        session.sync(state.fanboxHistory, includeNew = true)
+        resetScroll()
     }
 
     LaunchedEffect(search) {
@@ -188,9 +209,10 @@ fun FanboxHistoryScreen(
         )
     }
 
-    val entries = remember(state.fanboxHistory, filterMask, query, sortAscending, state.fanboxHideR18) {
+    val activeCap = state.browseHistoryLimit.maxEntries?.takeIf { it > 0 }
+    val filteredBase = remember(session.entries, filterMask, query, state.fanboxHideR18) {
         val term = query.trim()
-        val filtered = state.fanboxHistory.filter { entry ->
+        session.entries.filter { entry ->
             if (state.fanboxHideR18 && entry.xRestrict > 0) return@filter false
             val bit = if (entry.kind == HistoryEntry.KIND_FANBOX_CREATOR) FILTER_BIT_CREATOR else FILTER_BIT_POST
             if (filterMask != 0 && (filterMask and bit) == 0) return@filter false
@@ -199,7 +221,19 @@ fun FanboxHistoryScreen(
                 entry.userName.contains(term, ignoreCase = true) ||
                 entry.pid.contains(term, ignoreCase = true)
         }
-        sortHistoryEntries(filtered, ascending = sortAscending)
+    }
+    val foldedCount = if (query.isBlank() && activeCap != null && filteredBase.size > activeCap) {
+        filteredBase.size - activeCap
+    } else {
+        0
+    }
+    val entries = remember(filteredBase, activeCap, query, showOverflowHistory, sortAscending) {
+        val visible = if (query.isBlank() && activeCap != null && !showOverflowHistory && filteredBase.size > activeCap) {
+            filteredBase.take(activeCap)
+        } else {
+            filteredBase
+        }
+        sortHistoryEntries(visible, ascending = sortAscending)
     }
     val timeline = remember(entries, zoneId) {
         buildHistoryTimeline(entries = entries, nowMillis = System.currentTimeMillis(), zoneId = zoneId)
@@ -250,7 +284,7 @@ fun FanboxHistoryScreen(
                         ) {
                             Text(
                                 text = stringResource(
-                                    if (state.fanboxHistory.isEmpty()) R.string.fanbox_history_empty
+                                    if (session.entries.isEmpty()) R.string.fanbox_history_empty
                                     else R.string.history_no_match,
                                 ),
                                 kind = CouiTextKind.ItemSummary,
@@ -323,6 +357,19 @@ fun FanboxHistoryScreen(
                             }
                         }
                     }
+                    if (foldedCount > 0 && activeCap != null) {
+                        item(key = "folded-toggle") {
+                            CenteredReadableBox {
+                                HistoryFoldToggleCard(
+                                    foldedCount = foldedCount,
+                                    cap = activeCap,
+                                    expanded = showOverflowHistory,
+                                    dark = dark,
+                                    onClick = { showOverflowHistory = !showOverflowHistory },
+                                )
+                            }
+                        }
+                    }
                     item(key = "bottom-spacer") {
                         Spacer(Modifier.height(8.dp + 68.dp * filterLift.value.coerceIn(0f, 1f)))
                     }
@@ -368,11 +415,7 @@ fun FanboxHistoryScreen(
             search = search,
             showTop = state.bottomBarScrollToTop && scrollTopActive && !autoScrollingToTop,
             onTop = ::scrollToTop,
-            onRefresh = {
-                swipeController.close()
-                filterMask = 0
-                resetScroll()
-            },
+            onRefresh = ::refreshHistory,
             leftHanded = state.leftHanded,
             dark = effectDark,
             filterOptions = filterOptions,
@@ -384,7 +427,8 @@ fun FanboxHistoryScreen(
             backdrop = backdrop,
             onBack = onBack,
             trailing = {
-                Box {
+                val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+                Box(menuBounds.anchorModifier) {
                     CircleTopBarButton(
                         icon = CouiIcons.Filled.More,
                         contentDescription = stringResource(R.string.search_filter_menu),
@@ -399,7 +443,7 @@ fun FanboxHistoryScreen(
                         showSelectionCheckmark = false,
                         headerText = stringResource(R.string.search_menu_sort_header),
                         headerTextAlign = TextAlign.Start,
-                        modifier = Modifier.widthIn(min = 168.dp),
+                        modifier = menuBounds.menuModifier(minWidth = 168.dp),
                         offset = DpOffset(0.dp, 8.dp),
                         items = listOf(
                             CouiMenuItem(
@@ -425,11 +469,7 @@ fun FanboxHistoryScreen(
                                     sortAscending = !sortAscending
                                     resetScroll()
                                 }
-                                100 -> {
-                                    swipeController.close()
-                                    filterMask = 0
-                                    resetScroll()
-                                }
+                                100 -> refreshHistory()
                                 101 -> confirmClear = true
                             }
                         },
@@ -444,6 +484,7 @@ fun FanboxHistoryScreen(
         onDismissRequest = { confirmClear = false },
         title = stringResource(R.string.history_clear),
         message = stringResource(R.string.fanbox_history_clear_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = if (windowBackdrop != null) CouiDialogDefaults.material(dark) else null,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(

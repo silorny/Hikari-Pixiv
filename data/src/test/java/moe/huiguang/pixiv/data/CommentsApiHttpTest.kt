@@ -13,6 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
@@ -177,7 +178,7 @@ class CommentsApiHttpTest {
     }
 
     @Test
-    fun `stamp catalogue keeps server order and filters duplicate IDs malformed rows and external hosts`() = withApi({
+    fun `stamp catalogue keeps server order filters invalid rows and caches valid responses`() = withApi({
         it.reply("""{"stamps":[
             {"stamp_id":304,"stamp_url":"https://s.pximg.net/304.jpg"},
             {"stamp_id":304,"stamp_url":"https://s.pximg.net/304-alt.jpg"},
@@ -186,11 +187,59 @@ class CommentsApiHttpTest {
             {"stamp_id":"301","stamp_url":"https://i.pximg.net/301.png"}
         ]}""")
     }) { api ->
-        assertEquals(listOf(
+        val expected = listOf(
             CommentStamp(304, "https://s.pximg.net/304.jpg"),
             CommentStamp(301, "https://i.pximg.net/301.png"),
-        ), api.commentStamps())
+        )
+        assertEquals(expected, api.commentStamps())
+        assertEquals(expected, api.commentStamps())
         assertEquals(listOf("GET /v1/stamps"), requests)
+    }
+
+    @Test
+    fun `comment emoji and stamp catalogs persist across PixivApi instances`() {
+        val tempFile = File.createTempFile("comment_assets_cache_test", ".json")
+        tempFile.deleteOnExit()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { exchange ->
+                requests += "${exchange.requestMethod} ${exchange.requestURI}"
+                exchange.use {
+                    if (it.requestURI.path == "/v1/stamps") {
+                        it.reply("""{"stamps":[{"stamp_id":304,"stamp_url":"https://s.pximg.net/common/images/stamp/304.png"}]}""")
+                    } else {
+                        it.reply("""{"emoji_definitions":[{"slug":"(normal)","image_url_medium":"https://s.pximg.net/common/images/emoji/101.png"}]}""")
+                    }
+                }
+            }
+            start()
+        }
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val first = PixivApi(
+                baseUrl = base, appApiBaseUrl = base, cookieProvider = { null },
+                oauthTokenProvider = { "token" }, oauthRefreshTokenProvider = { null },
+                oauthExpiresAtProvider = { Long.MAX_VALUE }, oauthUserIdProvider = { "7" },
+                clockMillis = { 1_765_324_800_000L }, commentAssetsCacheFile = tempFile,
+            )
+            runBlocking {
+                assertEquals(1, first.commentStamps().size)
+                assertEquals(1, first.commentEmojis().size)
+            }
+            val second = PixivApi(
+                baseUrl = base, appApiBaseUrl = base, cookieProvider = { null },
+                oauthTokenProvider = { "token" }, oauthRefreshTokenProvider = { null },
+                oauthExpiresAtProvider = { Long.MAX_VALUE }, oauthUserIdProvider = { "7" },
+                clockMillis = { 1_765_324_801_000L }, commentAssetsCacheFile = tempFile,
+            )
+            runBlocking {
+                assertEquals(listOf(CommentStamp(304, "https://s.pximg.net/common/images/stamp/304.png")), second.commentStamps())
+                assertEquals(listOf(CommentEmoji("(normal)", "https://s.pximg.net/common/images/emoji/101.png")), second.commentEmojis())
+            }
+            assertEquals(listOf("GET /v1/stamps", "GET /v1/emoji"), requests)
+        } finally {
+            server.stop(0)
+            tempFile.delete()
+        }
     }
 
     @Test

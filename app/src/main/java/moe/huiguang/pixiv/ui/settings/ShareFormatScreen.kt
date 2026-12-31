@@ -7,6 +7,7 @@ package moe.huiguang.pixiv.ui.settings
 
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import moe.huiguang.pixiv.design.components.movingHeader
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +89,7 @@ import moe.huiguang.pixiv.design.components.TagButton
 import moe.huiguang.pixiv.design.components.isDarkBackdrop
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.design.shape.g2CornerMask
+import moe.huiguang.pixiv.ui.common.LocalShowSecondaryBackButton
 
 private val ShareCardShape = CachedCouiShape(20.dp, 3f)
 
@@ -368,6 +370,7 @@ fun ShareFormatScreen(
         visible = confirmReset,
         onDismissRequest = { confirmReset = false },
         title = stringResource(R.string.share_format_reset_title),
+        placement = rememberAdaptiveDialogPlacement(),
         message = stringResource(
             when (tab) {
                 0 -> R.string.share_format_reset_work_message
@@ -449,14 +452,16 @@ private fun ShareFormatTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CircleTopBarButton(
-                icon = CouiIcons.Filled.Back,
-                contentDescription = stringResource(R.string.action_back),
-                onClick = onBack,
-                backdrop = backdrop,
-                dark = dark,
-                blurRadius = 20f,
-            )
+            if (LocalShowSecondaryBackButton.current) {
+                CircleTopBarButton(
+                    icon = CouiIcons.Filled.Back,
+                    contentDescription = stringResource(R.string.action_back),
+                    onClick = onBack,
+                    backdrop = backdrop,
+                    dark = dark,
+                    blurRadius = 20f,
+                )
+            }
             Box(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.Center,

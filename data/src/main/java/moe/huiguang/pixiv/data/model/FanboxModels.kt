@@ -6,6 +6,7 @@
 package moe.huiguang.pixiv.data.model
 
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.net.URLDecoder
 import java.util.Locale
 
 data class FanboxCreator(
@@ -211,11 +212,23 @@ fun parseFanboxUrl(rawUrl: String): FanboxLinkTarget? {
         if (!FANBOX_CREATOR_ID_REGEX.matches(creatorId)) return null
         return when (segments.size) {
             1 -> FanboxLinkTarget.Creator(creatorId)
-            3 -> {
-                if (segments[1] != "posts") return null
-                val postId = segments[2]
-                if (!FANBOX_POST_ID_REGEX.matches(postId)) return null
-                FanboxLinkTarget.Post(postId = postId, creatorId = creatorId)
+            2 -> if (segments[1] == "plans" || segments[1] == "posts") {
+                FanboxLinkTarget.Creator(creatorId)
+            } else {
+                null
+            }
+            3 -> when (segments[1]) {
+                "posts" -> {
+                    val postId = segments[2]
+                    if (!FANBOX_POST_ID_REGEX.matches(postId)) return null
+                    FanboxLinkTarget.Post(postId = postId, creatorId = creatorId)
+                }
+                "plans" -> {
+                    val planId = segments[2]
+                    if (!FANBOX_POST_ID_REGEX.matches(planId)) return null
+                    FanboxLinkTarget.Creator(creatorId)
+                }
+                else -> null
             }
             else -> null
         }
@@ -228,15 +241,157 @@ fun parseFanboxUrl(rawUrl: String): FanboxLinkTarget? {
         if (!FANBOX_CREATOR_ID_REGEX.matches(sub)) return null
         return when (segments.size) {
             0 -> FanboxLinkTarget.Creator(sub)
-            2 -> {
-                if (segments[0] != "posts") return null
-                val postId = segments[1]
-                if (!FANBOX_POST_ID_REGEX.matches(postId)) return null
-                FanboxLinkTarget.Post(postId = postId, creatorId = sub)
+            1 -> if (segments[0] == "plans" || segments[0] == "posts") {
+                FanboxLinkTarget.Creator(sub)
+            } else {
+                null
+            }
+            2 -> when (segments[0]) {
+                "posts" -> {
+                    val postId = segments[1]
+                    if (!FANBOX_POST_ID_REGEX.matches(postId)) return null
+                    FanboxLinkTarget.Post(postId = postId, creatorId = sub)
+                }
+                "plans" -> {
+                    val planId = segments[1]
+                    if (!FANBOX_POST_ID_REGEX.matches(planId)) return null
+                    FanboxLinkTarget.Creator(sub)
+                }
+                else -> null
             }
             else -> null
         }
     }
 
     return null
+}
+
+data class FanboxCaptionLink(
+    val target: FanboxLinkTarget,
+    val url: String,
+    val label: String = "",
+) {
+    val dedupKey: String
+        get() = when (target) {
+            is FanboxLinkTarget.Creator -> "creator:${target.creatorId.lowercase(Locale.ROOT)}"
+            is FanboxLinkTarget.Post -> "post:${target.postId}"
+        }
+}
+
+private val FANBOX_HTML_ANCHOR = Regex(
+    """<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*?>(.*?)</a>""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+)
+private val FANBOX_BARE_URL = Regex("""https?://[^\s<>"'\]」】』）\u3000]+""", RegexOption.IGNORE_CASE)
+private val FANBOX_HTML_TAGS = Regex("<[^>]+>")
+private val FANBOX_HTTP_HOST = Regex("""(?i)^https?://(?:(?:www|touch)\.)?pixiv\.net(?:/|\?|$)""")
+
+private fun decodeFanboxEntities(raw: String): String = raw
+    .replace("&nbsp;", " ")
+    .replace("&amp;", "&")
+    .replace("&lt;", "<")
+    .replace("&gt;", ">")
+    .replace("&quot;", "\"")
+    .replace("&#39;", "'")
+    .replace("&apos;", "'")
+
+private fun unwrapFanboxPixivJump(raw: String): String {
+    val trimmed = raw.trim()
+    val jumpIdx = trimmed.indexOf("jump.php?", ignoreCase = true)
+    if (jumpIdx < 0) return trimmed
+    val prefix = trimmed.substring(0, jumpIdx)
+    val isPixivJump = prefix.isEmpty() || prefix == "/" || FANBOX_HTTP_HOST.containsMatchIn(prefix)
+    if (!isPixivJump) return trimmed
+    val query = trimmed.substring(jumpIdx + "jump.php?".length)
+    val encoded = if (query.startsWith("url=", ignoreCase = true)) {
+        query.substringAfter('=').substringBefore('&')
+    } else {
+        query.split('&').firstOrNull { it.startsWith("url=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?: query.substringBefore('&')
+    }
+    if (encoded.isBlank()) return trimmed
+    return runCatching { URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8") }
+        .getOrDefault(trimmed)
+}
+
+private fun trimFanboxTrailingPunctuation(url: String): String {
+    var end = url.length
+    while (end > 0) {
+        val ch = url[end - 1]
+        if (ch == '.' || ch == ',' || ch == ';' || ch == ':' || ch == '!' || ch == '?' ||
+            ch == '。' || ch == '、' || ch == '；' || ch == '：' || ch == '！' || ch == '？'
+        ) {
+            end--
+        } else if (ch == ')') {
+            val openCount = url.substring(0, end).count { it == '(' }
+            val closeCount = url.substring(0, end).count { it == ')' }
+            if (closeCount > openCount) end-- else break
+        } else {
+            break
+        }
+    }
+    return url.substring(0, end)
+}
+
+/**
+ * Extracts unique FANBOX creator and post links from an artwork/novel HTML description,
+ * unwrapping Pixiv `jump.php?url=...` redirects and preserving source order.
+ */
+fun parseFanboxLinksFromHtml(rawHtml: String): List<FanboxCaptionLink> {
+    if (rawHtml.isBlank()) return emptyList()
+    val found = LinkedHashMap<String, FanboxCaptionLink>()
+
+    fun record(rawUrl: String, label: String) {
+        val unwrapped = unwrapFanboxPixivJump(decodeFanboxEntities(rawUrl)).trim()
+        val cleanUrl = trimFanboxTrailingPunctuation(unwrapped)
+        val target = parseFanboxUrl(cleanUrl) ?: return
+        val cleanLabel = decodeFanboxEntities(FANBOX_HTML_TAGS.replace(label, " "))
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .takeUnless { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+            .orEmpty()
+        val entry = FanboxCaptionLink(target = target, url = cleanUrl, label = cleanLabel)
+        val existing = found[entry.dedupKey]
+        if (existing == null) {
+            found[entry.dedupKey] = entry
+        } else if (existing.label.isBlank() && entry.label.isNotBlank()) {
+            found[entry.dedupKey] = existing.copy(label = entry.label)
+        }
+    }
+
+    FANBOX_HTML_ANCHOR.findAll(rawHtml).forEach { match ->
+        record(match.groupValues[1], match.groupValues[2])
+    }
+    val plain = FANBOX_HTML_ANCHOR.replace(rawHtml, " ")
+    FANBOX_BARE_URL.findAll(plain).forEach { match ->
+        record(match.value, "")
+    }
+    return found.values.toList()
+}
+
+/**
+ * Extracts unique FANBOX creator and post links from an author profile.
+ */
+fun extractFanboxLinksFromProfile(
+    comment: String,
+    webpage: String?,
+    socialLinks: List<String>,
+): List<FanboxCaptionLink> {
+    val found = LinkedHashMap<String, FanboxCaptionLink>()
+
+    fun record(rawUrl: String?) {
+        val raw = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val cleanUrl = trimFanboxTrailingPunctuation(unwrapFanboxPixivJump(raw))
+        val target = parseFanboxUrl(cleanUrl) ?: return
+        val entry = FanboxCaptionLink(target = target, url = cleanUrl)
+        found.putIfAbsent(entry.dedupKey, entry)
+    }
+
+    record(webpage)
+    socialLinks.forEach(::record)
+    if (comment.isNotBlank()) {
+        FANBOX_BARE_URL.findAll(comment).forEach { match -> record(match.value) }
+    }
+    return found.values.toList()
 }

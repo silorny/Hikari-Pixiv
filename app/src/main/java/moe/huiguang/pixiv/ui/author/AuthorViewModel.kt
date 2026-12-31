@@ -14,12 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import moe.huiguang.pixiv.data.model.FanboxCreator
 import moe.huiguang.pixiv.data.model.HistoryEntry
 import moe.huiguang.pixiv.data.model.SearchCategory
 import moe.huiguang.pixiv.data.model.SearchItem
 import moe.huiguang.pixiv.data.model.UserProfile
-import moe.huiguang.pixiv.data.net.FanboxApi
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.repo.EngagementRepository
 import moe.huiguang.pixiv.data.store.SettingsStore
@@ -41,7 +39,6 @@ internal data class AuthorUiState(
     val profile: UserProfile? = null,
     val bookmarksCount: Int? = null,
     val profileError: String? = null,
-    val fanboxCreator: FanboxCreator? = null,
     val categories: List<AuthorCategoryState> = List(3) { AuthorCategoryState() },
 )
 
@@ -54,7 +51,7 @@ internal class AuthorViewModel(
     private val api: PixivApi,
     private val engagement: EngagementRepository,
     private val settings: SettingsStore,
-    private val fanboxApi: FanboxApi? = null,
+    private val fromComments: Boolean,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AuthorUiState())
@@ -147,19 +144,7 @@ internal class AuthorViewModel(
                 .onSuccess { loaded ->
                     if (loaded != null) {
                         engagement.syncFollow(userId, loaded.isFollowed)
-                        if (recordHistory) {
-                            settings.addHistory(
-                                HistoryEntry(
-                                    pid = loaded.id,
-                                    kind = HistoryEntry.KIND_AUTHOR,
-                                    title = loaded.name,
-                                    thumbUrl = loaded.avatarUrl,
-                                    at = System.currentTimeMillis(),
-                                    userName = loaded.name,
-                                    illustType = -1,
-                                ),
-                            )
-                        }
+                        if (recordHistory) settings.recordAuthorVisit(loaded, fromComments)
                         _uiState.update { it.copy(profile = loaded, profileError = null) }
                     } else {
                         _uiState.update { state ->
@@ -184,20 +169,6 @@ internal class AuthorViewModel(
                 _uiState.update { it.copy(bookmarksCount = total) }
             }
         }
-        if (fanboxApi != null) {
-            viewModelScope.launch {
-                val creator = try {
-                    fanboxApi.creatorByUserId(userId)
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (_: Throwable) {
-                    null
-                }
-                if (creator != null) {
-                    _uiState.update { it.copy(fanboxCreator = creator) }
-                }
-            }
-        }
     }
 
     private inline fun updateCategory(index: Int, transform: (AuthorCategoryState) -> AuthorCategoryState) {
@@ -207,4 +178,19 @@ internal class AuthorViewModel(
             state.copy(categories = updated)
         }
     }
+}
+
+internal fun SettingsStore.recordAuthorVisit(profile: UserProfile, fromComments: Boolean) {
+    if (fromComments) return
+    addHistory(
+        HistoryEntry(
+            pid = profile.id,
+            kind = HistoryEntry.KIND_AUTHOR,
+            title = profile.name,
+            thumbUrl = profile.avatarUrl,
+            at = System.currentTimeMillis(),
+            userName = profile.name,
+            illustType = -1,
+        ),
+    )
 }

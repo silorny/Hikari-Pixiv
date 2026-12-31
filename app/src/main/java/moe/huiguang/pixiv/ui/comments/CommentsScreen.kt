@@ -71,6 +71,7 @@ import moe.huiguang.pixiv.data.net.TranslationConfig
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.CenteredReadableBox
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.PrimaryButton
 import moe.huiguang.pixiv.design.components.RetryErrorState
 import moe.huiguang.pixiv.design.components.SecondaryButton
@@ -106,6 +107,8 @@ internal fun CommentsScreen(
             fetchStamps = api::commentStamps,
             fetchEmojis = api::commentEmojis,
             fetchTotalCount = { api.commentTotalCount(workId, novel) },
+            initialEmojis = api.peekCachedCommentEmojis(),
+            initialStamps = api.peekCachedCommentStamps(),
             post = { text, parent, account, stampId ->
                 api.addComment(workId, text, novel, parent, expectedUserId = account, stampId = stampId)
             },
@@ -325,6 +328,7 @@ private fun CommentDialogs(pending: CommentConfirmation?, confirm: () -> Unit, d
         onDismissRequest = dismiss,
         title = stringResource(R.string.comments_confirm_delete),
         message = stringResource(R.string.comments_delete_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = material,
         backdrop = backdrop,
         confirmAction = CouiDialogAction(
@@ -340,6 +344,7 @@ private fun CommentDialogs(pending: CommentConfirmation?, confirm: () -> Unit, d
         onDismissRequest = dismiss,
         title = stringResource(R.string.comments_check_send),
         message = stringResource(R.string.comments_send_uncertain),
+        placement = rememberAdaptiveDialogPlacement(),
         material = material,
         backdrop = backdrop,
         confirmAction = CouiDialogAction(text = stringResource(R.string.comments_resend), onClick = touchAction(HapticFeedbackType.Confirm, confirm)),

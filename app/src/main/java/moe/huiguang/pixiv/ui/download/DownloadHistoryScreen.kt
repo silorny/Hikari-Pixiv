@@ -55,7 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -100,6 +100,7 @@ import moe.huiguang.pixiv.data.store.ContentFilter
 import moe.huiguang.pixiv.data.store.ImageQuality
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.CenteredReadableBox
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.CircleTopBarButton
 import moe.huiguang.pixiv.design.components.FloatingSegmentedControl
 import moe.huiguang.pixiv.design.components.NextChevron
@@ -114,6 +115,7 @@ import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.design.rememberIsLandscapeSplit
 import moe.huiguang.pixiv.ui.common.SecondaryTopBar
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.smoothScrollListToTop
 import moe.huiguang.pixiv.ui.common.workMeta
 import java.util.Locale
@@ -405,16 +407,6 @@ internal fun DownloadHistoryContent(
         }
     }
 
-    val spinRotation by rememberInfiniteTransition(label = "syncSpin").animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "syncAngle",
-    )
-
     Box(
         Modifier
             .fillMaxSize()
@@ -593,6 +585,7 @@ internal fun DownloadHistoryContent(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         WorkRowBody(
+                                            isNovel = entry.kind == HistoryEntry.KIND_NOVEL,
                                             thumbUrl = entry.thumbUrl,
                                             title = entry.title,
                                             author = entry.userName,
@@ -795,6 +788,18 @@ internal fun DownloadHistoryContent(
                     Spacer(Modifier.width(8.dp))
                 }
                 if (onSyncIncremental != null) {
+                    val syncModifier = if (syncing) {
+                        val rotation = rememberInfiniteTransition(label = "syncSpin").animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 900, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart,
+                            ),
+                            label = "syncAngle",
+                        )
+                        Modifier.graphicsLayer { rotationZ = -rotation.value }
+                    } else Modifier
                     CircleTopBarButton(
                         icon = LucideThin.RotateCcw,
                         contentDescription = stringResource(R.string.download_sync_action),
@@ -803,11 +808,12 @@ internal fun DownloadHistoryContent(
                         dark = dark,
                         blurRadius = 20f,
                         enabled = !syncing,
-                        modifier = if (syncing) Modifier.rotate(-spinRotation) else Modifier,
+                        modifier = syncModifier,
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                Box {
+                val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+                Box(menuBounds.anchorModifier) {
                     CircleTopBarButton(
                         icon = CouiIcons.Filled.More,
                         contentDescription = stringResource(R.string.action_more),
@@ -820,7 +826,7 @@ internal fun DownloadHistoryContent(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                         showSelectionCheckmark = true,
-                        modifier = Modifier.widthIn(min = 188.dp),
+                        modifier = menuBounds.menuModifier(minWidth = 188.dp),
                         offset = DpOffset(0.dp, 8.dp),
                         items = buildList {
                             add(CouiMenuItem(value = 0, text = filterLabels[0], selected = filter == 0))
@@ -878,6 +884,7 @@ internal fun DownloadHistoryContent(
         onDismissRequest = { confirmClear = false },
         title = stringResource(R.string.download_history_clear),
         message = stringResource(R.string.download_history_clear_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
@@ -901,6 +908,7 @@ internal fun DownloadHistoryContent(
         onDismissRequest = { tamperedRecord = null },
         title = stringResource(R.string.download_tampered_dialog_title),
         message = stringResource(R.string.download_tampered_dialog_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
@@ -930,6 +938,7 @@ internal fun DownloadHistoryContent(
         visible = activeVerifyFile != null,
         onDismissRequest = { confirmVerifyFile = null },
         title = stringResource(R.string.download_verify_dialog_title),
+        placement = rememberAdaptiveDialogPlacement(),
         message = activeVerifyFile?.let { f ->
             stringResource(
                 R.string.download_verify_dialog_message,

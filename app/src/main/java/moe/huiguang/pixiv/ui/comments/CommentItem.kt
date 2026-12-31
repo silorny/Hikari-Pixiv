@@ -307,6 +307,8 @@ private fun RootCommentContent(
                 url = comment.stampUrl,
                 contentDescription = stringResource(R.string.comments_stamp),
                 contentScale = ContentScale.Fit,
+                maxDecodeSizePx = COMMENT_STAMP_DECODE_PX,
+                cacheKey = commentStampCacheKey(comment.stampUrl),
                 modifier = Modifier.size(104.dp).clip(RootStampShape),
             )
         } else if (comment.stampId != null) {
@@ -477,6 +479,8 @@ private fun NestedReplyCard(
                     url = reply.stampUrl,
                     contentDescription = stringResource(R.string.comments_stamp),
                     contentScale = ContentScale.Fit,
+                    maxDecodeSizePx = COMMENT_STAMP_DECODE_PX,
+                    cacheKey = commentStampCacheKey(reply.stampUrl),
                     modifier = Modifier.size(80.dp).clip(NestedStampShape),
                 )
             } else if (reply.stampId != null) {

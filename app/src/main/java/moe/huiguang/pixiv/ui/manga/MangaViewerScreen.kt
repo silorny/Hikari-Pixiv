@@ -133,8 +133,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
-import coil3.SingletonImageLoader
-import coil3.request.ImageRequest
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.effect.SpotlightPreset
@@ -198,7 +196,9 @@ import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.nav.PageActivity
+import moe.huiguang.pixiv.ui.common.AdjacentPageImagePrefetch
 import moe.huiguang.pixiv.ui.common.openExternalUrl
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.detail.ArtworkCache
 import moe.huiguang.pixiv.ui.viewer.ArtworkViewerController
 import moe.huiguang.pixiv.ui.viewer.CheckerboardBackground
@@ -540,9 +540,9 @@ fun MangaViewerContent(
     SideEffect {
         pageHost?.reportViewerVisualReady(workId, effectivePages.isNotEmpty() || coverPreview != null)
     }
+    val settled = activeSinglePage != null ||
+        (if (mode == MangaReadingMode.VERTICAL_STRIP) !listState.isScrollInProgress else !spreadPagerState.isScrollInProgress)
     if (currentPage in pages.indices) {
-        val settled = activeSinglePage != null ||
-            (if (mode == MangaReadingMode.VERTICAL_STRIP) !listState.isScrollInProgress else !spreadPagerState.isScrollInProgress)
         SideEffect { pageHost?.reportViewerPage(workId, currentPage, settled) }
     }
 
@@ -561,20 +561,17 @@ fun MangaViewerContent(
         focusedSinglePage = null
     }
 
-    // Preload adjacent pages.
-    LaunchedEffect(currentPage, effectivePages, offlineChecked, settingsState?.mangaPreloadPages) {
-        if (!offlineChecked || effectivePages.isEmpty()) return@LaunchedEffect
-        val ahead = maxOf(3, settingsState?.mangaPreloadPages ?: 0)
-        val loader = SingletonImageLoader.get(context)
-        val targets = buildList {
-            add(currentPage - 1)
-            for (step in 1..ahead) add(currentPage + step)
-        }
-        targets.forEach { idx ->
-            effectivePages.getOrNull(idx)?.originalUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                loader.enqueue(ImageRequest.Builder(context).data(url).build())
-            }
-        }
+    if (offlineChecked) {
+        AdjacentPageImagePrefetch(
+            pages = effectivePages,
+            currentPage = currentPage,
+            ahead = (settingsState?.mangaPreloadPages ?: 0).coerceIn(3, 6),
+            settled = appliedInitialPage && (initialPage != 0 || checkedResume) && settled && !isScrubbingBar,
+            stripState = listState.takeIf { mode == MangaReadingMode.VERTICAL_STRIP && activeSinglePage == null },
+            spreadEnd = if (doublePageActive && activeSinglePage == null) {
+                spreads.getOrNull(spreadPagerState.currentPage)?.pages?.lastOrNull() ?: currentPage
+            } else currentPage,
+        )
     }
 
     fun jumpToPage(target: Int, animate: Boolean = true) {
@@ -1623,7 +1620,8 @@ fun MangaViewerContent(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Box {
+                val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+                Box(menuBounds.anchorModifier) {
                     CircleTopBarButton(
                         icon = CouiIcons.Filled.More,
                         contentDescription = stringResource(R.string.action_more),
@@ -1674,7 +1672,7 @@ fun MangaViewerContent(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                         showSelectionCheckmark = true,
-                        modifier = Modifier.widthIn(min = 176.dp),
+                        modifier = menuBounds.menuModifier(minWidth = 176.dp),
                         offset = DpOffset(0.dp, 8.dp),
                         style = CouiMenuDefaults.style(dark = effectiveDarkChrome),
                         items = menuItems,

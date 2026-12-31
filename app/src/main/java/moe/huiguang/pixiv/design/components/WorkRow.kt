@@ -50,6 +50,20 @@ private val WorkRowThumbRadius = 12.dp
 private val WorkRowThumbShape = CachedCouiShape(WorkRowThumbRadius, 3f)
 internal val WorkRowCardShape = CachedCouiShape(18.dp, 3f)
 
+/** Prefer explicit novel covers because illustration CDN crop rewrites can invalidate book URLs. */
+internal fun resolveWorkRowThumbUrl(
+    thumbUrl: String,
+    fullUrl: String,
+    quality: ImageQuality,
+    isNovel: Boolean,
+): String {
+    if (!isNovel) return resolveListThumbUrl(thumbUrl, quality)
+    return when (quality) {
+        ImageQuality.HIGH, ImageQuality.ORIGINAL -> fullUrl.ifBlank { thumbUrl }
+        ImageQuality.LOW, ImageQuality.MEDIUM -> thumbUrl.ifBlank { fullUrl }
+    }
+}
+
 /** Thumbnail row used by history, bookmarks and the series list. */
 @Composable
 fun WorkRow(
@@ -70,6 +84,9 @@ fun WorkRow(
     tags: List<String> = emptyList(),
     maskBlockedTags: Boolean = false,
     contentFilter: ContentFilter = ContentFilter(),
+    thumbBottomEndBadge: String? = null,
+    isNovel: Boolean = false,
+    fullUrl: String = "",
 ) {
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
@@ -114,6 +131,9 @@ fun WorkRow(
         tags = tags,
         maskBlockedTags = maskBlockedTags,
         contentFilter = contentFilter,
+        thumbBottomEndBadge = thumbBottomEndBadge,
+        isNovel = isNovel,
+        fullUrl = fullUrl,
         modifier = modifier
             .fillMaxWidth()
             .then(container),
@@ -138,6 +158,10 @@ internal fun WorkRowBody(
     contentFilter: ContentFilter = ContentFilter(),
     artwork: RowArtworkSource? = LocalRowArtworkSource.current,
     placeholderIcon: ImageVector? = null,
+    badgeText: String? = null,
+    thumbBottomEndBadge: String? = null,
+    isNovel: Boolean = false,
+    fullUrl: String = "",
 ) {
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
@@ -145,15 +169,15 @@ internal fun WorkRowBody(
     val thumbShape = WorkRowThumbShape
     val maskBlur = contentFilter.shouldBlur(xRestrict, aiType, tags, maskBlockedTags)
     val badges = contentFilter.activeBadges(xRestrict, aiType, tags, maskBlockedTags)
-    val resolvedThumb = resolveListThumbUrl(thumbUrl, listQuality)
+    val resolvedThumb = resolveWorkRowThumbUrl(thumbUrl, fullUrl, listQuality, isNovel)
     val anchor = rememberArtworkAnchor(
         resolvedThumb, WorkRowThumbRadius,
         enabled = artwork != null && enabled && resolvedThumb.isNotBlank(),
     )
-    val thumbReturnSource = remember(resolvedThumb, density, colors.background) {
+    val thumbReturnSource = remember(resolvedThumb, isNovel, density, colors.background) {
         ViewerReturnSource(
             cornerRadiusPx = with(density) { WorkRowThumbRadius.toPx() },
-            isCrop = true,
+            isCrop = !isNovel,
             slotColor = colors.background.toArgb(),
         )
     }
@@ -165,7 +189,7 @@ internal fun WorkRowBody(
     ) {
         Box(
             Modifier
-                .size(64.dp)
+                .size(width = 64.dp, height = if (isNovel) 96.dp else 64.dp)
                 .onGloballyPositioned { thumbReturnSource.layout = it }
                 .clip(thumbShape)
                 .background(colors.background),
@@ -174,7 +198,7 @@ internal fun WorkRowBody(
                 RetryableImage(
                     url = resolvedThumb,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (isNovel) ContentScale.Fit else ContentScale.Crop,
                     placeholderColor = colors.background.copy(alpha = 0.5f),
                     allowRgb565 = listQuality != ImageQuality.ORIGINAL,
                     maxDecodeSizePx = if (maskBlur) 64 else listMaxDecodeSizePx(listQuality),
@@ -215,20 +239,65 @@ internal fun WorkRowBody(
                         .padding(3.dp),
                 )
             }
+            if (!maskBlur && !thumbBottomEndBadge.isNullOrBlank() && resolvedThumb.isNotBlank()) {
+                CornerBadge(
+                    text = thumbBottomEndBadge,
+                    compact = true,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp),
+                )
+            }
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                text = title.ifBlank { meta },
-                kind = CouiTextKind.ItemTitle,
-                color = when {
-                    !enabled -> colors.summary
-                    highlighted -> colors.accent
-                    else -> colors.title
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (!badgeText.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = title.ifBlank { meta },
+                        kind = CouiTextKind.ItemTitle,
+                        color = when {
+                            !enabled -> colors.summary
+                            highlighted -> colors.accent
+                            else -> colors.title
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(com.itos.coui.shape.CouiCapsuleShape)
+                            .background(colors.accent.copy(alpha = if (dark) 0.22f else 0.12f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        androidx.compose.foundation.text.BasicText(
+                            text = badgeText,
+                            style = androidx.compose.ui.text.TextStyle(
+                                color = colors.accent,
+                                fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = title.ifBlank { meta },
+                    kind = CouiTextKind.ItemTitle,
+                    color = when {
+                        !enabled -> colors.summary
+                        highlighted -> colors.accent
+                        else -> colors.title
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (author.isNotBlank()) {
                 Text(
                     text = author,

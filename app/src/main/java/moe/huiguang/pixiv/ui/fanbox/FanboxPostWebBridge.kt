@@ -22,9 +22,9 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.URI
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +53,6 @@ class FanboxPostWebBridge(
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var idleCleanupJob: Job? = null
     private val pendingRequests = ConcurrentHashMap<String, CompletableDeferred<String?>>()
-    private val requestSeq = AtomicLong(0L)
     private val sessionGeneration = AtomicInteger(0)
 
     @Volatile
@@ -106,6 +105,9 @@ class FanboxPostWebBridge(
             runCatching {
                 existing?.stopLoading()
                 existing?.clearCache(true)
+                existing?.clearHistory()
+                existing?.clearFormData()
+                existing?.loadUrl("about:blank")
                 existing?.destroy()
             }
             syncSessionCookies("")
@@ -147,7 +149,7 @@ class FanboxPostWebBridge(
             return null
         }
 
-        val requestId = requestSeq.incrementAndGet().toString()
+        val requestId = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<String?>()
         pendingRequests[requestId] = deferred
 
@@ -197,8 +199,8 @@ class FanboxPostWebBridge(
 
         if (!needsReload) return view
 
+        markBridgeDirty()
         if (cookie.isNotEmpty()) {
-            markBridgeDirty()
             syncSessionCookies(cookie)
         }
         val loadDeferred = CompletableDeferred<Boolean>()
@@ -339,7 +341,7 @@ class FanboxPostWebBridge(
         @JavascriptInterface
         fun onFetchResult(requestId: String, status: Int, body: String) {
             val deferred = pendingRequests.remove(requestId) ?: return
-            if (status == 200 && body.isNotBlank()) {
+            if (status == 200 && body.isNotBlank() && body.length <= MAX_BRIDGE_RESPONSE_CHARS) {
                 deferred.complete(body)
             } else {
                 if (BuildConfig.DEBUG) {
@@ -366,6 +368,7 @@ class FanboxPostWebBridge(
         private const val PAGE_LOAD_TIMEOUT_MS = 15_000L
         private const val REQUEST_TIMEOUT_MS = 15_000L
         private const val IDLE_CLEANUP_DELAY_MS = 30_000L
+        private const val MAX_BRIDGE_RESPONSE_CHARS = 4 * 1024 * 1024
         private val POST_ID_REGEX = Regex("^[0-9]+$")
 
         private fun isAllowedFanboxBridgeUrl(rawUrl: String?): Boolean {

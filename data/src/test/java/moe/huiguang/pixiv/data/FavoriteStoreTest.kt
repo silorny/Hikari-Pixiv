@@ -1,5 +1,6 @@
 package moe.huiguang.pixiv.data
 
+import moe.huiguang.pixiv.data.model.WatchedSeriesUpdate
 import moe.huiguang.pixiv.data.store.FavoriteEntry
 import moe.huiguang.pixiv.data.store.FavoriteStore
 import moe.huiguang.pixiv.data.store.InMemoryKeyValueStore
@@ -82,5 +83,48 @@ class FavoriteStoreTest {
         val reloaded = FavoriteStore(kv)
         assertTrue(reloaded.items.value.isEmpty())
         assertTrue(reloaded.followedAuthors.value.isEmpty())
+    }
+
+    @Test
+    fun `manga series watch cache and visited keys persist and detect updates`() {
+        val kv = InMemoryKeyValueStore()
+        val store = FavoriteStore(kv)
+        store.setMangaSeriesFollowed("m100", true)
+        assertTrue(store.isMangaSeriesFollowed("m100"))
+
+        val ep1 = WatchedSeriesUpdate(
+            seriesId = "m100",
+            seriesTitle = "Test Manga",
+            kind = "manga",
+            authorId = "u1",
+            authorName = "Artist",
+            latestWorkId = "1001",
+            latestWorkTitle = "Ch 1",
+            coverUrl = "https://example.com/1.jpg",
+            episodeCount = 1,
+        )
+        store.upsertWatchedSeriesSnapshot(ep1)
+        assertEquals(1, store.watchedSeriesCache.value.size)
+        assertFalse(store.hasUnseenSeriesUpdate(ep1))
+
+        store.markSeriesVisited("manga", "m100", ep1.seenKey)
+        assertFalse(store.hasUnseenSeriesUpdate(ep1))
+
+        val ep2 = ep1.copy(latestWorkId = "1002", latestWorkTitle = "Ch 2", episodeCount = 2)
+        store.upsertWatchedSeriesSnapshot(ep2)
+        assertTrue(store.hasUnseenSeriesUpdate(ep2))
+
+        val reloaded = FavoriteStore(kv)
+        assertTrue(reloaded.isMangaSeriesFollowed("m100"))
+        assertEquals("1002", reloaded.watchedSeriesCache.value.first().latestWorkId)
+        assertTrue(reloaded.hasUnseenSeriesUpdate(ep2))
+
+        reloaded.markSeriesVisited("manga", "m100", ep2.seenKey)
+        assertFalse(reloaded.hasUnseenSeriesUpdate(ep2))
+
+        reloaded.removeWatchedSeriesSnapshot("manga", "m100")
+        assertTrue(reloaded.watchedSeriesCache.value.isEmpty())
+        reloaded.clear()
+        assertFalse(reloaded.isMangaSeriesFollowed("m100"))
     }
 }

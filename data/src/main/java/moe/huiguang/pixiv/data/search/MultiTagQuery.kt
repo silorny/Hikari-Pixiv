@@ -125,6 +125,18 @@ object MultiTagQuery {
     fun cycleCondition(rawQuery: String, tag: String): String =
         formatTokens(parseTokens(rawQuery).map { if (it.tag.equals(tag, true)) it.nextCondition() else it })
 
+    private fun normalizeTag(tag: String): String = tag.trim().trimStart('#').replace(whitespace, "_")
+
+    /** Only the explicit split action treats slash-separated parts as alternatives. */
+    fun fromSlashSeparatedTag(tag: String): String? {
+        if ('/' !in tag) return null
+        val parts = tag.split('/').map(::normalizeTag)
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        if (parts.size < 2) return null
+        return formatTokens(parts.map { SearchTagToken(it, anyOf = true) })
+    }
+
     /**
      * Appends or updates [tag] in [rawQuery] while avoiding case-insensitive duplicates.
      */
@@ -133,7 +145,7 @@ object MultiTagQuery {
         tag: String,
         excluded: Boolean = false,
     ): String {
-        val clean = tag.trim().trimStart('#').replace(whitespace, "_")
+        val clean = normalizeTag(tag)
         if (clean.isEmpty()) return formatTokens(parseTokens(rawQuery))
         val tokens = parseTokens(rawQuery).toMutableList()
         val key = clean.lowercase()

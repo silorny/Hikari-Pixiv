@@ -1,3 +1,11 @@
 <resources>
     <color name="app_background">#000000</color>
+    <color name="widget_surface">#1E1E1E</color>
+    <color name="widget_surface_subtle">#2A2A2A</color>
+    <color name="widget_pill_bg">#2E2E30</color>
+    <color name="widget_text_primary">#E6FFFFFF</color>
+    <color name="widget_text_secondary">#8AFFFFFF</color>
+    <color name="widget_accent">#1A8CFF</color>
+    <color name="widget_preview_art_start">#14273A</color>
+    <color name="widget_preview_art_end">#0D4168</color>
 </resources>

@@ -61,6 +61,7 @@ import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import com.itos.coui.layout.Item
 import moe.huiguang.pixiv.design.components.NavigationItem
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.scroll.couiVerticalScroll
 import com.itos.coui.scroll.rememberCouiOverscrollEffect
@@ -282,6 +283,7 @@ fun AccountManagementScreen(
         onDismissRequest = { removeTargetUid = null },
         title = stringResource(R.string.account_remove_confirm_title),
         message = stringResource(R.string.account_remove_confirm_message, lastRemoveTargetLabel),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
@@ -309,6 +311,7 @@ fun AccountManagementScreen(
     Dialog(
         visible = confirmLogoutCurrent,
         onDismissRequest = { confirmLogoutCurrent = false },
+        placement = rememberAdaptiveDialogPlacement(),
         title = if (accounts.size > 1) {
             stringResource(R.string.account_logout_current_confirm)
         } else {
@@ -345,6 +348,7 @@ fun AccountManagementScreen(
         onDismissRequest = { confirmLogoutAll = false },
         title = stringResource(R.string.account_logout_all_confirm),
         message = stringResource(R.string.account_logout_all_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(

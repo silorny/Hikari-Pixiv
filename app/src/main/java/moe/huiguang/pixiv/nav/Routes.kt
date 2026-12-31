@@ -27,9 +27,12 @@ sealed interface Route {
     data object AppearanceSettings : Route
     data object LanguageSettings : Route
     data object TranslationSettings : Route
+    data object TranslationContentScopes : Route
     data object TranslationProfiles : Route
     data class TranslationEditor(val profileId: String = "") : Route
     data object AutomationSettings : Route
+    data object InteractionSettings : Route
+    data object ExternalLinksSettings : Route
     data object ViewerToolbarSettings : Route
     data object ContentFilter : Route
     data object QualitySettings : Route
@@ -39,10 +42,14 @@ sealed interface Route {
     data object DownloadNameFormat : Route
     data object DownloadFolderRule : Route
     data object NotificationSettings : Route
+    data object BrowseHistorySettings : Route
+    data object HomeWidgetsSettings : Route
+    data class WidgetConfig(val appWidgetId: Int) : Route
     data object StorageManagement : Route
     data object WebDavSync : Route
     data object NetworkSettings : Route
     data object History : Route
+    data object WatchedSeries : Route
     data object Bookmarks : Route
     data class TagBookmarks(val initialTab: Int = 0) : Route
     data object About : Route
@@ -63,7 +70,7 @@ sealed interface Route {
         val authorId: String? = null,
         val commentsDisabled: Boolean = false,
     ) : Route
-    data class Author(val id: String) : Route
+    data class Author(val id: String, val fromComments: Boolean = false) : Route
     data class Series(val kind: String, val seriesId: String, val startId: String) : Route
     data class Reader(val novelId: String) : Route
     data class NovelImageViewer(val novelId: String, val page: Int) : Route
@@ -83,6 +90,7 @@ sealed interface Route {
     data object FanboxSettings : Route
     data object FanboxHistory : Route
     data class FanboxCreator(val creatorId: String) : Route
+    data class FanboxPlanDetail(val creatorId: String, val planId: String) : Route
     data class FanboxPost(val postId: String) : Route
     data class FanboxComments(val postId: String, val creatorId: String = "") : Route
     data class FanboxImageViewer(val galleryId: String, val page: Int) : Route
@@ -115,9 +123,12 @@ object RouteCodec {
         Route.AppearanceSettings -> "appearancesettings"
         Route.LanguageSettings -> "languagesettings"
         Route.TranslationSettings -> "translationsettings"
+        Route.TranslationContentScopes -> "translationcontentscopes"
         Route.TranslationProfiles -> "translationprofiles"
         is Route.TranslationEditor -> "translationeditor|${encodeComponent(route.profileId)}"
         Route.AutomationSettings -> "automationsettings"
+        Route.InteractionSettings -> "interactionsettings"
+        Route.ExternalLinksSettings -> "externallinkssettings"
         Route.ViewerToolbarSettings -> "viewertoolbarsettings"
         Route.ContentFilter -> "contentfilter"
         Route.QualitySettings -> "qualitysettings"
@@ -127,10 +138,14 @@ object RouteCodec {
         Route.DownloadNameFormat -> "downloadnameformat"
         Route.DownloadFolderRule -> "downloadfolderrule"
         Route.NotificationSettings -> "notificationsettings"
+        Route.BrowseHistorySettings -> "browsehistorysettings"
+        Route.HomeWidgetsSettings -> "homewidgetssettings"
+        is Route.WidgetConfig -> "widgetconfig|${route.appWidgetId}"
         Route.StorageManagement -> "storagemanagement"
         Route.WebDavSync -> "webdavsync"
         Route.NetworkSettings -> "networksettings"
         Route.History -> "history"
+        Route.WatchedSeries -> "watchedseries"
         Route.Bookmarks -> "bookmarks"
         is Route.TagBookmarks -> "tagbookmarks|${route.initialTab.coerceIn(0, 1)}"
         Route.About -> "about"
@@ -145,7 +160,7 @@ object RouteCodec {
         } + (route.authorId?.takeIf(::isNumericId)?.let { "|author|${encodeComponent(it)}" }.orEmpty()) +
             if (route.commentsDisabled) "|closed" else ""
         is Route.SearchResults -> "results|${encodeComponent(route.query)}|${encodeComponent(route.mode)}"
-        is Route.Author -> "author|${encodeComponent(route.id)}"
+        is Route.Author -> "author|${encodeComponent(route.id)}" + if (route.fromComments) "|comments" else ""
         is Route.Series ->
             "series|${encodeComponent(route.kind)}|${encodeComponent(route.seriesId)}|${encodeComponent(route.startId)}"
         is Route.Reader -> "reader|${encodeComponent(route.novelId)}"
@@ -166,6 +181,7 @@ object RouteCodec {
         Route.FanboxSettings -> "fanboxsettings"
         Route.FanboxHistory -> "fanboxhistory"
         is Route.FanboxCreator -> "fanboxcreator|${encodeComponent(route.creatorId)}"
+        is Route.FanboxPlanDetail -> "fanboxplan|${encodeComponent(route.creatorId)}|${encodeComponent(route.planId)}"
         is Route.FanboxPost -> "fanboxpost|${encodeComponent(route.postId)}"
         is Route.FanboxComments -> if (route.creatorId.isNotBlank()) {
             "fanboxcomments|${encodeComponent(route.postId)}|${encodeComponent(route.creatorId)}"
@@ -188,11 +204,14 @@ object RouteCodec {
             "appearancesettings" -> Route.AppearanceSettings
             "languagesettings" -> Route.LanguageSettings
             "translationsettings" -> Route.TranslationSettings
+            "translationcontentscopes" -> Route.TranslationContentScopes
             "translationprofiles" -> Route.TranslationProfiles
             "translationeditor" -> parts.getOrNull(1)?.takeIf { parts.size == 2 }?.let {
                 Route.TranslationEditor(decodeComponent(it))
             }
             "automationsettings" -> Route.AutomationSettings
+            "interactionsettings" -> Route.InteractionSettings
+            "externallinkssettings" -> Route.ExternalLinksSettings
             "viewertoolbarsettings" -> Route.ViewerToolbarSettings
             "contentfilter" -> Route.ContentFilter
             "qualitysettings" -> Route.QualitySettings
@@ -202,10 +221,14 @@ object RouteCodec {
             "downloadnameformat" -> Route.DownloadNameFormat
             "downloadfolderrule" -> Route.DownloadFolderRule
             "notificationsettings" -> Route.NotificationSettings
+            "browsehistorysettings" -> Route.BrowseHistorySettings
+            "homewidgetssettings" -> Route.HomeWidgetsSettings
+            "widgetconfig" -> parts.getOrNull(1)?.toIntOrNull()?.let { Route.WidgetConfig(it) }
             "storagemanagement" -> Route.StorageManagement
             "webdavsync" -> Route.WebDavSync
             "networksettings" -> Route.NetworkSettings
             "history" -> Route.History
+            "watchedseries" -> Route.WatchedSeries
             "bookmarks" -> Route.Bookmarks
             "tagbookmarks" -> when (parts.size) {
                 1 -> Route.TagBookmarks(0)
@@ -248,9 +271,9 @@ object RouteCodec {
             } else {
                 null
             }
-            "author" -> if (parts.size == 2) {
+            "author" -> if (parts.size == 2 || (parts.size == 3 && parts[2] == "comments")) {
                 val id = decodeComponent(parts[1])
-                if (isNumericId(id)) Route.Author(id) else null
+                if (isNumericId(id)) Route.Author(id, fromComments = parts.size == 3) else null
             } else {
                 null
             }
@@ -353,6 +376,19 @@ object RouteCodec {
             "fanboxcreator" -> if (parts.size == 2) {
                 val creatorId = decodeComponent(parts[1])
                 if (isValidFanboxCreatorId(creatorId)) Route.FanboxCreator(creatorId) else null
+            } else {
+                null
+            }
+            "fanboxplan" -> if (parts.size == 3) {
+                val creatorId = decodeComponent(parts[1])
+                val planId = decodeComponent(parts[2])
+                val validPlan = planId.isNotEmpty() && planId.length <= 64 &&
+                    planId.all { it.isLetterOrDigit() || it == '_' || it == '-' }
+                if (isValidFanboxCreatorId(creatorId) && validPlan) {
+                    Route.FanboxPlanDetail(creatorId, planId)
+                } else {
+                    null
+                }
             } else {
                 null
             }

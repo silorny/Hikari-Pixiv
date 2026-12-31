@@ -117,6 +117,7 @@ import com.itos.coui.layout.CouiPageDefaults
 import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import com.itos.coui.layout.Item
+import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.scroll.couiVerticalScroll
 import com.itos.coui.scroll.rememberCouiOverscrollEffect
 import com.itos.coui.shape.CouiCapsuleShape
@@ -138,7 +139,10 @@ import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.net.DirectNetworkSupport
 import moe.huiguang.pixiv.data.net.DirectProbeResult
+import moe.huiguang.pixiv.data.net.isLocalNetworkPermissionRequired
 import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
+import moe.huiguang.pixiv.permission.LocalNetworkPermission
+import moe.huiguang.pixiv.permission.rememberLocalNetworkPermissionController
 import moe.huiguang.pixiv.data.store.AppLanguage
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.data.store.ThemeMode
@@ -1125,8 +1129,12 @@ internal fun OnboardingWebDavStep(
     val colors = CouiPageDefaults.themeColors()
     val destructiveColor = CouiDialogDefaults.colors(dark).destructive
     val autofillManager = LocalAutofillManager.current
+    val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val lanPermission = rememberLocalNetworkPermissionController(windowBackdrop = windowBackdrop)
+    val lanDeniedMessage = resources.getString(R.string.local_network_permission_error)
 
     var showPassword by remember { mutableStateOf(false) }
     val serverUrlState = rememberTextFieldState(initialText = state.webdavServerUrl)
@@ -1271,18 +1279,20 @@ internal fun OnboardingWebDavStep(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Button(
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !testing,
-                dark = dark,
-                style = CouiButtonStyle.Secondary,
-                onClick = touchAction(HapticFeedbackType.Confirm) {
-                    val cfg = currentConfig()
-                    if (!cfg.isConfigured) {
-                        errorMessage = resources.getString(R.string.webdav_error_incomplete)
+            fun runTestConnection(allowPermissionRetry: Boolean = true) {
+                val cfg = currentConfig()
+                if (!cfg.isConfigured) {
+                    errorMessage = resources.getString(R.string.webdav_error_incomplete)
+                    statusMessage = null
+                    return
+                }
+                lanPermission.runWithAccess(
+                    url = cfg.serverUrl,
+                    onDenied = {
                         statusMessage = null
-                        return@touchAction
-                    }
+                        errorMessage = lanDeniedMessage
+                    },
+                ) {
                     testing = true
                     statusMessage = null
                     errorMessage = null
@@ -1294,15 +1304,37 @@ internal fun OnboardingWebDavStep(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
-                            errorMessage = sanitizeUserFacingError(
-                                e.message,
-                                resources.getString(R.string.webdav_sync_failed_generic),
-                            )
+                            if (e.isLocalNetworkPermissionRequired()) {
+                                if (allowPermissionRetry &&
+                                    LocalNetworkPermission.isRequiredOnDevice() &&
+                                    !LocalNetworkPermission.isGranted(context)
+                                ) {
+                                    lanPermission.requestOnDemand(
+                                        onDenied = { errorMessage = lanDeniedMessage },
+                                    ) {
+                                        runTestConnection(allowPermissionRetry = false)
+                                    }
+                                } else {
+                                    errorMessage = lanDeniedMessage
+                                }
+                            } else {
+                                errorMessage = sanitizeUserFacingError(
+                                    e.message,
+                                    resources.getString(R.string.webdav_sync_failed_generic),
+                                )
+                            }
                         } finally {
                             testing = false
                         }
                     }
-                },
+                }
+            }
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !testing,
+                dark = dark,
+                style = CouiButtonStyle.Secondary,
+                onClick = touchAction(HapticFeedbackType.Confirm) { runTestConnection() },
             ) {
                 Text(
                     text = stringResource(R.string.webdav_action_test),

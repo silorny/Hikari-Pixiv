@@ -272,6 +272,20 @@ class DirectNetworkSupportTest {
     }
 
     @Test
+    fun `dnspod uses dnspod endpoints for A records and falls back to alidns for ECH type 65`() {
+        val support = DirectNetworkSupport { DirectNetworkConfig() }
+        val dnspod = DirectNetworkConfig(dohProvider = DirectDohProvider.DNSPOD)
+        assertEquals(
+            listOf("1.12.12.12", "120.53.53.53"),
+            support.buildDohCandidateUrls(dnspod, "app-api.pixiv.net").map { it.host },
+        )
+        assertEquals(
+            listOf("1.12.12.12", "120.53.53.53", "223.5.5.5"),
+            support.buildEchDohCandidateUrls(dnspod).map { it.host },
+        )
+    }
+
+    @Test
     fun `imageMirrorInterceptor rewrites only pximg hosts when enabled and strips sensitive headers`() {
         var config = DirectNetworkConfig(enabled = false, imageMirrorHost = "i.pixiv.re")
         val support = DirectNetworkSupport { config }
@@ -304,6 +318,7 @@ class DirectNetworkSupportTest {
                 .header("App-OS-Version", "14")
                 .header("App-Version", "6.0.0")
                 .header("Referer", "https://www.pixiv.net/")
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
                 .build()
             client.newCall(req).execute().close()
             assertNotNull(captured)
@@ -337,7 +352,8 @@ class DirectNetworkSupportTest {
         assertNull(mirroredReq.header("App-OS"))
         assertNull(mirroredReq.header("App-OS-Version"))
         assertNull(mirroredReq.header("App-Version"))
-        assertEquals("https://www.pixiv.net/", mirroredReq.header("Referer"))
+        assertNull(mirroredReq.header("Referer"))
+        assertNull(mirroredReq.header("Accept-Language"))
 
         // API host must never be rewritten
         val apiReq = exec("https://app-api.pixiv.net/v1/illust/detail")
@@ -363,5 +379,56 @@ class DirectNetworkSupportTest {
         config = DirectNetworkConfig(enabled = false)
         val localAddrs = support.dns.lookup("127.0.0.1")
         assertEquals(listOf("127.0.0.1"), localAddrs.map { it.hostAddress })
+    }
+
+    @Test
+    fun `autoYieldOnVpn defaults on and bypasses direct overrides when VPN is active`() {
+        assertTrue(DirectNetworkConfig().autoYieldOnVpn)
+
+        var vpnActive = true
+        var config = DirectNetworkConfig(
+            enabled = true,
+            autoYieldOnVpn = true,
+            imageMirrorHost = "i.pixiv.re",
+        )
+        val support = DirectNetworkSupport(
+            configProvider = { config },
+            isVpnActiveProvider = { vpnActive },
+        )
+        var captured: Request? = null
+        val client = OkHttpClient.Builder()
+            .addInterceptor(support.imageMirrorInterceptor)
+            .addInterceptor { chain ->
+                captured = chain.request()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("ok".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        // Active VPN + autoYieldOnVpn=true -> yields
+        assertTrue(support.isYieldedToVpn())
+        assertFalse(support.isEffectivelyEnabled())
+        assertFalse(support.isAllowedImageMirrorHost("i.pixiv.re"))
+        client.newCall(Request.Builder().url("https://i.pximg.net/test.jpg").build()).execute().close()
+        assertEquals("i.pximg.net", captured?.url?.host)
+
+        // Active VPN + autoYieldOnVpn=false -> stays enabled
+        config = config.copy(autoYieldOnVpn = false)
+        assertFalse(support.isYieldedToVpn())
+        assertTrue(support.isEffectivelyEnabled())
+        assertTrue(support.isAllowedImageMirrorHost("i.pixiv.re"))
+        client.newCall(Request.Builder().url("https://i.pximg.net/test.jpg").build()).execute().close()
+        assertEquals("i.pixiv.re", captured?.url?.host)
+
+        // Inactive VPN + autoYieldOnVpn=true -> stays enabled
+        config = config.copy(autoYieldOnVpn = true)
+        vpnActive = false
+        assertFalse(support.isYieldedToVpn())
+        assertTrue(support.isEffectivelyEnabled())
     }
 }

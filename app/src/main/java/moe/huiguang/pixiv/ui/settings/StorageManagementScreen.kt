@@ -77,6 +77,7 @@ import com.itos.coui.theme.CouiTheme
 import kotlinx.coroutines.launch
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.design.AdaptiveTokens
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.WindowWidthTier
 import moe.huiguang.pixiv.design.components.ArcLoadingSpinner
 import moe.huiguang.pixiv.design.components.NextChevron
@@ -394,7 +395,7 @@ fun StorageManagementScreen(
                 R.string.storage_clean_all_message,
                 formatStorageBytes(releasableBytes),
             ),
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             material = dialogMaterial,
             backdrop = windowBackdrop,
             confirmAction = CouiDialogAction(
@@ -433,7 +434,7 @@ fun StorageManagementScreen(
                 formatStorageBytes(modalUsage?.sizeBytes ?: 0L),
                 modalUsage?.itemCount ?: 0,
             ),
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             material = dialogMaterial,
             backdrop = windowBackdrop,
             confirmAction = CouiDialogAction(
@@ -467,7 +468,7 @@ fun StorageManagementScreen(
             onDismissRequest = { infoDialogVisible = false },
             title = stringResource(R.string.storage_cat_system),
             message = stringResource(R.string.storage_cat_system_info),
-            placement = if (isLargeScreen) CouiDialogPlacement.Center else CouiDialogPlacement.Bottom,
+            placement = rememberAdaptiveDialogPlacement(),
             material = dialogMaterial,
             backdrop = windowBackdrop,
             confirmAction = CouiDialogAction(

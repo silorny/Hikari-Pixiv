@@ -6,16 +6,9 @@
 package moe.huiguang.pixiv.ui.settings
 
 import android.widget.Toast
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -28,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -46,17 +38,11 @@ import com.itos.coui.dialog.CouiDialogDefaults
 import com.itos.coui.dialog.CouiDialogPlacement
 import com.itos.coui.dialog.Dialog
 import com.itos.coui.dialog.InputDialog
-import com.itos.coui.effect.couiButtonFeedback
-import com.itos.coui.icon.Icon
-import com.itos.coui.icons.CouiIcons
 import com.itos.coui.layout.CouiPageDefaults
 import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import com.itos.coui.layout.Item
 import com.itos.coui.menu.CouiMenuItem
-import com.itos.coui.menu.Menu
-import com.itos.coui.menu.couiMenuAnchor
-import com.itos.coui.menu.rememberCouiMenuAnchor
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
@@ -64,6 +50,7 @@ import com.itos.coui.textfield.CouiTextFieldDefaults
 import com.itos.coui.textfield.UnderlinedTextField
 import com.itos.coui.theme.CouiTheme
 import kotlinx.coroutines.launch
+import moe.huiguang.pixiv.App
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.net.DirectDohProvider
 import moe.huiguang.pixiv.data.net.DirectNetworkConfig
@@ -71,10 +58,13 @@ import moe.huiguang.pixiv.data.net.DirectNetworkSupport
 import moe.huiguang.pixiv.data.net.DirectProbeResult
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.WindowWidthTier
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
+import moe.huiguang.pixiv.design.components.MenuSettingItem
 import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.SwitchSettingItem
+import moe.huiguang.pixiv.design.components.settingRowMinHeight
+import moe.huiguang.pixiv.design.components.settingRowPadding
 import moe.huiguang.pixiv.design.components.touchAction
-import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.design.rememberWindowWidthTier
 import okhttp3.OkHttpClient
 
@@ -92,6 +82,13 @@ fun NetworkSettingsScreen(
     onBack: () -> Unit,
 ) {
     val state by settings.state.collectAsState()
+    val context = LocalContext.current
+    val vpnMonitor = remember(context) { (context.applicationContext as? App)?.container?.vpnMonitor }
+    val vpnActive = if (vpnMonitor != null) {
+        vpnMonitor.isVpnActive.collectAsState().value
+    } else {
+        directNetwork.isVpnActive()
+    }
     val dark = CouiTheme.isDark
     val colors = CouiPageDefaults.themeColors()
     val destructiveColor = CouiDialogDefaults.colors(dark).destructive
@@ -101,12 +98,7 @@ fun NetworkSettingsScreen(
     } else {
         null
     }
-    val dialogPlacement = if (rememberWindowWidthTier() != WindowWidthTier.Compact) {
-        CouiDialogPlacement.Center
-    } else {
-        CouiDialogPlacement.Bottom
-    }
-    val context = LocalContext.current
+    val dialogPlacement = rememberAdaptiveDialogPlacement()
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
 
@@ -132,7 +124,7 @@ fun NetworkSettingsScreen(
 
     val mirrorOffLabel = stringResource(R.string.network_direct_image_mirror_off)
     val mirrorCustomLabel = stringResource(R.string.network_direct_image_mirror_custom)
-    val mirrorPresets = DirectNetworkConfig.IMAGE_MIRROR_PRESETS
+    val mirrorPresets = DirectNetworkConfig.IMAGE_MIRROR_PRESETS.filter { it.isNotBlank() }
     val isCustomMirror = state.directImageMirrorHost.isNotBlank() &&
         state.directImageMirrorHost !in mirrorPresets
     val mirrorOptions = buildList {
@@ -157,13 +149,30 @@ fun NetworkSettingsScreen(
                 title = stringResource(R.string.network_direct_enable),
                 summary = stringResource(R.string.network_direct_enable_summary),
                 checked = state.directAccessEnabled,
+                first = true,
                 onCheckedChange = settings::setDirectAccessEnabled,
+            )
+            Divider()
+            val yieldedToVpn = state.directAccessEnabled && state.directAutoYieldOnVpn && vpnActive
+            SwitchSettingItem(
+                title = stringResource(R.string.network_direct_auto_yield_vpn),
+                summary = stringResource(
+                    if (yieldedToVpn) {
+                        R.string.network_direct_auto_yield_vpn_active_summary
+                    } else {
+                        R.string.network_direct_auto_yield_vpn_summary
+                    },
+                ),
+                checked = state.directAutoYieldOnVpn,
+                onCheckedChange = settings::setDirectAutoYieldOnVpn,
+                enabled = state.directAccessEnabled,
             )
             Divider()
             SwitchSettingItem(
                 title = stringResource(R.string.network_direct_sni_bypass),
                 summary = stringResource(R.string.network_direct_sni_bypass_summary),
                 checked = state.directSniBypass,
+                last = true,
                 onCheckedChange = settings::setDirectSniBypass,
                 enabled = state.directAccessEnabled,
             )
@@ -171,6 +180,8 @@ fun NetworkSettingsScreen(
 
         Group(title = stringResource(R.string.network_direct_group_probe)) {
             Item(
+                modifier = Modifier.settingRowMinHeight(first = true),
+                contentPadding = settingRowPadding(first = true),
                 enabled = !probing,
                 onClick = touchAction(HapticFeedbackType.Confirm) {
                     if (probing) return@touchAction
@@ -207,7 +218,10 @@ fun NetworkSettingsScreen(
             }
             Divider()
             if (probeResults.isEmpty()) {
-                Item {
+                Item(
+                    modifier = Modifier.settingRowMinHeight(last = true),
+                    contentPadding = settingRowPadding(last = true),
+                ) {
                     Text(
                         text = stringResource(R.string.network_direct_probe_idle),
                         kind = CouiTextKind.ItemSummary,
@@ -230,7 +244,10 @@ fun NetworkSettingsScreen(
                         stringResource(R.string.network_direct_probe_fail_fmt, result.error)
                     }
                     val statusColor = if (result.ok) colors.accent else destructiveColor
+                    val isLastProbe = index == probeResults.lastIndex
                     Item(
+                        modifier = Modifier.settingRowMinHeight(last = isLastProbe),
+                        contentPadding = settingRowPadding(last = isLastProbe),
                         summary = {
                             Text(
                                 text = okSummary,
@@ -262,19 +279,24 @@ fun NetworkSettingsScreen(
         }
 
         Group(title = stringResource(R.string.network_direct_group_dns)) {
-            DirectMenuSettingItem(
+            val hasCustomDoh = state.directDohProvider == DirectDohProvider.CUSTOM
+            MenuSettingItem(
                 title = stringResource(R.string.network_direct_doh_provider),
                 summary = stringResource(R.string.network_direct_doh_provider_summary),
-                options = dohOptions,
-                selected = state.directDohProvider,
+                valueText = dohOptions.firstOrNull { it.first == state.directDohProvider }?.second.orEmpty(),
+                items = dohOptions.map { (value, label) ->
+                    CouiMenuItem(value = value, text = label, selected = value == state.directDohProvider)
+                },
                 enabled = state.directAccessEnabled,
-                first = true,
-                last = state.directDohProvider != DirectDohProvider.CUSTOM,
+                first = hasCustomDoh,
+                last = false,
                 onSelect = settings::setDirectDohProvider,
             )
-            if (state.directDohProvider == DirectDohProvider.CUSTOM) {
+            if (hasCustomDoh) {
                 Divider()
                 Item(
+                    modifier = Modifier.settingRowMinHeight(last = true),
+                    contentPadding = settingRowPadding(last = true),
                     enabled = state.directAccessEnabled,
                     onClick = touchAction {
                         customDohDraft.replaceAllText(state.directCustomDohUrl)
@@ -317,8 +339,8 @@ fun NetworkSettingsScreen(
                         selected = value == selectedMirrorKey,
                     )
                 },
-                first = true,
-                last = !isCustomMirror,
+                first = isCustomMirror,
+                last = false,
                 onSelect = { selected ->
                     if (selected == CUSTOM_MIRROR_SENTINEL) {
                         customMirrorDraft.replaceAllText(
@@ -333,6 +355,8 @@ fun NetworkSettingsScreen(
             if (isCustomMirror) {
                 Divider()
                 Item(
+                    modifier = Modifier.settingRowMinHeight(last = true),
+                    contentPadding = settingRowPadding(last = true),
                     onClick = touchAction {
                         customMirrorDraft.replaceAllText(state.directImageMirrorHost)
                         customMirrorDialogVisible = true
@@ -359,6 +383,8 @@ fun NetworkSettingsScreen(
 
         Group(title = stringResource(R.string.network_direct_group_advanced)) {
             Item(
+                modifier = Modifier.settingRowMinHeight(first = true),
+                contentPadding = settingRowPadding(first = true),
                 onClick = touchAction {
                     customHostsDraft.replaceAllText(state.directCustomHostsRaw)
                     customHostsDialogVisible = true
@@ -387,6 +413,8 @@ fun NetworkSettingsScreen(
             }
             Divider()
             Item(
+                modifier = Modifier.settingRowMinHeight(last = true),
+                contentPadding = settingRowPadding(last = true),
                 onClick = touchAction { resetDialogVisible = true },
                 summary = {
                     Text(
@@ -574,117 +602,6 @@ fun NetworkSettingsScreen(
             onClick = touchAction { resetDialogVisible = false },
         ),
     )
-}
-
-@Composable
-private fun <T : Any> DirectMenuSettingItem(
-    title: String,
-    options: List<Pair<T, String>>,
-    selected: T,
-    summary: String? = null,
-    enabled: Boolean = true,
-    first: Boolean = false,
-    last: Boolean = false,
-    onSelect: (T) -> Unit,
-) {
-    val anchor = rememberCouiMenuAnchor()
-    var expanded by remember { mutableStateOf(false) }
-    val colors = CouiPageDefaults.themeColors()
-    val rowSource = remember { MutableInteractionSource() }
-    val selectedLabel = options.firstOrNull { it.first == selected }?.second.orEmpty()
-    val titleColor = if (enabled) colors.title else colors.disabled
-    val valueColor = if (enabled) colors.summary else colors.disabled
-
-    Box {
-        Item(
-            modifier = Modifier
-                .couiMenuAnchor(anchor)
-                .then(
-                    if (first || last) {
-                        Modifier.defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + 2.dp)
-                    } else {
-                        Modifier
-                    },
-                )
-                .then(
-                    if (enabled) {
-                        Modifier
-                            .couiButtonFeedback(
-                                dark = CouiTheme.isDark,
-                                interactionSource = rowSource,
-                                list = true,
-                                hoverLocked = expanded,
-                            )
-                            .clickable(
-                                interactionSource = rowSource,
-                                indication = null,
-                                onClick = touchAction { anchor.open { expanded = true } },
-                            )
-                    } else {
-                        Modifier
-                    },
-                ),
-            enabled = enabled,
-            contentPadding = PaddingValues(
-                start = CouiPageDefaults.rowPadding,
-                top = CouiPageDefaults.contentPadding + if (first) 2.dp else 0.dp,
-                end = CouiPageDefaults.rowPadding,
-                bottom = CouiPageDefaults.contentPadding + if (last) 2.dp else 0.dp,
-            ),
-            summary = summary?.takeIf { it.isNotBlank() }?.let { label ->
-                @Composable {
-                    Text(
-                        text = label,
-                        kind = CouiTextKind.ItemSummary,
-                        color = valueColor,
-                    )
-                }
-            },
-            trailing = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = selectedLabel,
-                        kind = CouiTextKind.ItemSummary,
-                        color = valueColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 160.dp),
-                    )
-                    Icon(
-                        imageVector = CouiIcons.Outlined.Popup,
-                        contentDescription = null,
-                        tint = valueColor,
-                    )
-                }
-            },
-        ) {
-            Text(
-                text = title,
-                kind = CouiTextKind.ItemTitle,
-                color = titleColor,
-            )
-        }
-        Menu(
-            anchor = anchor,
-            expanded = expanded && enabled,
-            showSelectionCheckmark = true,
-            onDismissRequest = { expanded = false },
-            items = options.map { (value, label) ->
-                CouiMenuItem(
-                    value = value,
-                    text = label,
-                    selected = value == selected,
-                )
-            },
-            onItemClick = touchSelection { item ->
-                expanded = false
-                onSelect(item.value)
-            },
-        )
-    }
 }
 
 private fun TextFieldState.replaceAllText(value: String) {

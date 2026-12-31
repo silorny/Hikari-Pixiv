@@ -42,11 +42,18 @@ data class WebDavRemoteEntry(
     val lastModified: String = "",
 )
 
-class WebDavException(
+open class WebDavException(
     message: String,
     val statusCode: Int? = null,
     cause: Throwable? = null,
 ) : IOException(message, cause)
+
+/** Raised before socket connection when Android 17+ local-network access is not granted. */
+class WebDavLocalNetworkPermissionException(
+    val host: String,
+    message: String = "Local network permission required to connect to $host",
+    cause: Throwable? = null,
+) : WebDavException(message, statusCode = null, cause = cause)
 
 /**
  * Isolated WebDAV HTTP client with zero Pixiv headers or cookies.
@@ -58,6 +65,8 @@ class WebDavException(
 class WebDavClient(
     private val httpClient: OkHttpClient = defaultClient(),
 ) {
+    constructor(isLocalNetworkAccessGranted: () -> Boolean) :
+        this(defaultClient(isLocalNetworkAccessGranted))
 
     suspend fun testConnection(creds: WebDavCredentials): Unit = withContext(Dispatchers.IO) {
         val baseUrl = validateServerUrl(creds.serverUrl)
@@ -252,6 +261,12 @@ class WebDavClient(
             httpClient.newCall(request).execute().use(block)
         } catch (e: WebDavException) {
             throw e
+        } catch (e: LocalNetworkPermissionDeniedException) {
+            throw WebDavLocalNetworkPermissionException(
+                host = e.host,
+                message = e.message ?: "Local network permission required",
+                cause = e,
+            )
         } catch (e: Exception) {
             throw WebDavException(redact(e.message ?: "WebDAV network error", creds), cause = e)
         }
@@ -343,10 +358,14 @@ class WebDavClient(
         private const val PROPFIND_LIST =
             """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"""
 
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+        fun defaultClient(
+            isLocalNetworkAccessGranted: () -> Boolean = { true },
+        ): OkHttpClient = OkHttpClient.Builder()
             .cookieJar(CookieJar.NO_COOKIES)
             .followRedirects(false)
             .followSslRedirects(false)
+            .addInterceptor(LocalNetworkAddress.createGuardInterceptor(isGranted = isLocalNetworkAccessGranted))
+            .dns(LocalNetworkAddress.createGuardedDns(isGranted = isLocalNetworkAccessGranted))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

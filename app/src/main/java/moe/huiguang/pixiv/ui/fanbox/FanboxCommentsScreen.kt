@@ -33,7 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -67,7 +67,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.dialog.CouiDialogAction
@@ -100,6 +99,7 @@ import moe.huiguang.pixiv.data.net.TranslationScope
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.CenteredReadableBox
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.ArcLoadingSpinner
 import moe.huiguang.pixiv.design.components.PrimaryButton
 import moe.huiguang.pixiv.design.components.RetryErrorState
@@ -111,7 +111,7 @@ import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.ui.author.AuthorAvatar
 import moe.huiguang.pixiv.ui.comments.PlainCommentComposer
 import moe.huiguang.pixiv.ui.common.TranslatedStatusNote
-import moe.huiguang.pixiv.ui.common.TranslationGlowChip
+import moe.huiguang.pixiv.ui.common.TranslationPillButton
 import moe.huiguang.pixiv.ui.common.rememberInlineTranslation
 
 private const val FANBOX_COMMENT_MAX_LENGTH = 1000
@@ -639,13 +639,16 @@ fun FanboxCommentsScreen(
                             }
                         }
                         else -> {
-                            items(
+                            val seenKeys = HashSet<String>()
+                            itemsIndexed(
                                 items = items,
-                                key = { it.id.ifBlank { it.hashCode().toString() } },
-                            ) { comment ->
+                                key = { index, item ->
+                                    val base = item.id.ifBlank { "comment-$index" }
+                                    if (seenKeys.add(base)) base else "$base#$index"
+                                },
+                            ) { _, comment ->
                                 FanboxCommentCard(
                                     comment = comment,
-                                    backdrop = bodyBackdrop,
                                     translation = translation,
                                     translationConfig = translationConfig,
                                     canMutate = !loginRequired,
@@ -684,6 +687,7 @@ fun FanboxCommentsScreen(
         onDismissRequest = { pendingDelete = null },
         title = stringResource(R.string.comments_confirm_delete),
         message = stringResource(R.string.comments_delete_message),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(
@@ -716,7 +720,6 @@ fun FanboxCommentsScreen(
 @Composable
 private fun FanboxCommentCard(
     comment: FanboxComment,
-    backdrop: CouiBackdrop,
     translation: TranslationService?,
     translationConfig: TranslationConfig?,
     canMutate: Boolean,
@@ -740,7 +743,6 @@ private fun FanboxCommentCard(
     ) {
         FanboxCommentItemBody(
             comment = comment,
-            backdrop = backdrop,
             translation = translation,
             translationConfig = translationConfig,
             avatarSize = 36.dp,
@@ -762,7 +764,6 @@ private fun FanboxCommentCard(
                 comment.replies.forEach { reply ->
                     FanboxCommentItemBody(
                         comment = reply,
-                        backdrop = backdrop,
                         translation = translation,
                         translationConfig = translationConfig,
                         avatarSize = 28.dp,
@@ -780,7 +781,6 @@ private fun FanboxCommentCard(
 @Composable
 private fun FanboxCommentItemBody(
     comment: FanboxComment,
-    backdrop: CouiBackdrop,
     translation: TranslationService?,
     translationConfig: TranslationConfig?,
     avatarSize: Dp,
@@ -928,10 +928,10 @@ private fun FanboxCommentItemBody(
                             summaryColor = colors.summary,
                         )
                     } else {
-                        TranslationGlowChip(
+                        TranslationPillButton(
                             controller = translator,
-                            backdrop = backdrop,
-                            dark = dark,
+                            containerColor = pillBg,
+                            textColor = pillText,
                         )
                     }
                 }

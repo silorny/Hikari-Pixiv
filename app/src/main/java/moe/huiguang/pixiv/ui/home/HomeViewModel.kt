@@ -8,6 +8,7 @@ package moe.huiguang.pixiv.ui.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -31,6 +32,7 @@ import moe.huiguang.pixiv.data.store.ContentFilter
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.HomePaging
 import moe.huiguang.pixiv.data.store.HomeFeedCache
+import moe.huiguang.pixiv.data.store.HomeRecommendSource
 import moe.huiguang.pixiv.design.components.formatThrowableMarker
 
 sealed interface HomeUiState {
@@ -68,13 +70,16 @@ class HomeViewModel(
     private val cache: HomeFeedCache,
     initialOwner: String?,
     initialRecommendFilter: RecommendFilterConfig = RecommendFilterConfig(),
+    coroutineScopeOverride: CoroutineScope? = null,
+    private val fetchPixivision: suspend () -> List<PixivisionSummary> = { api.pixivisionList() },
+    private val fetchFeed: suspend (HomePaging) -> HomeFeed = { next ->
+        api.homeFeed(includePixivision = false, paging = next) ?: api.fallbackFeed()
+    },
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow<HomeUiState>(
-        cache.load(initialOwner)
-            ?.let { HomeUiState.Content(curateFeed(it.deduplicated(), initialRecommendFilter)) }
-            ?: HomeUiState.Loading,
-    )
+    private val scope = coroutineScopeOverride ?: viewModelScope
+
+    private val _state = MutableStateFlow<HomeUiState>(HomeUiState.Loading)
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
     /** Extra or historical ranking streams keyed by (tab, date); (0, null) uses feed.ranking. */
@@ -115,8 +120,8 @@ class HomeViewModel(
     private val _endReached = MutableStateFlow<Set<Pair<Int, Int>>>(emptySet())
     val endReached: StateFlow<Set<Pair<Int, Int>>> = _endReached.asStateFlow()
 
-    private val _refreshing = MutableStateFlow(false)
-    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+    private val _refreshingSections = MutableStateFlow<Set<Int>>(emptySet())
+    val refreshingSections: StateFlow<Set<Int>> = _refreshingSections.asStateFlow()
 
     private val _pendingRefreshFeed = MutableStateFlow<HomeFeed?>(null)
     val pendingRefreshFeed: StateFlow<HomeFeed?> = _pendingRefreshFeed.asStateFlow()
@@ -126,29 +131,17 @@ class HomeViewModel(
      * prefix and subsequent `loadMore` batches strictly append at the tail (preventing
      * cards from jumping mid-scroll).
      */
-    private val _recommendedHeadCutoff = MutableStateFlow(
-        (_state.value as? HomeUiState.Content)?.feed?.recommended?.size ?: 0,
-    )
+    private val _recommendedHeadCutoff = MutableStateFlow(0)
     val recommendedHeadCutoff: StateFlow<Int> = _recommendedHeadCutoff.asStateFlow()
 
-    private val _followingHeadCutoff = MutableStateFlow(
-        (_state.value as? HomeUiState.Content)?.feed?.following?.size ?: 0,
-    )
+    private val _followingHeadCutoff = MutableStateFlow(0)
     val followingHeadCutoff: StateFlow<Int> = _followingHeadCutoff.asStateFlow()
 
     /** Per-batch `(artworkCount, novelCount)` boundaries so appended `loadMore` novels stay in their own tail chunk. */
-    private val _recommendedBatches = MutableStateFlow(
-        (_state.value as? HomeUiState.Content)?.feed?.let {
-            listOf(it.recommended.size to it.novelRecommended.size)
-        } ?: emptyList(),
-    )
+    private val _recommendedBatches = MutableStateFlow<List<Pair<Int, Int>>>(emptyList())
     val recommendedBatches: StateFlow<List<Pair<Int, Int>>> = _recommendedBatches.asStateFlow()
 
-    private val _followingBatches = MutableStateFlow(
-        (_state.value as? HomeUiState.Content)?.feed?.let {
-            listOf(it.following.size to it.novelFollowing.size)
-        } ?: emptyList(),
-    )
+    private val _followingBatches = MutableStateFlow<List<Pair<Int, Int>>>(emptyList())
     val followingBatches: StateFlow<List<Pair<Int, Int>>> = _followingBatches.asStateFlow()
 
     private val pageByBucket = HashMap<Pair<Int, Int>, Int>()
@@ -165,21 +158,50 @@ class HomeViewModel(
         _endReached.value = _endReached.value.filterNot { it.first == HOME_SECTION_RECOMMEND }.toSet()
     }
 
-    private var loadedKey: String? = null
+    /** Refreshes Recommend whenever source/R-18 settings change, even across tab recreation. */
+    fun syncRecommendSourceConfig(
+        sessionId: String?,
+        showR18InRecommend: Boolean,
+        source: HomeRecommendSource,
+        hasWebCookie: Boolean,
+    ) {
+        val next = RecommendSourceSignature(showR18InRecommend, source, hasWebCookie)
+        val previous = recommendSourceSignature
+        if (previous == null) {
+            recommendSourceSignature = next
+            return
+        }
+        if (previous != next) {
+            recommendSourceSignature = next
+            if (loadJob != null) {
+                refresh(sessionId, activeSection = HOME_SECTION_RECOMMEND)
+            }
+        }
+    }
+
+    private data class RecommendSourceSignature(
+        val showR18InRecommend: Boolean,
+        val source: HomeRecommendSource,
+        val hasWebCookie: Boolean,
+    )
+
     private var owner: String? = initialOwner
     private var recommendFilter: RecommendFilterConfig = initialRecommendFilter
+    private var recommendSourceSignature: RecommendSourceSignature? = null
     private var inFlight = false
     private var loadJob: Job? = null
+    private var recommendRefreshJob: Job? = null
+    private var dynamicsRefreshJob: Job? = null
     private var pixivisionJob: Job? = null
-    private var pixivisionFetched = false
+    private var deferredPixivision: List<PixivisionSummary>? = null
     private val bucketJobs = HashMap<Pair<Int, Int>, Job>()
+    private val bookmarkHeadJobs = HashMap<Boolean, Job>()
     private val rankingPageByKey = HashMap<RankingBucketKey, Int>()
     private val rankingDryBatches = HashMap<RankingBucketKey, Int>()
     private val rankingJobs = HashMap<RankingBucketKey, Job>()
     /** Tracks whether the user has scrolled down the Recommend waterfall, so background refresh waits safely. */
     private var recommendScrolledAway = false
-    /** A cached feed paints instantly, then refreshes once per process. */
-    private var refreshPending = _state.value is HomeUiState.Content
+    private var loadGeneration = 0L
 
     fun updateRecommendFilter(config: RecommendFilterConfig) {
         if (config == recommendFilter) return
@@ -199,15 +221,20 @@ class HomeViewModel(
         _pendingRefreshFeed.value?.let { pending ->
             _pendingRefreshFeed.value = curateFeed(pending, config)
         }
-        if (relaxed && !recommendScrolledAway && !inFlight) {
-            load(manual = false)
+        if (relaxed && !recommendScrolledAway && HOME_SECTION_RECOMMEND !in _refreshingSections.value && _state.value is HomeUiState.Content) {
+            refreshRecommendSection()
         }
     }
 
     fun setRecommendScrolledAway(away: Boolean) {
         recommendScrolledAway = away
-        if (!away && _pendingRefreshFeed.value != null) {
+        if (!away) {
             applyPendingRefresh()
+            deferredPixivision?.let { features ->
+                deferredPixivision = null
+                val current = (_state.value as? HomeUiState.Content)?.feed ?: return
+                _state.value = HomeUiState.Content(current.copy(pixivision = features))
+            }
         }
     }
 
@@ -221,37 +248,22 @@ class HomeViewModel(
 
     /** Loads once per account; resets account-scoped state immediately when [sessionId] changes. */
     fun ensureLoaded(sessionId: String?) {
-        val key = sessionId ?: GUEST
-        val accountChanged = loadedKey != null && loadedKey != key
-        owner = sessionId
-        if (accountChanged) {
-            loadJob?.cancel()
-            loadJob = null
-            inFlight = false
-            pixivisionJob?.cancel()
-            pixivisionJob = null
-            pixivisionFetched = false
-            _pendingRefreshFeed.value = null
-            resetPaginationState()
-            val cached = cache.load(sessionId)
-                ?.let { curateFeed(it.deduplicated(), recommendFilter) }
-            if (cached != null) {
-                applyFeed(cached)
-            } else {
-                _state.value = HomeUiState.Loading
-            }
-            load()
-            return
-        }
-        if (loadedKey == key && _state.value is HomeUiState.Content) {
-            if (refreshPending) {
-                refreshPending = false
-                load()
-            }
-            return
-        }
-        if (inFlight) return
+        if (owner == sessionId && (inFlight || _state.value is HomeUiState.Content)) return
+        if (owner != sessionId) resetAccount(sessionId)
         load()
+    }
+
+    private fun resetAccount(sessionId: String?) {
+        owner = sessionId
+        loadJob?.cancel()
+        recommendRefreshJob?.cancel()
+        dynamicsRefreshJob?.cancel()
+        cancelPixivision()
+        recommendScrolledAway = false
+        _pendingRefreshFeed.value = null
+        _refreshingSections.value = emptySet()
+        _state.value = HomeUiState.Loading
+        resetPaginationState()
     }
 
     fun refresh(
@@ -260,37 +272,97 @@ class HomeViewModel(
         bookmarkPrivate: Boolean = false,
         rankingTab: Int = 0,
         rankingDate: String? = null,
+        forceAll: Boolean = false,
     ) {
-        owner = sessionId
-        if (activeSection == HOME_SECTION_BOOKMARKS && _state.value is HomeUiState.Content) {
-            refreshBookmarkSection(sessionId, bookmarkPrivate)
+        if (owner != sessionId) {
+            resetAccount(sessionId)
+            load()
             return
         }
-        if (activeSection == HOME_SECTION_RANKING && !rankingDate.isNullOrBlank() && _state.value is HomeUiState.Content) {
-            refreshDatedRanking(RankingBucketKey(rankingTab, rankingDate))
+        // A pull on the restored feed supersedes the initial network refresh.
+        if (inFlight) {
+            ++loadGeneration
+            loadJob?.cancel()
+            inFlight = false
+            _refreshingSections.value = emptySet()
+        }
+        if (forceAll || _state.value !is HomeUiState.Content) {
+            cancelPixivision()
+            recommendRefreshJob?.cancel()
+            dynamicsRefreshJob?.cancel()
+            _pendingRefreshFeed.value = null
+            _refreshingSections.value = emptySet()
+            loadJob?.cancel()
+            resetPaginationState()
+            load(manual = true, section = activeSection)
             return
         }
-        refreshPending = false
-        pixivisionFetched = false
-        pixivisionJob?.cancel()
-        pixivisionJob = null
-        _pendingRefreshFeed.value = null
-        loadJob?.cancel()
-        resetPaginationState()
-        load(manual = true)
+        when (activeSection) {
+            HOME_SECTION_RECOMMEND -> refreshRecommendSection()
+            HOME_SECTION_RANKING -> refreshRankingSection(RankingBucketKey(rankingTab, rankingDate?.takeIf { it.isNotBlank() }))
+            HOME_SECTION_DYNAMICS -> refreshDynamicsSection(sessionId)
+            HOME_SECTION_BOOKMARKS -> refreshBookmarkSection(sessionId, bookmarkPrivate)
+            else -> refreshRecommendSection()
+        }
     }
 
-    private fun refreshDatedRanking(key: RankingBucketKey) {
+    private fun refreshRecommendSection() {
+        val account = owner
+        cancelPixivision()
+        recommendRefreshJob?.cancel()
+        _pendingRefreshFeed.value = null
+        clearSectionBuckets(HOME_SECTION_RECOMMEND)
+        _refreshingSections.value = _refreshingSections.value + HOME_SECTION_RECOMMEND
+        recommendRefreshJob = scope.launch {
+            val stage = HomePaging()
+            val result = runCatching {
+                api.refreshHomeRecommend(includePixivision = false, paging = stage)
+                    ?: api.fallbackRecommendRefresh(includePixivision = false)
+            }
+            result.onSuccess { res ->
+                val latest = (_state.value as? HomeUiState.Content)?.feed ?: return@onSuccess
+                val curatedArt = RecommendQualityEngine.curateBatch(
+                    res.recommended.distinctBy { it.category to it.id },
+                    recommendFilter,
+                )
+                val curatedNovels = RecommendQualityEngine.curateBatch(
+                    res.novelRecommended.distinctBy { it.category to it.id },
+                    recommendFilter,
+                )
+                val mergedPixivision = res.pixivision.distinctBy { it.id }
+                    .ifEmpty { latest.pixivision }
+                paging.clearRecommendations()
+                paging.commitRecommendations(stage)
+                relay = RecommendationRelay().include(curatedArt)
+                _recommendedHeadCutoff.value = curatedArt.size
+                _recommendedBatches.value = listOf(curatedArt.size to curatedNovels.size)
+                val updated = latest.copy(
+                    recommended = curatedArt,
+                    novelRecommended = curatedNovels,
+                    pixivision = mergedPixivision,
+                )
+                _state.value = HomeUiState.Content(updated)
+                withContext(Dispatchers.IO) {
+                    cache.save(account, updated)
+                }
+                if (res.pixivision.isEmpty()) refreshPixivision()
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+            _refreshingSections.value = _refreshingSections.value - HOME_SECTION_RECOMMEND
+        }
+    }
+
+    private fun refreshRankingSection(key: RankingBucketKey) {
+        val account = owner
         rankingJobs[key]?.cancel()
-        rankingDryBatches.remove(key)
-        rankingPageByKey.remove(key)
         _rankingErrors.value = _rankingErrors.value - key
         _rankingLoadMoreErrors.value = _rankingLoadMoreErrors.value - key
         _rankingLoadMoreErrorMessages.value = _rankingLoadMoreErrorMessages.value - key
         _rankingEndReached.value = _rankingEndReached.value - key
-        _refreshing.value = true
+        _refreshingSections.value = _refreshingSections.value + HOME_SECTION_RANKING
         _rankingLoadingMore.value = _rankingLoadingMore.value + key
-        rankingJobs[key] = viewModelScope.launch {
+        rankingJobs[key] = scope.launch {
             runCatching {
                 api.homeSectionMore(
                     section = HOME_SECTION_RANKING,
@@ -301,8 +373,18 @@ class HomeViewModel(
             }
                 .onSuccess { fetched ->
                     val unique = fetched.distinctBy { it.category to it.id }
-                    _rankingBuckets.value = _rankingBuckets.value + (key to unique)
+                    if (key.tab == 0 && key.date == null) {
+                        val latest = (_state.value as? HomeUiState.Content)?.feed ?: return@onSuccess
+                        val updated = latest.copy(ranking = unique)
+                        _state.value = HomeUiState.Content(updated)
+                        withContext(Dispatchers.IO) {
+                            cache.save(account, updated)
+                        }
+                    } else {
+                        _rankingBuckets.value = _rankingBuckets.value + (key to unique)
+                    }
                     rankingPageByKey[key] = 1
+                    rankingDryBatches.remove(key)
                     if (unique.isEmpty()) {
                         _rankingEndReached.value = _rankingEndReached.value + key
                     }
@@ -312,12 +394,62 @@ class HomeViewModel(
                     _rankingErrors.value = _rankingErrors.value + (key to formatThrowableMarker(err))
                 }
             _rankingLoadingMore.value = _rankingLoadingMore.value - key
-            _refreshing.value = false
+            _refreshingSections.value = _refreshingSections.value - HOME_SECTION_RANKING
         }
+    }
+
+    private fun refreshDynamicsSection(sessionId: String?) {
+        if (sessionId.isNullOrBlank()) return
+        dynamicsRefreshJob?.cancel()
+        clearSectionBuckets(HOME_SECTION_DYNAMICS)
+        _refreshingSections.value = _refreshingSections.value + HOME_SECTION_DYNAMICS
+        dynamicsRefreshJob = scope.launch {
+            val stage = HomePaging()
+            val result = runCatching {
+                coroutineScope {
+                    val artJob = async { api.homeSectionMore(HOME_SECTION_DYNAMICS, 0, page = 1, paging = stage) }
+                    val novelJob = async { runCatching { api.homeSectionMore(HOME_SECTION_DYNAMICS, 3, page = 1, paging = stage) }.getOrDefault(emptyList()) }
+                    artJob.await() to novelJob.await()
+                }
+            }
+            result.onSuccess { (fetchedArt, fetchedNovels) ->
+                val latest = (_state.value as? HomeUiState.Content)?.feed ?: return@onSuccess
+                val uniqueArt = fetchedArt.distinctBy { it.category to it.id }
+                val uniqueNovels = fetchedNovels.distinctBy { it.category to it.id }
+                paging.clearFollowing()
+                paging.commitFollowing(stage)
+                _followingHeadCutoff.value = uniqueArt.size
+                _followingBatches.value = listOf(uniqueArt.size to uniqueNovels.size)
+                val updated = latest.copy(
+                    following = uniqueArt,
+                    novelFollowing = uniqueNovels,
+                    novelFollowingFallback = uniqueNovels.isEmpty(),
+                )
+                _state.value = HomeUiState.Content(updated)
+                withContext(Dispatchers.IO) {
+                    cache.save(sessionId, updated)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+            _refreshingSections.value = _refreshingSections.value - HOME_SECTION_DYNAMICS
+        }
+    }
+
+    private fun clearSectionBuckets(section: Int) {
+        val toCancel = bucketJobs.keys.filter { it.first == section }
+        toCancel.forEach { key -> bucketJobs.remove(key)?.cancel() }
+        pageByBucket.keys.removeAll { it.first == section }
+        dryBatches.keys.removeAll { it.first == section }
+        _loadingMore.value = _loadingMore.value.filterNot { it.first == section }.toSet()
+        _loadMoreErrors.value = _loadMoreErrors.value.filterNot { it.first == section }.toSet()
+        _loadMoreErrorMessages.value = _loadMoreErrorMessages.value.filterKeys { it.first != section }
+        _endReached.value = _endReached.value.filterNot { it.first == section }.toSet()
     }
 
     private fun refreshBookmarkSection(sessionId: String?, privateOnly: Boolean) {
         if (sessionId.isNullOrBlank()) return
+        bookmarkHeadJobs.remove(privateOnly)?.cancel()
         val bucket = bookmarkBucketKey(privateOnly)
         bucketJobs[bucket]?.cancel()
         dryBatches.remove(bucket)
@@ -325,9 +457,9 @@ class HomeViewModel(
         _loadMoreErrors.value = _loadMoreErrors.value - bucket
         _loadMoreErrorMessages.value = _loadMoreErrorMessages.value - bucket
         _endReached.value = _endReached.value - bucket
-        _refreshing.value = true
+        _refreshingSections.value = _refreshingSections.value + HOME_SECTION_BOOKMARKS
         _loadingMore.value = _loadingMore.value + bucket
-        bucketJobs[bucket] = viewModelScope.launch {
+        bucketJobs[bucket] = scope.launch {
             runCatching { api.bookmarks(userId = sessionId, limit = BOOKMARK_PAGE_LIMIT, offset = 0, privateOnly = privateOnly) }
                 .onSuccess { fetched ->
                     val mapped = fetched.map { it.toSearchItem() }
@@ -354,33 +486,41 @@ class HomeViewModel(
                     _bookmarkErrors.value = _bookmarkErrors.value + (privateOnly to formatThrowableMarker(err))
                 }
             _loadingMore.value = _loadingMore.value - bucket
-            _refreshing.value = false
+            _refreshingSections.value = _refreshingSections.value - HOME_SECTION_BOOKMARKS
         }
     }
 
-    /** Lazily fetches Pixivision features for the Recommend tab when missing. */
-    fun ensurePixivisionLoaded() {
-        if (pixivisionFetched || pixivisionJob?.isActive == true) return
-        val current = (_state.value as? HomeUiState.Content)?.feed ?: return
-        if (current.pixivision.isNotEmpty()) {
-            pixivisionFetched = true
-            return
-        }
-        pixivisionJob = viewModelScope.launch {
-            val features = runCatching { api.pixivisionList().distinctBy { it.id } }.getOrDefault(emptyList())
-            if (features.isNotEmpty()) {
-                pixivisionFetched = true
-                val latest = (_state.value as? HomeUiState.Content)?.feed ?: return@launch
-                _state.value = HomeUiState.Content(latest.copy(pixivision = features))
-                _pendingRefreshFeed.value?.let { pending ->
-                    if (pending.pixivision.isEmpty()) {
-                        _pendingRefreshFeed.value = pending.copy(pixivision = features)
-                    }
-                }
-                val account = owner
-                withContext(Dispatchers.IO) {
-                    cache.load(account)?.let { cache.save(account, it.copy(pixivision = features)) }
-                }
+    private fun cancelPixivision() {
+        pixivisionJob?.cancel()
+        pixivisionJob = null
+        deferredPixivision = null
+    }
+
+    /** One optional HTML fetch per refresh, after the works are visible. Paging never retriggers it. */
+    private fun refreshPixivision() {
+        if (pixivisionJob?.isActive == true) return
+        val account = owner
+        pixivisionJob = scope.launch {
+            val features = try {
+                fetchPixivision().distinctBy { it.id }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            ensureActive()
+            if (account != owner || features.isEmpty()) return@launch
+            val current = (_state.value as? HomeUiState.Content)?.feed ?: return@launch
+            val pending = _pendingRefreshFeed.value
+            if ((pending ?: current).pixivision == features) return@launch
+            // Inserting a header while scrolled would shift the grid and its scroll anchor.
+            when {
+                pending != null -> _pendingRefreshFeed.value = pending.copy(pixivision = features)
+                recommendScrolledAway -> deferredPixivision = features
+                else -> _state.value = HomeUiState.Content(current.copy(pixivision = features))
+            }
+            withContext(Dispatchers.IO) {
+                cache.load(account)?.let { cache.save(account, it.copy(pixivision = features)) }
             }
         }
     }
@@ -414,6 +554,8 @@ class HomeViewModel(
 
     private fun resetPaginationState() {
         paging = HomePaging()
+        bookmarkHeadJobs.values.forEach { it.cancel() }
+        bookmarkHeadJobs.clear()
         bucketJobs.values.forEach { it.cancel() }
         bucketJobs.clear()
         rankingJobs.values.forEach { it.cancel() }
@@ -451,14 +593,14 @@ class HomeViewModel(
         val normalizedDate = date?.takeIf { it.isNotBlank() }
         if (tab == 0 && normalizedDate == null) return
         val key = RankingBucketKey(tab, normalizedDate)
-        if (key in _rankingBuckets.value && !forceRetry) return
+        if (!forceRetry && (key in _rankingBuckets.value || key in _rankingErrors.value)) return
         if (key in _rankingLoadingMore.value || (!forceRetry && key in _rankingEndReached.value)) return
         _rankingErrors.value = _rankingErrors.value - key
         _rankingLoadMoreErrors.value = _rankingLoadMoreErrors.value - key
         _rankingLoadMoreErrorMessages.value = _rankingLoadMoreErrorMessages.value - key
         if (forceRetry) _rankingEndReached.value = _rankingEndReached.value - key
         _rankingLoadingMore.value = _rankingLoadingMore.value + key
-        rankingJobs[key] = viewModelScope.launch {
+        rankingJobs[key] = scope.launch {
             runCatching {
                 api.homeSectionMore(
                     section = HOME_SECTION_RANKING,
@@ -496,7 +638,7 @@ class HomeViewModel(
         _rankingLoadMoreErrorMessages.value = _rankingLoadMoreErrorMessages.value - key
         val nextPage = (rankingPageByKey[key] ?: 1) + 1
         _rankingLoadingMore.value = _rankingLoadingMore.value + key
-        rankingJobs[key] = viewModelScope.launch {
+        rankingJobs[key] = scope.launch {
             runCatching {
                 api.homeSectionMore(
                     section = HOME_SECTION_RANKING,
@@ -512,9 +654,10 @@ class HomeViewModel(
                     _rankingBuckets.value[key].orEmpty()
                 }
                 val fresh = filterFresh(targetList, fetched)
+                // A duplicate page still consumed this cursor. Only retry the same page on failure.
+                if (fetched.isNotEmpty()) rankingPageByKey[key] = nextPage
                 if (fresh.isNotEmpty()) {
                     rankingDryBatches[key] = 0
-                    rankingPageByKey[key] = nextPage
                     if (tab == 0 && normalizedDate == null) {
                         _state.value = HomeUiState.Content(latest.copy(ranking = latest.ranking + fresh))
                     } else {
@@ -543,7 +686,7 @@ class HomeViewModel(
         forceRetry: Boolean = false,
     ) {
         if (sessionId.isNullOrBlank()) return
-        if (privateOnly in _bookmarkBuckets.value && !forceRetry) return
+        if (!forceRetry && (privateOnly in _bookmarkBuckets.value || privateOnly in _bookmarkErrors.value)) return
         val bucket = bookmarkBucketKey(privateOnly)
         if (bucket in _loadingMore.value || (!forceRetry && bucket in _endReached.value)) return
         _bookmarkErrors.value = _bookmarkErrors.value - privateOnly
@@ -553,7 +696,7 @@ class HomeViewModel(
             _loadMoreErrorMessages.value = _loadMoreErrorMessages.value - bucket
         }
         _loadingMore.value = _loadingMore.value + bucket
-        bucketJobs[bucket] = viewModelScope.launch {
+        bucketJobs[bucket] = scope.launch {
             runCatching {
                 api.bookmarks(
                     userId = sessionId,
@@ -590,11 +733,12 @@ class HomeViewModel(
 
     /** Prepends newly added bookmarks onto already-loaded visibility streams without resetting scroll. */
     fun mergeNewHeadBookmarks(sessionId: String?) {
-        if (sessionId.isNullOrBlank()) return
+        if (sessionId.isNullOrBlank() || sessionId != owner) return
         val loadedVisibilities = _bookmarkBuckets.value.keys.toList()
         if (loadedVisibilities.isEmpty()) return
         loadedVisibilities.forEach { privateOnly ->
-            viewModelScope.launch {
+            bookmarkHeadJobs[privateOnly]?.cancel()
+            bookmarkHeadJobs[privateOnly] = scope.launch {
                 runCatching {
                     api.bookmarks(
                         userId = sessionId,
@@ -603,6 +747,8 @@ class HomeViewModel(
                         privateOnly = privateOnly,
                     )
                 }.onSuccess { fetched ->
+                    ensureActive()
+                    if (sessionId != owner) return@onSuccess
                     val current = _bookmarkBuckets.value[privateOnly] ?: return@onSuccess
                     val mapped = fetched.map { it.toSearchItem() }
                     val freshArt = filterFresh(current.artworks, mapped.filter { it.category != SearchCategory.NOVEL })
@@ -646,7 +792,7 @@ class HomeViewModel(
             _loadMoreErrors.value = _loadMoreErrors.value - bucket
             _loadMoreErrorMessages.value = _loadMoreErrorMessages.value - bucket
             _loadingMore.value = _loadingMore.value + bucket
-            bucketJobs[bucket] = viewModelScope.launch {
+            bucketJobs[bucket] = scope.launch {
                 runCatching {
                     api.bookmarks(
                         userId = uid,
@@ -672,6 +818,11 @@ class HomeViewModel(
                     } else {
                         val misses = (dryBatches[bucket] ?: 0) + 1
                         dryBatches[bucket] = misses
+                        if (fetched.isNotEmpty()) {
+                            _bookmarkBuckets.value += privateOnly to latest.copy(
+                                nextOffset = latest.nextOffset + BOOKMARK_PAGE_LIMIT,
+                            )
+                        }
                         if (fetched.isEmpty() || misses >= 2) {
                             _endReached.value = _endReached.value + bucket
                         }
@@ -691,7 +842,7 @@ class HomeViewModel(
         val nextPage = (pageByBucket[bucket] ?: 1) + 1
         _loadingMore.value = _loadingMore.value + bucket
 
-        bucketJobs[bucket] = viewModelScope.launch {
+        bucketJobs[bucket] = scope.launch {
             if (section == HOME_SECTION_RECOMMEND) {
                 try {
                     recommendationLock.withLock { appendRecommendations(category, nextPage) }
@@ -816,28 +967,41 @@ class HomeViewModel(
         }
     }
 
-    private fun load(manual: Boolean = false) {
-        loadedKey = owner ?: GUEST
-        refreshPending = false
+    private suspend fun prepareFeed(raw: HomeFeed): HomeFeed {
+        val unique = withContext(Dispatchers.Default) { raw.deduplicated() }
+        while (true) {
+            val filter = recommendFilter
+            val result = withContext(Dispatchers.Default) { curateFeed(unique, filter) }
+            if (filter == recommendFilter) return result
+        }
+    }
+
+    private fun load(manual: Boolean = false, section: Int = HOME_SECTION_RECOMMEND) {
+        val account = owner
+        val generation = ++loadGeneration
         inFlight = true
-        if (manual) _refreshing.value = true
-        val key = loadedKey
+        if (manual) _refreshingSections.value = _refreshingSections.value + section
         loadJob?.cancel()
-        loadJob = viewModelScope.launch {
-            if (_state.value !is HomeUiState.Content) _state.value = HomeUiState.Loading
-            val nextPaging = HomePaging()
-            val result = runCatching {
-                val raw = api.homeFeed(includePixivision = true, paging = nextPaging) ?: api.fallbackFeed()
-                curateFeed(raw.deduplicated(), recommendFilter)
+        loadJob = scope.launch {
+            val restore = if (_state.value is HomeUiState.Content) null else {
+                _state.value = HomeUiState.Loading
+                launch restoreCache@{
+                    val cached = withContext(Dispatchers.IO) { cache.load(account) } ?: return@restoreCache
+                    val feed = prepareFeed(cached)
+                    if (generation == loadGeneration && owner == account && _state.value == HomeUiState.Loading) {
+                        applyFeed(feed)
+                    }
+                }
             }
+            val nextPaging = HomePaging()
+            val result = runCatching { prepareFeed(fetchFeed(nextPaging)) }
+            ensureActive()
+            if (generation != loadGeneration || account != owner) return@launch
             result.onSuccess { rawFeed ->
+                restore?.cancel()
                 val existingPixivision = (_state.value as? HomeUiState.Content)?.feed?.pixivision.orEmpty()
                     .ifEmpty { _pendingRefreshFeed.value?.pixivision.orEmpty() }
                 val feed = preservePixivisionIfEmpty(rawFeed, existingPixivision)
-                pixivisionFetched = feed.pixivision.isNotEmpty()
-                withContext(Dispatchers.IO) {
-                    cache.save(owner, feed)
-                }
                 if (!manual && _state.value is HomeUiState.Content && recommendScrolledAway) {
                     pendingPaging = nextPaging
                     _pendingRefreshFeed.value = feed
@@ -847,23 +1011,24 @@ class HomeViewModel(
                     paging = nextPaging
                     applyFeed(feed)
                 }
-                if (feed.pixivision.isEmpty()) {
-                    ensurePixivisionLoaded()
-                }
+                withContext(Dispatchers.IO) { cache.save(account, feed) }
+                if (rawFeed.pixivision.isEmpty()) refreshPixivision()
             }.onFailure { error ->
                 if (error is CancellationException) throw error
-                if (_state.value !is HomeUiState.Content) {
+                restore?.join()
+                val restored = (_state.value as? HomeUiState.Content)?.feed
+                if (restored == null) {
                     _state.value = HomeUiState.Error(formatThrowableMarker(error))
+                } else if (restored.pixivision.isEmpty()) {
+                    refreshPixivision()
                 }
             }
             inFlight = false
-            _refreshing.value = false
-            if (key == loadedKey) loadedKey = key
+            _refreshingSections.value = _refreshingSections.value - section
         }
     }
 
     private companion object {
-        const val GUEST = "guest"
         const val BOOKMARK_PAGE_LIMIT = 24
 
         fun bookmarkBucketKey(privateOnly: Boolean): Pair<Int, Int> =

@@ -81,6 +81,7 @@ import moe.huiguang.pixiv.data.net.PixivOAuthClient
 import moe.huiguang.pixiv.data.net.sanitizeUserFacingError
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.AdaptiveTokens
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.design.components.NextChevron
 import moe.huiguang.pixiv.design.components.PrimaryButton
 import moe.huiguang.pixiv.design.components.touchAction
@@ -481,6 +482,7 @@ fun LoginScreen(
         message = stringResource(R.string.login_callback_dialog_message),
         placeholder = stringResource(R.string.login_callback_placeholder),
         clearContentDescription = clearText,
+        placement = rememberAdaptiveDialogPlacement(),
         onDismissRequest = {
             callbackDraft.clearText()
             showCallbackDialog = false
@@ -515,6 +517,7 @@ fun LoginScreen(
         message = stringResource(R.string.login_refresh_dialog_message),
         placeholder = stringResource(R.string.login_refresh_placeholder),
         clearContentDescription = clearText,
+        placement = rememberAdaptiveDialogPlacement(),
         onDismissRequest = {
             refreshDraft.clearText()
             showRefreshDialog = false
@@ -554,6 +557,7 @@ fun LoginScreen(
         onDismissRequest = { problem = null },
         title = stringResource(R.string.login_failed_title),
         message = problem.orEmpty(),
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(

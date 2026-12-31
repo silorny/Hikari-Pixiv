@@ -164,3 +164,39 @@ fun FollowChip(
         modifier = modifier,
     )
 }
+
+/**
+ * Shared watchlist toggle pill mirroring [FollowChip]'s exact material and
+ * 200ms color cross-fade: blue accent when unwatched, luminous white capsule
+ * when watched (no leading icon).
+ */
+@Composable
+fun WatchSeriesChip(
+    isWatched: Boolean,
+    unwatchedLabel: String,
+    watchedLabel: String,
+    onClick: () -> Unit,
+    backdrop: CouiBackdrop,
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val accent = CouiTheme.colorSchemeFor(dark).controlAccent
+    val targetColor = when {
+        !isWatched -> accent
+        dark -> Color(0xEAEFF3F6)
+        else -> null
+    }
+    val targetTextColor = if (dark && isWatched) Color(0xFF14171A) else null
+    GlowChip(
+        text = if (isWatched) watchedLabel else unwatchedLabel,
+        selected = !isWatched,
+        haptic = if (isWatched) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn,
+        whiteMaterial = !dark,
+        colored = targetColor,
+        textColor = targetTextColor,
+        onClick = onClick,
+        backdrop = backdrop,
+        dark = dark,
+        modifier = modifier,
+    )
+}

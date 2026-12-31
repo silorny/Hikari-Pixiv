@@ -61,6 +61,7 @@
    - 许可协议：Apache-2.0
    - 版权归属：JetBrains s.r.o. and Compose Multiplatform Contributors
    - 主页：https://github.com/JetBrains/compose-multiplatform
+   - 说明：含 JetBrains Compose Multiplatform 移植的 org.jetbrains.androidx.lifecycle 与 org.jetbrains.androidx.savedstate 构件
 
 5. AndroidX & Jetpack Compose
    - 许可协议：Apache-2.0
@@ -112,7 +113,7 @@
     - 许可协议：ISC / MIT (Feather)
     - 版权归属：Copyright (c) 2026 Lucide Icons and Contributors（含衍生自 Feather 的 MIT 图标，Copyright (c) 2013-present Cole Bemis）
     - 主页：https://lucide.dev/icons/
-    - 说明：详情/查看器/阅读器/收藏页的通用操作图标（下载、外链、导出、书签、重置、检查、眼睛、最大化等）；其中 LucideThin.kt 将 40 个 Lucide 图标统一调整为 1.4dp 描边宽度（保留原有路径几何与许可说明）
+    - 说明：详情/查看器/阅读器/收藏页的通用操作图标（下载、外链、导出、书签、重置、检查、眼睛、最大化等）；其中 LucideThin.kt 将 57 个 Lucide 图标统一调整为 1.4dp 描边宽度（保留原有路径几何与许可说明）
 
 15. Compose Icons / Composables (icons-lucide)
     - 许可协议：MIT
@@ -126,6 +127,12 @@
     - 主页：https://gitee.com/itgsa_sharedviewkit/SharedViewDemo
     - 构件溯源：app/libs/sharedview-kit-1.0.0.5.aar（SHA-256: 7C0937ECDE545A262619E5FA19D56A21B0AD3FD8013CBC4FE058C497808702BD）
     - 说明：支持一镜到底窗口转场协议的设备端窗口过渡支持库（仅用于受支持设备上作品卡片与详情/查看器之间的连贯转场，不支持的设备自动回退系统原生转场）
+
+17. Mozilla Public Suffix List（随 OkHttp 内置分发）
+    - 许可协议：MPL-2.0
+    - 版权归属：Mozilla Foundation & Public Suffix List Contributors
+    - 主页：https://publicsuffix.org/
+    - 说明：由 OkHttp 打包内置于 assets/PublicSuffixDatabase.list；依据 MPL-2.0 第 3.2(a) 条，原始列表数据可通过 https://publicsuffix.org/list/public_suffix_list.dat 获取
 
 四、开发与测试期依赖（不随应用安装包分发）
 ------------------------------------------
@@ -142,7 +149,7 @@
    - 许可协议：Apache-2.0
    - 版权归属：The Android Open Source Project / Vaadin Ltd.
    - 主页：https://github.com/vaadin/android-json
-   - 说明：仅用于 :data 模块 JVM 单元测试（testImplementation），不随应用 APK 分发
+   - 说明：仅用于 :app 与 :data 模块 JVM 单元测试（testImplementation），不随应用 APK 分发
 
 3. Hamcrest Core (org.hamcrest:hamcrest-core)
    - 许可协议：BSD-3-Clause

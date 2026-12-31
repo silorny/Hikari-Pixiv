@@ -39,6 +39,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,8 +49,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -57,6 +60,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.offset
@@ -64,8 +68,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -200,14 +206,17 @@ import com.itos.coui.theme.LocalCouiContentColor
 import com.itos.coui.topappbar.CouiTopAppBarButtonDefaults
 import com.itos.coui.topappbar.TopAppBarSurface
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.huiguang.pixiv.App
 import moe.huiguang.pixiv.LocalVolumeKeyHandler
@@ -254,6 +263,8 @@ import moe.huiguang.pixiv.data.text.NovelLanguageDetector
 import java.text.DateFormat
 import java.util.Date
 import moe.huiguang.pixiv.design.AdaptiveTokens
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
+import moe.huiguang.pixiv.design.rememberWindowSizeDp
 import moe.huiguang.pixiv.design.components.softClickable
 import moe.huiguang.pixiv.design.components.touchAction
 import moe.huiguang.pixiv.design.components.touchSelection
@@ -278,6 +289,7 @@ import moe.huiguang.pixiv.design.components.SwitchSettingItem
 import moe.huiguang.pixiv.design.components.WorkRow
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
 import moe.huiguang.pixiv.ui.common.ExternalLinkConfirmDialog
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.copyPlainText
 import moe.huiguang.pixiv.ui.common.openExternalUrl
 import moe.huiguang.pixiv.ui.novel.NovelCache
@@ -486,12 +498,14 @@ fun ReaderScreen(
     val rawBlocks = remember(work.id, work.content, work.embeddedImages) {
         NovelBlocks.build(work.content, work.embeddedImages)
     }
+    val imageRatios = remember(work.id) { mutableStateMapOf<String, Float>() }
     var resolvedPixivImages by remember(work.id) { mutableStateOf<Map<String, NovelImage>>(emptyMap()) }
     LaunchedEffect(work.id, rawBlocks) {
         val pending = rawBlocks.filterIsInstance<NovelBlock.Image>()
             .filter { it.image == null && it.pixivIllustId != null }
         if (pending.isEmpty()) return@LaunchedEffect
         val resolved = LinkedHashMap<String, NovelImage>()
+        val knownRatios = LinkedHashMap<String, Float>()
         val pagesCache = HashMap<String, List<IllustPage>>()
         for (item in pending) {
             val illustId = item.pixivIllustId ?: continue
@@ -500,6 +514,9 @@ fun ReaderScreen(
             }
             val chosen = illustPages.getOrNull((item.pixivPage - 1).coerceAtLeast(0))
             if (chosen != null) {
+                if (chosen.width > 0 && chosen.height > 0) {
+                    knownRatios[item.imageId] = chosen.width.toFloat() / chosen.height
+                }
                 resolved[item.imageId] = NovelImage(
                     imageId = item.imageId,
                     displayUrl = chosen.regularUrl,
@@ -517,6 +534,7 @@ fun ReaderScreen(
             }
         }
         if (resolved.isNotEmpty()) {
+            imageRatios.putAll(knownRatios)
             resolvedPixivImages = resolved
         }
     }
@@ -591,22 +609,12 @@ fun ReaderScreen(
     }
     val displayedTitle = headingTitle.primary
     val displayedAuthor = scriptAuthor
-    val imageRatios = remember(work.id) { mutableStateMapOf<String, Float>() }
     val imageSizes = remember(work.id) { mutableStateMapOf<String, IntSize>() }
     val authorFormattedIndent = remember(blocks) {
         NovelBlocks.hasExplicitAuthorIndentation(blocks)
     }
-    val embeddedImages = remember(blocks) {
-        blocks.mapIndexedNotNull { idx, b -> (b as? NovelBlock.Image)?.image?.let { idx to it } }
-    }
-    val viewerPages = remember(embeddedImages, imageSizes.toMap(), imageRatios.toMap()) {
-        embeddedImages.map { (_, img) ->
-            val knownSize = imageSizes[img.imageId]
-            val knownRatio = imageRatios[img.imageId]
-            val w = knownSize?.width ?: knownRatio?.takeIf { it > 0f }?.let { (it * 1000f).roundToInt() } ?: 0
-            val h = knownSize?.height ?: knownRatio?.takeIf { it > 0f }?.let { 1000 } ?: 0
-            IllustPage(img.displayUrl, img.originalUrl, w, h)
-        }
+    val embeddedImages = remember(resolvedBlocks) {
+        resolvedBlocks.mapIndexedNotNull { idx, b -> (b as? NovelBlock.Image)?.image?.let { idx to it } }
     }
     val hasExplicitChapters = remember(blocks) {
         blocks.any { it is NovelBlock.Chapter }
@@ -622,11 +630,17 @@ fun ReaderScreen(
     }
     var searchActive by rememberSaveable(work.id) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(work.id) { mutableStateOf("") }
-    val searchHits = remember(blocks, searchQuery, searchActive) {
-        if (!searchActive || searchQuery.isBlank()) emptyList() else NovelBlocks.search(blocks, searchQuery)
-    }
-    var searchHitIndex by remember(work.id, searchQuery) { mutableIntStateOf(0) }
     val activeHighlightQuery = if (searchActive) searchQuery.trim() else ""
+    var searchResult by remember(work.id, blocks, activeHighlightQuery) {
+        mutableStateOf<List<NovelSearchHit>?>(null)
+    }
+    LaunchedEffect(work.id, blocks, activeHighlightQuery) {
+        if (activeHighlightQuery.isEmpty()) return@LaunchedEffect
+        delay(120)
+        searchResult = searchReaderBlocks(blocks, activeHighlightQuery)
+    }
+    val searchHits = searchResult.orEmpty()
+    var searchHitIndex by remember(work.id, blocks, activeHighlightQuery) { mutableIntStateOf(0) }
     val searchHighlightColor = accent.copy(alpha = 0.28f)
 
     val listState = rememberLazyListState()
@@ -726,7 +740,7 @@ fun ReaderScreen(
     val originalFamily = readerTypeface(style.fontFamily, originalTag)
     val resolvedFontFamily = if (novelTranslator.mode == NovelTranslationMode.OFF) originalFamily
         else readerTypeface(style.fontFamily, novelTranslator.resolvedTargetCode)
-    val bodyStyle = remember(style, palette.ink, resolvedFontFamily) {
+    val bodyStyle = remember(style.fontSize, style.weight, style.lineSpacing, palette.ink, resolvedFontFamily) {
         TextStyle(
             color = palette.ink,
             fontSize = style.fontSize.sp,
@@ -739,22 +753,24 @@ fun ReaderScreen(
         )
     }
     val sourceSize = (style.fontSize - 2).coerceAtLeast(11)
-    val sourceStyle = bodyStyle.copy(
-        fontFamily = originalFamily,
-        color = palette.subtle,
-        fontSize = sourceSize.sp,
-        lineHeight = (sourceSize * style.lineSpacing.coerceAtMost(1.6f)).sp,
-    )
+    val sourceStyle = remember(bodyStyle, originalFamily, palette.subtle, sourceSize, style.lineSpacing) {
+        bodyStyle.copy(
+            fontFamily = originalFamily,
+            color = palette.subtle,
+            fontSize = sourceSize.sp,
+            lineHeight = (sourceSize * style.lineSpacing.coerceAtMost(1.6f)).sp,
+        )
+    }
     val jumpToPageHolder = remember { mutableStateOf<(Int) -> Unit>({}) }
     val bodyUriHolder = remember { mutableStateOf<(String) -> Unit>({}) }
 
-    LaunchedEffect(paged, work.id, blocks) {
-        if (!paged) return@LaunchedEffect
+    LaunchedEffect(paged, work.id, embeddedImages) {
+        if (!paged || embeddedImages.isEmpty()) return@LaunchedEffect
         val loader = SingletonImageLoader.get(context)
-        blocks.forEach { block ->
-            val img = (block as? NovelBlock.Image)?.image ?: return@forEach
-            if (imageRatios.containsKey(img.imageId)) return@forEach
-            runCatching {
+        val pending = mutableMapOf<String, Float>()
+        for ((_, img) in embeddedImages.distinctBy { it.second.imageId }) {
+            if (img.imageId in imageRatios || img.displayUrl.isBlank()) continue
+            try {
                 val req = ImageRequest.Builder(context)
                     .data(img.displayUrl)
                     .size(600)
@@ -762,28 +778,42 @@ fun ReaderScreen(
                     .build()
                 val res = loader.execute(req).image
                 if (res != null && res.height > 0 && res.width > 0) {
-                    imageRatios[img.imageId] = res.width.toFloat() / res.height.toFloat()
+                    pending[img.imageId] = res.width.toFloat() / res.height.toFloat()
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The visible image can still report its dimensions after a retry.
             }
         }
+        imageRatios.putAll(pending.filterKeys { it !in imageRatios })
     }
 
-    val ratiosSnapshot = imageRatios.toMap()
+    var ratiosSnapshot by remember(work.id, paged) { mutableStateOf(imageRatios.toMap()) }
     var pageBreakAnchor by remember(work.id) { mutableStateOf<Int?>(null) }
     val hasSeriesEnd = series != null
+    // Margins are already reflected in pagedContentSize. Page animation and
+    // volume-key preferences do not change the measured or rendered text.
     val readerPages = remember(
+        work.id,
         pageBreakAnchor,
-        blocks, scriptBlocks, novelTranslator.mode, cleanBilingualMap, sourceStyle,
+        blocks, scriptBlocks, novelTranslator.mode, cleanBilingualMap,
         headingTitle,
         displayedAuthor,
-        style,
+        bodyStyle,
+        sourceStyle,
+        style.indent,
+        style.paragraphSpacing,
+        showRuby,
         resolvedFontFamily,
         originalFamily,
         authorFormattedIndent,
         accent,
+        density,
+        textMeasurer,
+        LocalConfiguration.current.locales,
         pagedContentSize,
         paged,
-        activeHighlightQuery,
         ratiosSnapshot,
         hasSeriesEnd,
     ) {
@@ -818,8 +848,6 @@ fun ReaderScreen(
                 measurer = textMeasurer,
                 onJumpPage = { p -> jumpToPageHolder.value(p) },
                 onJumpUri = { url -> bodyUriHolder.value(url) },
-                highlightQuery = activeHighlightQuery,
-                highlightColor = searchHighlightColor,
             )
         }
     }
@@ -865,6 +893,28 @@ fun ReaderScreen(
     val latestReaderPages by rememberUpdatedState(readerPages)
     // Re-anchor after cache restoration, but never pull a reader back after they turn a page.
     var followBreak by remember(work.id) { mutableStateOf(false) }
+    // Only the page geometry waits for a quiet period. Visible images can use their
+    // actual aspect ratios immediately, including those arriving during a page turn.
+    var imageAnchor by remember(work.id, paged) { mutableStateOf<Pair<Int, PageSlice>?>(null) }
+    LaunchedEffect(work.id, paged, pagerState) {
+        if (!paged) return@LaunchedEffect
+        snapshotFlow { imageRatios.toMap() }.debounce(200).collectLatest { ratios ->
+            if (ratios == ratiosSnapshot) return@collectLatest
+            snapshotFlow { !pagerState.isScrollInProgress && pagedTurn.targetPage == null }.first { it }
+            val index = pagerState.currentPage
+            imageAnchor = latestReaderPages.getOrNull(index)?.slices?.firstOrNull()?.let { index to it }
+            ratiosSnapshot = ratios
+        }
+    }
+    LaunchedEffect(ratiosSnapshot) {
+        val (index, anchor) = imageAnchor ?: return@LaunchedEffect
+        imageAnchor = null
+        if (!restored || followBreak || pendingModeTargetBlock != null || pagedTurn.isActive ||
+            pagerState.isScrollInProgress || pagerState.currentPage != index
+        ) return@LaunchedEffect
+        val target = readerPages.indexOfFirst { page -> page.slices.any { it.containsAnchor(anchor) } }
+        if (target >= 0 && target != index) pagerState.scrollToPage(target)
+    }
     val pinnedPage = pageBreakAnchor?.let { anchor -> readerPages.indexOfFirst { it.firstBlockIndex == anchor } }
     LaunchedEffect(paged, pinnedPage, pageBreakAnchor, followBreak) {
         if (paged && followBreak && pinnedPage != null && pinnedPage >= 0) {
@@ -1042,6 +1092,14 @@ fun ReaderScreen(
         val idx = embeddedImages.indexOfFirst { it.first == blockIndex }
         if (idx < 0) return
         val open = onOpenNovelImages ?: return
+        // Read the latest sizes on demand. Keep repeated illustrations in reading order.
+        val viewerPages = embeddedImages.map { (_, img) ->
+            val knownSize = imageSizes[img.imageId]
+            val knownRatio = imageRatios[img.imageId]
+            val w = knownSize?.width ?: knownRatio?.takeIf { it > 0f }?.let { (it * 1000f).roundToInt() } ?: 0
+            val h = knownSize?.height ?: knownRatio?.takeIf { it > 0f }?.let { 1000 } ?: 0
+            IllustPage(img.displayUrl, img.originalUrl, w, h)
+        }
         cache.putViewerPages(work.id, viewerPages)
         val appContainer = (context.applicationContext as? App)?.container
         val liveKey = cacheKey?.takeIf { appContainer?.imageLoader?.memoryCache?.get(it) != null }
@@ -1074,7 +1132,7 @@ fun ReaderScreen(
     fun captureReadingPosition(): Pair<Int, Float> {
         if (blocks.isEmpty()) return 0 to 0f
         return if (paged) {
-            val blockIdx = (readerPages.getOrNull(pagerState.currentPage)?.firstBlockIndex ?: 0)
+            val blockIdx = (latestReaderPages.getOrNull(pagerState.currentPage)?.firstBlockIndex ?: 0)
                 .coerceIn(0, blocks.lastIndex)
             blockIdx to 0f
         } else {
@@ -1846,6 +1904,7 @@ fun ReaderScreen(
 
                                                 is PageSlice.Paragraph -> PagedParagraph(
                                                     slice, novelTranslator, bodyStyle, sourceStyle, palette.subtle,
+                                                    activeHighlightQuery, searchHighlightColor,
                                                 )
 
                                                 is PageSlice.Image -> EmbeddedImage(
@@ -2220,6 +2279,7 @@ fun ReaderScreen(
                 searchQuery = searchQuery,
                 searchHitIndex = searchHitIndex,
                 searchHitCount = searchHits.size,
+                searchPending = searchResult == null,
                 onBack = onBack,
                 onStartSearch = {
                     searchActive = true
@@ -2365,6 +2425,10 @@ fun ReaderScreen(
 
         // Non-persistent bottom dock: slide only so COUI backdrop blur & caustic surfaces
         // never get wrapped in a translucent offscreen alpha layer during hide/show transitions.
+        val bottomDockClearance = maxOf(
+            navBottom,
+            WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding(),
+        )
         AnimatedVisibility(
             visible = chrome && blocks.isNotEmpty(),
             enter = slideInVertically(tween(220)) { it + chromeSlideExtraPx },
@@ -2372,7 +2436,8 @@ fun ReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .placeChrome(top = false)
-                .padding(bottom = navBottom + 12.dp, start = 16.dp, end = 16.dp),
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(bottom = bottomDockClearance + 12.dp, start = 16.dp, end = 16.dp),
         ) {
             val hasChapters = chapters.isNotEmpty()
             val hasSeries = series != null
@@ -2418,7 +2483,17 @@ fun ReaderScreen(
                 modifier = Modifier
                     .widthIn(max = AdaptiveTokens.ReadableMaxWidth)
                     .fillMaxWidth()
-                    .motionBar(top = false, role = BarRole.Capsule) { chrome && blocks.isNotEmpty() },
+                    .motionBar(top = false, role = BarRole.Capsule) { chrome && blocks.isNotEmpty() }
+                    .pointerInput(chrome, blocks.isNotEmpty()) {
+                        if (!chrome || blocks.isEmpty()) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!down.isConsumed) {
+                                down.consume()
+                                waitForUpOrCancellation()?.consume()
+                            }
+                        }
+                    },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2504,7 +2579,9 @@ fun ReaderScreen(
 
     val sheetDark = palette.dark
     val dialogMaterial = if (windowBackdrop != null) CouiDialogDefaults.material(sheetDark) else null
-    val halfSheetHeight = (LocalConfiguration.current.screenHeightDp.dp / 2f).coerceAtLeast(320.dp)
+    val screenHeight = rememberWindowSizeDp().height
+    val halfSheetHeight = (screenHeight * if (screenHeight < 520.dp) 0.78f else 0.5f)
+        .coerceIn(220.dp, (screenHeight - 64.dp).coerceAtLeast(220.dp))
 
     Dialog(
         visible = confirmRetranslate,
@@ -2512,6 +2589,7 @@ fun ReaderScreen(
         title = stringResource(R.string.reader_retranslate),
         message = stringResource(R.string.reader_retranslate_message),
         dark = sheetDark,
+        placement = rememberAdaptiveDialogPlacement(),
         material = dialogMaterial,
         backdrop = windowBackdrop,
         confirmAction = CouiDialogAction(text = stringResource(R.string.reader_retranslate), onClick = touchAction {
@@ -2680,6 +2758,23 @@ fun ReaderScreen(
         )
     }
 }
+
+// NovelBlocks.search never matches across blocks. Chunking preserves its offsets and
+// snippets while allowing a superseded query to stop before scanning the whole novel.
+internal suspend fun searchReaderBlocks(blocks: List<NovelBlock>, query: String): List<NovelSearchHit> =
+    withContext(Dispatchers.Default) {
+        if (query.isBlank()) return@withContext emptyList()
+        val hits = ArrayList<NovelSearchHit>()
+        val batchSize = 64
+        for (offset in blocks.indices step batchSize) {
+            ensureActive()
+            val batch = blocks.subList(offset, minOf(offset + batchSize, blocks.size))
+            for (hit in NovelBlocks.search(batch, query)) {
+                hits.add(if (offset == 0) hit else hit.copy(blockIndex = offset + hit.blockIndex))
+            }
+        }
+        hits
+    }
 
 @Composable
 private fun ChapterHeading(
@@ -2905,6 +3000,7 @@ private fun ReaderTopBar(
     searchQuery: String,
     searchHitIndex: Int,
     searchHitCount: Int,
+    searchPending: Boolean,
     onBack: () -> Unit,
     onStartSearch: () -> Unit,
     onCloseSearch: () -> Unit,
@@ -3213,7 +3309,7 @@ private fun ReaderTopBar(
                                         .focusRequester(focusRequester),
                                 )
                             }
-                            if (searchQuery.isNotBlank()) {
+                            if (searchQuery.isNotBlank() && !searchPending) {
                                 Spacer(Modifier.width(6.dp))
                                 BasicText(
                                     text = if (searchHitCount > 0) {
@@ -3253,7 +3349,8 @@ private fun ReaderTopBar(
                     )
                 }
             }
-            Box {
+            val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+            Box(menuBounds.anchorModifier) {
                 val rightSize = lerp(40.dp, 36.dp, p)
                 val rightEnabled = !searchActive || searchHitCount > 0
                 GlowSurface(
@@ -3320,7 +3417,7 @@ private fun ReaderTopBar(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                     showSelectionCheckmark = true,
-                    modifier = Modifier.widthIn(min = 180.dp),
+                    modifier = menuBounds.menuModifier(minWidth = 180.dp),
                     offset = DpOffset(0.dp, 8.dp),
                     style = CouiMenuDefaults.style(dark = dark),
                     items = menuItems,
@@ -3358,6 +3455,8 @@ private fun PagedParagraph(
     body: TextStyle,
     source: TextStyle,
     subtle: Color,
+    highlightQuery: String,
+    highlightColor: Color,
 ) {
     val live = if (slice.original) null else controller.preview(slice.blockIndex)
     val inset = when {
@@ -3365,15 +3464,18 @@ private fun PagedParagraph(
         slice.paired -> Modifier.absolutePadding(left = originalInset)
         else -> Modifier
     }
+    val text = remember(slice, highlightQuery, highlightColor) {
+        applySearchHighlight(slice.text, highlightQuery, highlightColor, slice.paragraphText, slice.charStart)
+    }
     if (live == null) {
-        BasicText(slice.text, modifier = inset, inlineContent = slice.inlineContent, style = if (slice.original) source else body)
+        BasicText(text, modifier = inset, inlineContent = slice.inlineContent, style = if (slice.original) source else body)
         return
     }
     val height = with(LocalDensity.current) { slice.heightPx.toDp() }
     Column(inset.height(height)) {
         val showSource = !slice.paired && controller.mode == NovelTranslationMode.BILINGUAL && slice.lineCount > 1
         if (showSource) {
-            BasicText(slice.text, modifier = Modifier.originalRule(subtle), inlineContent = slice.inlineContent,
+            BasicText(text, modifier = Modifier.originalRule(subtle), inlineContent = slice.inlineContent,
                 style = source, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.TopStart) {
@@ -4595,6 +4697,7 @@ private fun ReaderSettingsSheet(
             title = stringResource(R.string.reader_style_reset_title),
             message = stringResource(R.string.reader_style_reset_message),
             dark = dark,
+            placement = rememberAdaptiveDialogPlacement(),
             material = sheetDialogMaterial,
             backdrop = sheetDialogBackdrop,
             confirmAction = CouiDialogAction(
@@ -5101,6 +5204,7 @@ private fun TocSeriesHalfSheet(
                             Column {
                                 if (prevEp != null) {
                                     WorkRow(
+                                        isNovel = true,
                                         thumbUrl = prevEp.thumbUrl,
                                         title = prevEp.title.ifBlank { prevEp.id },
                                         author = prevEp.userName,
@@ -5113,6 +5217,7 @@ private fun TocSeriesHalfSheet(
                                 }
                                 if (nextEp != null) {
                                     WorkRow(
+                                        isNovel = true,
                                         thumbUrl = nextEp.thumbUrl,
                                         title = nextEp.title.ifBlank { nextEp.id },
                                         author = nextEp.userName,
@@ -5145,6 +5250,7 @@ private fun TocSeriesHalfSheet(
                                 orderLabel
                             }
                             WorkRow(
+                                isNovel = true,
                                 thumbUrl = ep.thumbUrl,
                                 title = ep.title.ifBlank { ep.id },
                                 author = ep.userName,
@@ -5431,6 +5537,8 @@ private sealed interface PageSlice {
     data class Paragraph(
         val blockIndex: Int,
         val text: AnnotatedString,
+        val paragraphText: String,
+        val charStart: Int,
         val inlineContent: Map<String, InlineTextContent>,
         val original: Boolean,
         val paired: Boolean,
@@ -5440,6 +5548,15 @@ private sealed interface PageSlice {
     data class Image(val blockIndex: Int, val image: NovelImage?, val heightPx: Int) : PageSlice
     data object PageBreak : PageSlice
     data object SeriesEnd : PageSlice
+}
+
+// A long block can span several pages, and a bilingual pair shares one block index.
+private fun PageSlice.containsAnchor(anchor: PageSlice): Boolean = when (anchor) {
+    is PageSlice.Paragraph -> this is PageSlice.Paragraph && blockIndex == anchor.blockIndex &&
+        original == anchor.original && anchor.charStart in charStart until (charStart + text.length)
+    is PageSlice.Image -> this is PageSlice.Image && blockIndex == anchor.blockIndex
+    is PageSlice.Chapter -> this is PageSlice.Chapter && blockIndex == anchor.blockIndex
+    else -> this == anchor
 }
 
 private data class ReaderPage(
@@ -5488,8 +5605,6 @@ private fun paginateNovelBlocks(
     measurer: TextMeasurer,
     onJumpPage: (Int) -> Unit,
     onJumpUri: (String) -> Unit,
-    highlightQuery: String = "",
-    highlightColor: Color = accent.copy(alpha = 0.28f),
 ): List<ReaderPage> {
     if (widthPx <= 0 || heightPx <= 0) return emptyList()
     val maxWidth = widthPx.coerceAtLeast(1)
@@ -5608,8 +5723,6 @@ private fun paginateNovelBlocks(
                     onJumpPage = onJumpPage,
                     onJumpUri = onJumpUri,
                     showRuby = showRuby,
-                    highlightQuery = highlightQuery,
-                    highlightColor = highlightColor,
                 )
                 if (rendered.text.isEmpty()) return
                 val layout = measurer.measure(
@@ -5652,7 +5765,11 @@ private fun paginateNovelBlocks(
                     val charEnd = layout.getLineEnd(lineEnd, visibleEnd = false).coerceAtLeast(charStart)
                     val chunk = rendered.text.subSequence(charStart, charEnd)
                     val chunkHeight = (layout.getLineBottom(lineEnd) - startTop).roundToInt().coerceAtLeast(1)
-                    appendSlice(PageSlice.Paragraph(index, chunk, rendered.inlineContent, original, paired, chunkHeight, lineEnd - lineStart + 1), chunkHeight, index)
+                    val slice = PageSlice.Paragraph(
+                        index, chunk, rendered.text.text, charStart, rendered.inlineContent,
+                        original, paired, chunkHeight, lineEnd - lineStart + 1,
+                    )
+                    appendSlice(slice, chunkHeight, index)
                     lineStart = lineEnd + 1
                     if (lineStart < layout.lineCount) flushPage(index)
                 }

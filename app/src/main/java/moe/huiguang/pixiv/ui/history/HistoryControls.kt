@@ -149,6 +149,7 @@ internal fun HistoryControls(
     dark: Boolean,
     modifier: Modifier = Modifier,
     filterOptions: List<HistoryFilterOption> = defaultPixivHistoryFilters(),
+    searchHintRes: Int = R.string.history_search_hint,
 ) {
     val density = LocalDensity.current
     val navRenderer = remember { CouiFloatingRenderer() }
@@ -432,7 +433,7 @@ internal fun HistoryControls(
                     .clip(CouiCapsuleShape).blockListHits().padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                HistorySearch(search, normal, blue, active = searchOpen && fieldAlpha > 0f)
+                HistorySearch(search, normal, blue, active = searchOpen && fieldAlpha > 0f, hintRes = searchHintRes)
             }
         }
     }
@@ -553,7 +554,13 @@ private fun RowScope.HistoryAction(
 }
 
 @Composable
-private fun RowScope.HistorySearch(search: TextFieldState, normal: Color, blue: Color, active: Boolean) {
+private fun RowScope.HistorySearch(
+    search: TextFieldState,
+    normal: Color,
+    blue: Color,
+    active: Boolean,
+    hintRes: Int = R.string.history_search_hint,
+) {
     val requester = remember { FocusRequester() }
     val focus = LocalFocusManager.current
     LaunchedEffect(requester, active) {
@@ -581,7 +588,7 @@ private fun RowScope.HistorySearch(search: TextFieldState, normal: Color, blue: 
             Box(Modifier.height(48.dp), contentAlignment = Alignment.CenterStart) {
                 if (search.text.isEmpty()) {
                     BasicText(
-                        stringResource(R.string.history_search_hint),
+                        stringResource(hintRes),
                         style = style.copy(color = normal.copy(alpha = 0.52f)),
                         maxLines = 1,
                     )

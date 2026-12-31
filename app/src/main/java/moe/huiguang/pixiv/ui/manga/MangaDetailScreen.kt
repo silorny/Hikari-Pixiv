@@ -7,18 +7,14 @@ package moe.huiguang.pixiv.ui.manga
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil3.SingletonImageLoader
-import coil3.request.ImageRequest
 import com.itos.coui.icons.CouiIcons
 import moe.huiguang.pixiv.R
 import moe.huiguang.pixiv.data.media.DownloadManager
@@ -26,10 +22,13 @@ import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementRepository
+import moe.huiguang.pixiv.data.store.FavoriteStore
 import moe.huiguang.pixiv.data.store.MangaProgressStore
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.components.resolveDetailImageUrl
 import moe.huiguang.pixiv.design.icons.LucideThin
+import moe.huiguang.pixiv.ui.common.ImagePrefetch
+import moe.huiguang.pixiv.ui.common.PrefetchTargets
 import moe.huiguang.pixiv.ui.detail.ArtworkCache
 import moe.huiguang.pixiv.ui.detail.ArtworkDetailController
 import moe.huiguang.pixiv.ui.detail.ArtworkDetailKind
@@ -61,6 +60,7 @@ fun MangaDetailScreen(
     onOpenFanboxCreator: (String) -> Unit = {},
     onOpenFanboxPost: (String) -> Unit = {},
     translation: TranslationService? = null,
+    favorites: FavoriteStore? = null,
 ) {
     val controller = rememberArtworkDetailController(
         workId = workId,
@@ -86,6 +86,7 @@ fun MangaDetailScreen(
         onOpenFanboxCreator = onOpenFanboxCreator,
         onOpenFanboxPost = onOpenFanboxPost,
         translation = translation,
+        favorites = favorites,
     )
 }
 
@@ -109,6 +110,7 @@ fun MangaDetailContent(
     onOpenFanboxCreator: (String) -> Unit = {},
     onOpenFanboxPost: (String) -> Unit = {},
     translation: TranslationService? = null,
+    favorites: FavoriteStore? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumeTick by remember(controller.workId) { mutableIntStateOf(0) }
@@ -122,35 +124,24 @@ fun MangaDetailContent(
     val savedProgress = remember(controller.workId, mangaProgress, resumeTick) {
         mangaProgress?.mark(controller.workId)?.takeIf { it.page > 0 }
     }
-    val context = LocalContext.current
     val preloadPages = controller.settingsState.mangaPreloadPages.coerceIn(0, 6)
     val mangaQuality = controller.settingsState.mangaViewerQuality
-    LaunchedEffect(
-        controller.workId,
-        controller.pages,
-        controller.offlineChecked,
-        controller.offlineRecord,
-        preloadPages,
-        mangaQuality,
-        savedProgress?.page,
-    ) {
-        if (preloadPages <= 0 || !controller.offlineChecked || controller.pages.isEmpty()) {
-            return@LaunchedEffect
-        }
+    if (preloadPages > 0 && controller.offlineChecked && controller.pages.isNotEmpty()) {
         val localUris = controller.offlineRecord?.localPageUris.orEmpty()
         val pages = controller.pages
         val start = (savedProgress?.page ?: 0).coerceIn(0, pages.lastIndex)
-        val endExclusive = (start + preloadPages).coerceAtMost(pages.size)
-        val loader = SingletonImageLoader.get(context)
-        for (idx in start until endExclusive) {
-            if (localUris[idx] != null) continue
-            val page = pages[idx]
-            val url = resolveDetailImageUrl(page.smallUrl, page.regularUrl, page.originalUrl, mangaQuality)
-                .ifBlank { page.originalUrl }
-            if (url.isNotBlank()) {
-                loader.enqueue(ImageRequest.Builder(context).data(url).build())
+        val targets = remember(pages, localUris, start, preloadPages, mangaQuality) {
+            val urls = buildSet {
+                for (idx in start until minOf(start + preloadPages, pages.size)) {
+                    if (idx in localUris) continue
+                    val page = pages[idx]
+                    add(resolveDetailImageUrl(page.smallUrl, page.regularUrl, page.originalUrl, mangaQuality)
+                        .ifBlank { page.originalUrl })
+                }
             }
+            PrefetchTargets(urls)
         }
+        ImagePrefetch(targets)
     }
     ArtworkDetailScaffold(
         controller = controller,
@@ -182,5 +173,6 @@ fun MangaDetailContent(
             }
         },
         translation = translation,
+        favorites = favorites,
     )
 }

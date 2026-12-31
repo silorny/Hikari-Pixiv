@@ -79,6 +79,7 @@ import moe.huiguang.pixiv.data.net.extractCookieUserId
 import moe.huiguang.pixiv.data.net.normalizeManualWebCookieInput
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.components.touchAction
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
 import moe.huiguang.pixiv.ui.common.SecureWindowEffect
 
 private const val PIXIV_WEB_LOGIN_URL =
@@ -270,7 +271,7 @@ fun WebR18BindOverlay(
     val context = LocalContext.current
 
     val canSyncFanbox = fanboxApi != null && !settingsState.hasFanboxSession
-    var syncFanboxAlso by remember(webSheetVisible.value) { mutableStateOf(canSyncFanbox) }
+    var syncFanboxAlso by remember(webSheetVisible.value) { mutableStateOf(false) }
     var syncingFanboxPhase by remember { mutableStateOf(false) }
 
     var webStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -601,6 +602,7 @@ fun WebR18BindOverlay(
         message = manualError ?: manualHintText,
         placeholder = stringResource(R.string.web_r18_manual_placeholder),
         clearContentDescription = stringResource(R.string.action_clear),
+        placement = rememberAdaptiveDialogPlacement(),
         onDismissRequest = {
             if (!manualVerifying) {
                 manualDraft.clearText()

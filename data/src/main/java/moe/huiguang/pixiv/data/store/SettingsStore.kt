@@ -91,6 +91,29 @@ enum class HomeRecommendSource(val key: String) {
     }
 }
 
+/** User-configurable maximum number of persisted browsing history entries. */
+enum class BrowseHistoryLimit(val key: String, val maxEntries: Int?) {
+    INCOGNITO("incognito", 0),
+    LIMIT_30("30", 30),
+    LIMIT_60("60", 60),
+    LIMIT_120("120", 120),
+    UNLIMITED("unlimited", null),
+    ;
+
+    val stepIndex: Int get() = ordinal
+    val isIncognito: Boolean get() = this == INCOGNITO
+
+    companion object {
+        val DEFAULT = LIMIT_60
+
+        fun fromKey(key: String?): BrowseHistoryLimit =
+            entries.firstOrNull { it.key == key } ?: DEFAULT
+
+        fun fromStepIndex(index: Int): BrowseHistoryLimit =
+            entries[index.coerceIn(0, entries.lastIndex)]
+    }
+}
+
 /** Reading layout direction for the dedicated manga viewer. */
 enum class MangaReadingMode(val key: String) {
     VERTICAL_STRIP("vertical"),
@@ -305,10 +328,11 @@ data class SettingsState(
     val waterfallQuality: ImageQuality = ImageQuality.LOW,
     val listQuality: ImageQuality = ImageQuality.MEDIUM,
     val detailQuality: ImageQuality = ImageQuality.MEDIUM,
-    val illustViewerQuality: ImageQuality = ImageQuality.HIGH,
+    val illustViewerQuality: ImageQuality = ImageQuality.ORIGINAL,
     val mangaViewerQuality: ImageQuality = ImageQuality.HIGH,
     val mangaPreloadPages: Int = 0,
     val showFanboxEntry: Boolean = true,
+    val legacySettingsLayout: Boolean = false,
     val touchHaptics: Boolean = true,
     val bottomBarScrollToTop: Boolean = true,
     val language: AppLanguage = AppLanguage.SYSTEM,
@@ -318,6 +342,7 @@ data class SettingsState(
     val leftHanded: Boolean = false,
     val welcomeAccepted: Boolean = false,
     val history: List<HistoryEntry> = emptyList(),
+    val browseHistoryLimit: BrowseHistoryLimit = BrowseHistoryLimit.DEFAULT,
     val searchHistory: List<SearchHistoryEntry> = emptyList(),
     val favoriteTags: List<String> = emptyList(),
     val blockedTags: List<String> = emptyList(),
@@ -393,6 +418,7 @@ data class SettingsState(
     val translationTagEngine: TranslationProvider = TranslationProvider.GOOGLE,
     val translationPixpediaEngine: TranslationProvider = TranslationProvider.GOOGLE,
     val translationAuthorEngine: TranslationProvider = TranslationProvider.GOOGLE,
+    val translationSeriesEngine: TranslationProvider = TranslationProvider.GOOGLE,
     val translationCommentEngine: TranslationProvider = TranslationProvider.GOOGLE,
     val translateNovelTitle: Boolean = false,
     val autoTranslate: Boolean = false,
@@ -416,6 +442,7 @@ data class SettingsState(
     val webdavLastSyncSummary: String = "",
     val tagHeaderStyle: TagHeaderStyle = TagHeaderStyle.MAGAZINE_HERO,
     val directAccessEnabled: Boolean = false,
+    val directAutoYieldOnVpn: Boolean = true,
     val directSniBypass: Boolean = true,
     val directDohProvider: DirectDohProvider = DirectDohProvider.DNSPOD,
     val directCustomDohUrl: String = "",
@@ -462,6 +489,7 @@ data class SettingsState(
             tagEngine = translationTagEngine,
             pixpediaEngine = translationPixpediaEngine,
             authorEngine = translationAuthorEngine,
+            seriesEngine = translationSeriesEngine,
             commentEngine = translationCommentEngine,
             translateNovelTitle = translateNovelTitle,
         )
@@ -483,9 +511,20 @@ data class SettingsState(
         get() = notifFollowedYou || notifMyPixivApproved || notifFollowingWorks || notifSeriesUpdates
     val requiresFanboxNotificationPoll: Boolean
         get() = notifFanboxFollowingPosts
+    val excessHistoryCount: Int
+        get() {
+            val cap = browseHistoryLimit.maxEntries
+            return if (cap != null && cap > 0) (history.size - cap).coerceAtLeast(0) else 0
+        }
+    val excessFanboxHistoryCount: Int
+        get() {
+            val cap = browseHistoryLimit.maxEntries
+            return if (cap != null && cap > 0) (fanboxHistory.size - cap).coerceAtLeast(0) else 0
+        }
     val directNetworkConfig: DirectNetworkConfig
         get() = DirectNetworkConfig(
             enabled = directAccessEnabled,
+            autoYieldOnVpn = directAutoYieldOnVpn,
             sniBypassEnabled = directSniBypass,
             dohProvider = directDohProvider,
             customDohUrl = directCustomDohUrl,
@@ -1034,13 +1073,18 @@ class SettingsStore(private val store: KeyValueStore) {
     /** Newest first, de-duplicated by (pid, kind), isolated from Pixiv browsing history. */
     fun addFanboxHistory(entry: HistoryEntry) {
         if (entry.pid.isBlank() || entry.title.isBlank()) return
+        val limit = _state.value.browseHistoryLimit
+        if (limit.isIncognito) return
         val resolvedAt = normalizeHistoryTimestamp(entry.at).let {
             if (it > 0L) it else System.currentTimeMillis()
         }
         val normalized = entry.copy(at = resolvedAt)
-        val next = (listOf(normalized) + _state.value.fanboxHistory.filterNot {
+        val combined = listOf(normalized) + _state.value.fanboxHistory.filterNot {
             it.pid == normalized.pid && it.kind == normalized.kind
-        }).take(MAX_HISTORY)
+        }
+        val cap = limit.maxEntries
+        val effectiveCap = cap?.let { maxOf(it, _state.value.fanboxHistory.size) }
+        val next = if (effectiveCap != null) combined.take(effectiveCap) else combined
         store.putString(KEY_FANBOX_HISTORY, encodeHistory(next))
         _state.value = _state.value.copy(fanboxHistory = next)
     }
@@ -1259,6 +1303,12 @@ class SettingsStore(private val store: KeyValueStore) {
     fun setShowFanboxEntry(enabled: Boolean) {
         store.putBoolean(KEY_SHOW_FANBOX_ENTRY, enabled)
         updatePreference("showFanboxEntry", _state.value.copy(showFanboxEntry = enabled))
+    }
+
+    @Synchronized
+    fun setLegacySettingsLayout(legacy: Boolean) {
+        store.putBoolean(KEY_LEGACY_SETTINGS_LAYOUT, legacy)
+        updatePreference("legacySettingsLayout", _state.value.copy(legacySettingsLayout = legacy))
     }
 
     fun setDeveloperModeEnabled(enabled: Boolean) {
@@ -2038,6 +2088,10 @@ class SettingsStore(private val store: KeyValueStore) {
                 store.putString(KEY_TRANSLATION_AUTHOR_ENGINE, provider.key)
                 updatePreference("translationAuthorEngine", _state.value.copy(translationAuthorEngine = provider))
             }
+            TranslationScope.SERIES -> {
+                store.putString(KEY_TRANSLATION_SERIES_ENGINE, provider.key)
+                updatePreference("translationSeriesEngine", _state.value.copy(translationSeriesEngine = provider))
+            }
             TranslationScope.COMMENT -> {
                 store.putString(KEY_TRANSLATION_COMMENT_ENGINE, provider.key)
                 updatePreference("translationCommentEngine", _state.value.copy(translationCommentEngine = provider))
@@ -2114,6 +2168,11 @@ class SettingsStore(private val store: KeyValueStore) {
         updatePreference("directAccessEnabled", _state.value.copy(directAccessEnabled = enabled))
     }
 
+    fun setDirectAutoYieldOnVpn(enabled: Boolean) {
+        store.putBoolean(KEY_DIRECT_AUTO_YIELD_ON_VPN, enabled)
+        updatePreference("directAutoYieldOnVpn", _state.value.copy(directAutoYieldOnVpn = enabled))
+    }
+
     fun setDirectSniBypass(enabled: Boolean) {
         store.putBoolean(KEY_DIRECT_SNI_BYPASS, enabled)
         updatePreference("directSniBypass", _state.value.copy(directSniBypass = enabled))
@@ -2147,6 +2206,7 @@ class SettingsStore(private val store: KeyValueStore) {
 
     fun resetDirectNetworkConfig() {
         store.remove(KEY_DIRECT_ACCESS_ENABLED)
+        store.remove(KEY_DIRECT_AUTO_YIELD_ON_VPN)
         store.remove(KEY_DIRECT_SNI_BYPASS)
         store.remove(KEY_DIRECT_DOH_PROVIDER)
         store.remove(KEY_DIRECT_CUSTOM_DOH_URL)
@@ -2155,6 +2215,7 @@ class SettingsStore(private val store: KeyValueStore) {
         if (!importingPreferences) {
             listOf(
                 "directAccessEnabled",
+                "directAutoYieldOnVpn",
                 "directSniBypass",
                 "directDohProvider",
                 "directCustomDohUrl",
@@ -2164,6 +2225,7 @@ class SettingsStore(private val store: KeyValueStore) {
         }
         _state.value = _state.value.copy(
             directAccessEnabled = false,
+            directAutoYieldOnVpn = true,
             directSniBypass = true,
             directDohProvider = DirectDohProvider.DNSPOD,
             directCustomDohUrl = "",
@@ -2210,6 +2272,7 @@ class SettingsStore(private val store: KeyValueStore) {
             put("fanboxCurrencyConvertEnabled", s.fanboxCurrencyConvertEnabled)
             put("fanboxTargetCurrency", s.fanboxTargetCurrency.code)
             put("directAccessEnabled", s.directAccessEnabled)
+            put("directAutoYieldOnVpn", s.directAutoYieldOnVpn)
             put("directSniBypass", s.directSniBypass)
             put("directDohProvider", s.directDohProvider.key)
             put("directCustomDohUrl", s.directCustomDohUrl.takeIf(moe.huiguang.pixiv.data.net.TranslationService::isSafeExportBaseUrl).orEmpty())
@@ -2228,6 +2291,7 @@ class SettingsStore(private val store: KeyValueStore) {
             put("contourGlow", s.contourGlow)
             put("sharedViewEnabled", s.sharedViewEnabled)
             put("leftHanded", s.leftHanded)
+            put("browseHistoryLimit", s.browseHistoryLimit.key)
             put("downloadNameFormat", s.downloadNameFormat)
             put("downloadAutoFolder", s.downloadAutoFolder)
             put("downloadFolderRule", s.downloadFolderRule.key)
@@ -2265,6 +2329,7 @@ class SettingsStore(private val store: KeyValueStore) {
             put("translationTagEngine", s.translationTagEngine.key)
             put("translationPixpediaEngine", s.translationPixpediaEngine.key)
             put("translationAuthorEngine", s.translationAuthorEngine.key)
+            put("translationSeriesEngine", s.translationSeriesEngine.key)
             put("translationCommentEngine", s.translationCommentEngine.key)
             put("translateNovelTitle", s.translateNovelTitle)
             put("translationFallback", s.translationFallback.key)
@@ -2330,7 +2395,7 @@ class SettingsStore(private val store: KeyValueStore) {
         if (json.has("waterfallQuality")) setWaterfallQuality(ImageQuality.fromKey(json.optString("waterfallQuality"), ImageQuality.LOW))
         if (json.has("listQuality")) setListQuality(ImageQuality.fromKey(json.optString("listQuality"), ImageQuality.MEDIUM))
         if (json.has("detailQuality")) setDetailQuality(ImageQuality.fromKey(json.optString("detailQuality"), ImageQuality.MEDIUM))
-        if (json.has("illustViewerQuality")) setIllustViewerQuality(ImageQuality.fromKey(json.optString("illustViewerQuality"), ImageQuality.HIGH))
+        if (json.has("illustViewerQuality")) setIllustViewerQuality(ImageQuality.fromKey(json.optString("illustViewerQuality"), ImageQuality.ORIGINAL))
         if (json.has("mangaViewerQuality")) setMangaViewerQuality(ImageQuality.fromKey(json.optString("mangaViewerQuality"), ImageQuality.HIGH))
         if (json.has("viewerQuality") && !json.has("illustViewerQuality") && !json.has("mangaViewerQuality")) {
             setViewerQuality(ImageQuality.fromKey(json.optString("viewerQuality"), ImageQuality.HIGH))
@@ -2344,6 +2409,7 @@ class SettingsStore(private val store: KeyValueStore) {
         if (json.has("fanboxCurrencyConvertEnabled")) setFanboxCurrencyConvertEnabled(json.optBoolean("fanboxCurrencyConvertEnabled", false))
         if (json.has("fanboxTargetCurrency")) setFanboxTargetCurrency(FanboxCurrency.fromCode(json.optString("fanboxTargetCurrency")))
         if (json.has("directAccessEnabled")) setDirectAccessEnabled(json.optBoolean("directAccessEnabled", false))
+        if (json.has("directAutoYieldOnVpn")) setDirectAutoYieldOnVpn(json.optBoolean("directAutoYieldOnVpn", true))
         if (json.has("directSniBypass")) setDirectSniBypass(json.optBoolean("directSniBypass", true))
         if (json.has("directDohProvider")) setDirectDohProvider(DirectDohProvider.fromKey(json.optString("directDohProvider")))
         if (json.has("directCustomDohUrl")) {
@@ -2354,6 +2420,9 @@ class SettingsStore(private val store: KeyValueStore) {
         }
         if (json.has("directImageMirrorHost")) setDirectImageMirrorHost(json.optString("directImageMirrorHost"))
         if (json.has("directCustomHostsRaw")) setDirectCustomHostsRaw(json.optString("directCustomHostsRaw"))
+        if (json.has("browseHistoryLimit")) {
+            setBrowseHistoryLimit(BrowseHistoryLimit.fromKey(json.optString("browseHistoryLimit")))
+        }
         if (json.has("viewerToolbarNonImmersive")) setViewerToolbarNonImmersive(json.optBoolean("viewerToolbarNonImmersive", false))
         if (json.has("viewerToolbarPosition")) setViewerToolbarPosition(ViewerToolbarPosition.fromKey(json.optString("viewerToolbarPosition")))
         if (json.has("viewerToolbarActions") || json.has("viewerTrayOrder")) {
@@ -2425,8 +2494,8 @@ class SettingsStore(private val store: KeyValueStore) {
         if (json.has("defaultPrivateFollow")) setDefaultPrivateFollow(json.optBoolean("defaultPrivateFollow"))
         if (json.has("defaultPrivateBookmark")) setDefaultPrivateBookmark(json.optBoolean("defaultPrivateBookmark"))
         if (json.has("bookmarksWaterfall")) setBookmarksWaterfall(json.optBoolean("bookmarksWaterfall"))
-            if (json.has("immersiveViewingMask")) setImmersiveViewingMask(json.optInt("immersiveViewingMask", 0))
-            else if (json.has("immersiveViewing")) setImmersiveViewing(json.optBoolean("immersiveViewing"))
+        if (json.has("immersiveViewingMask")) setImmersiveViewingMask(json.optInt("immersiveViewingMask", 0))
+        else if (json.has("immersiveViewing")) setImmersiveViewing(json.optBoolean("immersiveViewing"))
         if (json.has("translationProvider")) setTranslationProvider(TranslationProvider.fromKey(json.optString("translationProvider")))
         if (json.has("translationTargetLanguage")) setTranslationTargetLanguage(TranslationTargetLanguage.fromKey(json.optString("translationTargetLanguage")))
         // A remote single configuration must never retarget a saved local credential.
@@ -2441,6 +2510,7 @@ class SettingsStore(private val store: KeyValueStore) {
         if (json.has("translationTagEngine")) setTranslationEngine(TranslationScope.TAG, TranslationProvider.fromKey(json.optString("translationTagEngine")))
         if (json.has("translationPixpediaEngine")) setTranslationEngine(TranslationScope.PIXPEDIA, TranslationProvider.fromKey(json.optString("translationPixpediaEngine")))
         if (json.has("translationAuthorEngine")) setTranslationEngine(TranslationScope.AUTHOR, TranslationProvider.fromKey(json.optString("translationAuthorEngine")))
+        if (json.has("translationSeriesEngine")) setTranslationEngine(TranslationScope.SERIES, TranslationProvider.fromKey(json.optString("translationSeriesEngine")))
         if (json.has("translationCommentEngine")) setTranslationEngine(TranslationScope.COMMENT, TranslationProvider.fromKey(json.optString("translationCommentEngine")))
         if (json.has("translateNovelTitle")) setTranslateNovelTitle(json.optBoolean("translateNovelTitle"))
         if (json.has("translationFallback")) setTranslationFallback(TranslationProvider.fromKey(json.optString("translationFallback")))
@@ -2615,11 +2685,15 @@ class SettingsStore(private val store: KeyValueStore) {
         val validIncoming = incoming
             .filter { it.pid.isNotBlank() && it.title.isNotBlank() }
             .map { it.copy(at = normalizeHistoryTimestamp(it.at)) }
+        val cap = _state.value.browseHistoryLimit.maxEntries
+        fun applyCap(list: List<HistoryEntry>): List<HistoryEntry> =
+            if (cap != null && cap > 0) list.take(cap) else list
         if (!merge) {
-            return validIncoming
-                .distinctBy { it.pid to it.kind }
-                .sortedByDescending { it.at }
-                .take(MAX_HISTORY)
+            return applyCap(
+                validIncoming
+                    .distinctBy { it.pid to it.kind }
+                    .sortedByDescending { it.at },
+            )
         }
         val validExisting = existing
             .filter { it.pid.isNotBlank() && it.title.isNotBlank() }
@@ -2639,9 +2713,7 @@ class SettingsStore(private val store: KeyValueStore) {
                 )
             }
         }
-        return byKey.values
-            .sortedByDescending { it.at }
-            .take(MAX_HISTORY)
+        return applyCap(byKey.values.sortedByDescending { it.at })
     }
 
     private fun mergeSearchHistoryEntries(
@@ -2779,9 +2851,64 @@ class SettingsStore(private val store: KeyValueStore) {
         ))
     }
 
-    /** Newest first, de-duplicated by (pid, kind), capped at [MAX_HISTORY]. */
+    /**
+     * Updates the browsing history retention cap. Switching to [BrowseHistoryLimit.INCOGNITO]
+     * stops recording new visits without wiping existing saved entries; lowering a positive cap
+     * trims currently saved Pixiv and FANBOX histories immediately.
+     */
+    /**
+     * Updates the browsing history display/recording cap. Lowering the cap never silently
+     * deletes already-saved entries — excess older entries stay persisted and are folded
+     * in the history screen until the user explicitly invokes [trimHistoryToLimit].
+     */
+    @Synchronized
+    fun setBrowseHistoryLimit(limit: BrowseHistoryLimit) {
+        store.putString(KEY_BROWSE_HISTORY_LIMIT, limit.key)
+        updatePreference(
+            "browseHistoryLimit",
+            _state.value.copy(browseHistoryLimit = limit),
+        )
+    }
+
+    /**
+     * Explicitly trims persisted Pixiv and FANBOX histories down to the active positive
+     * [BrowseHistoryLimit]. Returns the number of Pixiv history records removed.
+     */
+    @Synchronized
+    fun trimHistoryToLimit(): Int {
+        val cap = _state.value.browseHistoryLimit.maxEntries ?: return 0
+        if (cap <= 0) return 0
+        val currentHistory = _state.value.history
+        val currentFanbox = _state.value.fanboxHistory
+        val removedPixiv = (currentHistory.size - cap).coerceAtLeast(0)
+        val removedFanbox = (currentFanbox.size - cap).coerceAtLeast(0)
+        if (removedPixiv == 0 && removedFanbox == 0) return 0
+        val nextHistory = if (removedPixiv > 0) {
+            currentHistory.take(cap).also {
+                store.putString(historyKeyFor(_state.value.session?.userId), encodeHistory(it))
+            }
+        } else {
+            currentHistory
+        }
+        val nextFanbox = if (removedFanbox > 0) {
+            currentFanbox.take(cap).also {
+                store.putString(KEY_FANBOX_HISTORY, encodeHistory(it))
+            }
+        } else {
+            currentFanbox
+        }
+        _state.value = _state.value.copy(
+            history = nextHistory,
+            fanboxHistory = nextFanbox,
+        )
+        return removedPixiv
+    }
+
+    /** Newest first, de-duplicated by (pid, kind), without silently dropping existing excess entries. */
     fun addHistory(entry: HistoryEntry) {
         if (entry.pid.isBlank() || entry.title.isBlank()) return
+        val limit = _state.value.browseHistoryLimit
+        if (limit.isIncognito) return
         val resolvedAt = normalizeHistoryTimestamp(entry.at).let {
             if (it > 0L) it else System.currentTimeMillis()
         }
@@ -2791,9 +2918,12 @@ class SettingsStore(private val store: KeyValueStore) {
             val previous = history.firstOrNull { it.kind == normalized.kind && it.pid == normalized.pid }
             normalized.copy(thumbUrl = previous?.thumbUrl.orEmpty())
         } else normalized
-        val next = (listOf(visit) + history.filterNot {
+        val combined = listOf(visit) + history.filterNot {
             it.pid == normalized.pid && it.kind == normalized.kind
-        }).take(MAX_HISTORY)
+        }
+        val cap = limit.maxEntries
+        val effectiveCap = cap?.let { maxOf(it, history.size) }
+        val next = if (effectiveCap != null) combined.take(effectiveCap) else combined
         store.putString(historyKeyFor(_state.value.session?.userId), encodeHistory(next))
         _state.value = _state.value.copy(history = next)
     }
@@ -3127,7 +3257,7 @@ class SettingsStore(private val store: KeyValueStore) {
             detailQuality = ImageQuality.fromKey(store.getString(KEY_DETAIL_QUALITY), ImageQuality.MEDIUM),
             illustViewerQuality = ImageQuality.fromKey(
                 store.getString(KEY_ILLUST_VIEWER_QUALITY) ?: store.getString(KEY_VIEWER_QUALITY),
-                ImageQuality.HIGH,
+                ImageQuality.ORIGINAL,
             ),
             mangaViewerQuality = ImageQuality.fromKey(
                 store.getString(KEY_MANGA_VIEWER_QUALITY) ?: store.getString(KEY_VIEWER_QUALITY),
@@ -3135,6 +3265,7 @@ class SettingsStore(private val store: KeyValueStore) {
             ),
             mangaPreloadPages = readInt(KEY_MANGA_PRELOAD_PAGES, 0).coerceIn(0, MAX_MANGA_PRELOAD_PAGES),
             showFanboxEntry = store.getBoolean(KEY_SHOW_FANBOX_ENTRY, true),
+            legacySettingsLayout = store.getBoolean(KEY_LEGACY_SETTINGS_LAYOUT, false),
             touchHaptics = store.getBoolean(KEY_TOUCH_HAPTICS, true),
             bottomBarScrollToTop = store.getBoolean(KEY_BOTTOM_BAR_SCROLL_TO_TOP, true),
             language = AppLanguage.fromTag(store.getString(KEY_LANGUAGE)),
@@ -3229,6 +3360,7 @@ class SettingsStore(private val store: KeyValueStore) {
                 ?: SearchAiFilter.ALL,
             searchMinBookmarks = readInt(KEY_SEARCH_MIN_BOOKMARKS, 0).coerceAtLeast(0),
             searchHistoryFilter = readInt(KEY_SEARCH_HISTORY_FILTER, 0).coerceIn(0, 3),
+            browseHistoryLimit = BrowseHistoryLimit.fromKey(store.getString(KEY_BROWSE_HISTORY_LIMIT)),
             historyFilter = readInt(KEY_HISTORY_MASK, when (readInt(KEY_HISTORY_FILTER, 0)) {
                 1 -> 1
                 2 -> 2
@@ -3257,6 +3389,7 @@ class SettingsStore(private val store: KeyValueStore) {
             translationTagEngine = splitEngine(KEY_TRANSLATION_TAG_ENGINE, KEY_TRANSLATION_TITLE_ENGINE),
             translationPixpediaEngine = splitEngine(KEY_TRANSLATION_PIXPEDIA_ENGINE, KEY_TRANSLATION_CAPTION_ENGINE),
             translationAuthorEngine = splitEngine(KEY_TRANSLATION_AUTHOR_ENGINE, KEY_TRANSLATION_CAPTION_ENGINE),
+            translationSeriesEngine = splitEngine(KEY_TRANSLATION_SERIES_ENGINE, KEY_TRANSLATION_TITLE_ENGINE),
             translationCommentEngine = store.getString(KEY_TRANSLATION_COMMENT_ENGINE)
                 ?.let(TranslationProvider::fromKey)
                 ?: TranslationProvider.GOOGLE,
@@ -3286,6 +3419,7 @@ class SettingsStore(private val store: KeyValueStore) {
             webdavLastSyncSummary = store.getString(KEY_WEBDAV_LAST_SYNC_SUMMARY).orEmpty(),
             tagHeaderStyle = TagHeaderStyle.fromKey(store.getString(KEY_TAG_HEADER_STYLE)),
             directAccessEnabled = store.getBoolean(KEY_DIRECT_ACCESS_ENABLED, false),
+            directAutoYieldOnVpn = store.getBoolean(KEY_DIRECT_AUTO_YIELD_ON_VPN, true),
             directSniBypass = store.getBoolean(KEY_DIRECT_SNI_BYPASS, true),
             directDohProvider = DirectDohProvider.fromKey(store.getString(KEY_DIRECT_DOH_PROVIDER)),
             directCustomDohUrl = store.getString(KEY_DIRECT_CUSTOM_DOH_URL).orEmpty(),
@@ -3753,6 +3887,7 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_MANGA_PRELOAD_PAGES = "manga_preload_pages"
         private const val MAX_MANGA_PRELOAD_PAGES = 6
         private const val KEY_SHOW_FANBOX_ENTRY = "show_fanbox_entry"
+        private const val KEY_LEGACY_SETTINGS_LAYOUT = "legacy_settings_layout"
         private const val KEY_TOUCH_HAPTICS = "touch_haptics"
         private const val KEY_BOTTOM_BAR_SCROLL_TO_TOP = "bottom_bar_scroll_to_top"
         private const val KEY_LANGUAGE = "language"
@@ -3762,6 +3897,7 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_LEFT_HANDED = "left_handed"
         private const val KEY_WELCOME_ACCEPTED = "welcome_accepted"
         private const val KEY_HISTORY = "history"
+        private const val KEY_BROWSE_HISTORY_LIMIT = "browse_history_limit"
         private const val KEY_HISTORY_PREFIX = "history_user_"
         private const val KEY_HISTORY_HASHED_PREFIX = "history_acct_"
         private const val HEX_CHARS = "0123456789abcdef"
@@ -3861,6 +3997,7 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_TRANSLATION_TAG_ENGINE = "translation_tag_engine"
         private const val KEY_TRANSLATION_PIXPEDIA_ENGINE = "translation_pixpedia_engine"
         private const val KEY_TRANSLATION_AUTHOR_ENGINE = "translation_author_engine"
+        private const val KEY_TRANSLATION_SERIES_ENGINE = "translation_series_engine"
         private const val KEY_TRANSLATION_COMMENT_ENGINE = "translation_comment_engine"
         private const val KEY_TRANSLATE_NOVEL_TITLE = "translate_novel_title"
         private const val KEY_TRANSLATION_FALLBACK = "translation_fallback"
@@ -3885,6 +4022,7 @@ class SettingsStore(private val store: KeyValueStore) {
         private const val KEY_WEBDAV_LAST_SYNC_SUMMARY = "webdav_last_sync_summary"
         private const val KEY_TAG_HEADER_STYLE = "tag_header_style"
         private const val KEY_DIRECT_ACCESS_ENABLED = "direct_access_enabled"
+        private const val KEY_DIRECT_AUTO_YIELD_ON_VPN = "direct_auto_yield_on_vpn"
         private const val KEY_DIRECT_SNI_BYPASS = "direct_sni_bypass"
         private const val KEY_DIRECT_DOH_PROVIDER = "direct_doh_provider"
         private const val KEY_DIRECT_CUSTOM_DOH_URL = "direct_custom_doh_url"

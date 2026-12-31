@@ -62,6 +62,7 @@ fun LanguageSettingsScreen(
                 RadioSettingItem(
                     title = stringResource(R.string.settings_language_system),
                     selected = state.language == AppLanguage.SYSTEM,
+                    first = true,
                     onSelect = { applyLanguage(AppLanguage.SYSTEM) },
                 )
                 Divider()
@@ -92,6 +93,7 @@ fun LanguageSettingsScreen(
                 RadioSettingItem(
                     title = stringResource(R.string.settings_language_ar),
                     selected = state.language == AppLanguage.ARABIC,
+                    last = true,
                     onSelect = { applyLanguage(AppLanguage.ARABIC) },
                 )
             }

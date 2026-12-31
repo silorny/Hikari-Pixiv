@@ -157,6 +157,7 @@ fun LinkedWorksSection(
                 val kind = if (work.kind == "novel") HistoryEntry.KIND_NOVEL else HistoryEntry.KIND_ILLUST
                 val illustType = meta?.illustType ?: if (work.kind == "novel") -1 else 0
                 WorkRow(
+                    isNovel = kind == HistoryEntry.KIND_NOVEL,
                     thumbUrl = meta?.thumbUrl.orEmpty(),
                     title = meta?.title?.ifBlank { work.label } ?: work.label.ifBlank { fallbackLabel },
                     author = meta?.userName.orEmpty(),

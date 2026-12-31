@@ -8,14 +8,11 @@
 package moe.huiguang.pixiv.ui.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -38,21 +35,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.itos.coui.dialog.CouiDialogAction
 import com.itos.coui.dialog.CouiDialogActionStyle
 import com.itos.coui.dialog.CouiDialogDefaults
 import com.itos.coui.dialog.Dialog
-import com.itos.coui.effect.couiButtonFeedback
-import com.itos.coui.icon.Icon
-import com.itos.coui.icons.CouiIcons
 import com.itos.coui.layout.Item
 import com.itos.coui.menu.CouiMenuItem
-import com.itos.coui.menu.Menu
-import com.itos.coui.menu.couiMenuAnchor
-import com.itos.coui.menu.rememberCouiMenuAnchor
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.theme.CouiTheme
 import androidx.compose.ui.Alignment
@@ -77,12 +67,15 @@ import moe.huiguang.pixiv.data.store.ContentFilterPolicy
 import moe.huiguang.pixiv.data.store.HomeRecommendSource
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.AdaptiveTokens
+import moe.huiguang.pixiv.design.rememberAdaptiveDialogPlacement
+import moe.huiguang.pixiv.design.components.MenuSettingItem
 import moe.huiguang.pixiv.design.components.RadioSettingItem
 import moe.huiguang.pixiv.design.components.SwitchSettingItem
 import moe.huiguang.pixiv.design.components.TagButton
+import moe.huiguang.pixiv.design.components.settingRowMinHeight
+import moe.huiguang.pixiv.design.components.settingRowPadding
 import moe.huiguang.pixiv.design.components.softClickable
 import moe.huiguang.pixiv.design.components.touchAction
-import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.ui.common.SecondaryTopBar
 
 private enum class PendingWebBindAction {
@@ -163,29 +156,31 @@ fun ContentFilterScreen(
             title = stringResource(R.string.content_filter_group_content),
             footer = stringResource(R.string.profile_r18_summary),
         ) {
-            MenuOptionSettingItem(
+            MenuSettingItem(
                 title = stringResource(R.string.content_filter_r18),
-                options = policyOptions,
-                selected = state.r18Filter,
+                valueText = policyOptions.firstOrNull { it.first == state.r18Filter }?.second.orEmpty(),
+                items = policyOptions.map { (v, l) -> CouiMenuItem(value = v, text = l, selected = v == state.r18Filter) },
+                first = true,
                 onSelect = settings::setR18Filter,
             )
             Divider()
-            MenuOptionSettingItem(
+            MenuSettingItem(
                 title = stringResource(R.string.content_filter_r18g),
-                options = policyOptions,
-                selected = state.r18gFilter,
+                valueText = policyOptions.firstOrNull { it.first == state.r18gFilter }?.second.orEmpty(),
+                items = policyOptions.map { (v, l) -> CouiMenuItem(value = v, text = l, selected = v == state.r18gFilter) },
                 onSelect = settings::setR18gFilter,
             )
             Divider()
-            MenuOptionSettingItem(
+            MenuSettingItem(
                 title = stringResource(R.string.content_filter_ai),
-                options = policyOptions,
-                selected = state.aiFilter,
+                valueText = policyOptions.firstOrNull { it.first == state.aiFilter }?.second.orEmpty(),
+                items = policyOptions.map { (v, l) -> CouiMenuItem(value = v, text = l, selected = v == state.aiFilter) },
+                last = true,
                 onSelect = settings::setAiFilter,
             )
         }
         Group(title = stringResource(R.string.content_filter_group_recommend)) {
-            MenuOptionSettingItem(
+            MenuSettingItem(
                 title = stringResource(R.string.content_filter_recommend_source),
                 summary = stringResource(
                     if (!isOAuthSession && hasWebCookie) {
@@ -194,9 +189,10 @@ fun ContentFilterScreen(
                         R.string.content_filter_recommend_source_summary
                     },
                 ),
-                options = recommendSourceOptions,
-                selected = effectiveRecommendSource,
+                valueText = recommendSourceOptions.firstOrNull { it.first == effectiveRecommendSource }?.second.orEmpty(),
+                items = recommendSourceOptions.map { (v, l) -> CouiMenuItem(value = v, text = l, selected = v == effectiveRecommendSource) },
                 enabled = canSwitchRecommendSource,
+                first = true,
                 onSelect = { source ->
                     if (source == HomeRecommendSource.APP) {
                         settings.setHomeRecommendSource(HomeRecommendSource.APP)
@@ -209,11 +205,11 @@ fun ContentFilterScreen(
                 },
             )
             Divider()
-            MenuOptionSettingItem(
+            MenuSettingItem(
                 title = stringResource(R.string.content_filter_recommend_quality),
                 summary = stringResource(R.string.content_filter_recommend_quality_summary),
-                options = recommendQualityOptions,
-                selected = state.recommendQuality,
+                valueText = recommendQualityOptions.firstOrNull { it.first == state.recommendQuality }?.second.orEmpty(),
+                items = recommendQualityOptions.map { (v, l) -> CouiMenuItem(value = v, text = l, selected = v == state.recommendQuality) },
                 onSelect = settings::setRecommendQuality,
             )
             Divider()
@@ -229,6 +225,7 @@ fun ContentFilterScreen(
                 summary = stringResource(R.string.content_filter_show_r18_recommend_summary),
                 enabled = session != null,
                 checked = state.showR18InRecommend && session != null && (!isOAuthSession || hasWebCookie),
+                last = !isOAuthSession,
                 onCheckedChange = { enabled ->
                     if (!enabled) {
                         settings.setShowR18InRecommend(false)
@@ -249,14 +246,17 @@ fun ContentFilterScreen(
                 }
                 val pageColors = CouiPageDefaults.themeColors()
                 Item(
-                    modifier = Modifier.softClickable {
-                        if (!hasWebCookie || webR18Expired) {
-                            pendingWebBindAction = PendingWebBindAction.MANAGE_ONLY
-                            webSheetVisible.value = true
-                        } else {
-                            manageDialogVisible = true
-                        }
-                    },
+                    modifier = Modifier
+                        .settingRowMinHeight(last = true)
+                        .softClickable {
+                            if (!hasWebCookie || webR18Expired) {
+                                pendingWebBindAction = PendingWebBindAction.MANAGE_ONLY
+                                webSheetVisible.value = true
+                            } else {
+                                manageDialogVisible = true
+                            }
+                        },
+                    contentPadding = settingRowPadding(last = true),
                     title = {
                         Text(
                             text = stringResource(R.string.content_filter_web_r18_session_title),
@@ -350,6 +350,7 @@ fun ContentFilterScreen(
         onDismissRequest = { manageDialogVisible = false },
         title = stringResource(R.string.content_filter_web_r18_session_title),
         message = stringResource(R.string.web_r18_manage_message),
+        placement = rememberAdaptiveDialogPlacement(),
         confirmAction = CouiDialogAction(
             text = stringResource(R.string.web_r18_relogin_web),
             onClick = touchAction {
@@ -462,104 +463,6 @@ internal fun SettingsSubpageScaffold(
 private val LocalSettingsBackdrop = staticCompositionLocalOf<CouiBackdrop?> { null }
 
 @Composable
-private fun <T : Any> MenuOptionSettingItem(
-    title: String,
-    options: List<Pair<T, String>>,
-    selected: T,
-    onSelect: (T) -> Unit,
-    summary: String? = null,
-    enabled: Boolean = true,
-) {
-    val anchor = rememberCouiMenuAnchor()
-    var expanded by remember { mutableStateOf(false) }
-    val colors = CouiPageDefaults.themeColors()
-    val rowSource = remember { MutableInteractionSource() }
-    val selectedLabel = options.firstOrNull { it.first == selected }?.second.orEmpty()
-    val titleColor = if (enabled) colors.title else colors.disabled
-    val valueColor = if (enabled) colors.summary else colors.disabled
-
-    Box {
-        Item(
-            modifier = Modifier
-                .couiMenuAnchor(anchor)
-                .then(
-                    if (enabled) {
-                        Modifier
-                            .couiButtonFeedback(
-                                dark = CouiTheme.isDark,
-                                interactionSource = rowSource,
-                                list = true,
-                                hoverLocked = expanded,
-                            )
-                            .clickable(
-                                interactionSource = rowSource,
-                                indication = null,
-                                onClick = touchAction { anchor.open { expanded = true } },
-                            )
-                    } else {
-                        Modifier
-                    },
-                ),
-            enabled = enabled,
-            summary = if (!summary.isNullOrBlank()) {
-                {
-                    Text(
-                        text = summary,
-                        kind = CouiTextKind.ItemSummary,
-                        color = valueColor,
-                    )
-                }
-            } else {
-                null
-            },
-            trailing = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = selectedLabel,
-                        kind = CouiTextKind.ItemSummary,
-                        color = valueColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 152.dp),
-                    )
-                    Icon(
-                        imageVector = CouiIcons.Outlined.Popup,
-                        contentDescription = null,
-                        tint = valueColor,
-                    )
-                }
-            },
-        ) {
-            Text(
-                text = title,
-                kind = CouiTextKind.ItemTitle,
-                color = titleColor,
-            )
-        }
-        Menu(
-            anchor = anchor,
-            expanded = expanded && enabled,
-            showSelectionCheckmark = true,
-            onDismissRequest = { expanded = false },
-            items = options.map { (value, label) ->
-                CouiMenuItem(
-                    value = value,
-                    text = label,
-                    selected = value == selected,
-                )
-            },
-            onItemClick = touchSelection { item ->
-                expanded = false
-                onSelect(item.value)
-            },
-        )
-    }
-}
-
-@Composable
 internal fun <T> OptionRadioGroup(
     title: String,
     options: List<Pair<T, String>>,
@@ -575,6 +478,8 @@ internal fun <T> OptionRadioGroup(
                 RadioSettingItem(
                     title = label,
                     selected = selected == value,
+                    first = index == 0 && options.size > 1,
+                    last = index == options.lastIndex && options.size > 1,
                     onSelect = { onSelect(value) },
                 )
             }

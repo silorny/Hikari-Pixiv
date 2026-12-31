@@ -12,11 +12,11 @@ import moe.huiguang.pixiv.data.model.FanboxCurrency
 import moe.huiguang.pixiv.data.model.FanboxExchangeRates
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
-import java.net.InetAddress
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,10 +39,26 @@ import okhttp3.Response
  * Fallback source: `https://api.frankfurter.dev/v1/latest?base=JPY&symbols=CNY,HKD,USD,EUR`
  * (ECB feed; omits TWD).
  */
-class FanboxExchangeRateClient(
-    private val primaryUrl: String = DEFAULT_PRIMARY_URL,
-    private val fallbackUrl: String = DEFAULT_FALLBACK_URL,
+class FanboxExchangeRateClient private constructor(
+    private val primaryUrl: String,
+    private val fallbackUrl: String,
+    private val allowLoopbackForTest: Boolean,
 ) {
+    constructor() : this(
+        primaryUrl = DEFAULT_PRIMARY_URL,
+        fallbackUrl = DEFAULT_FALLBACK_URL,
+        allowLoopbackForTest = false,
+    )
+
+    internal constructor(
+        primaryUrl: String,
+        fallbackUrl: String,
+    ) : this(
+        primaryUrl = primaryUrl,
+        fallbackUrl = fallbackUrl,
+        allowLoopbackForTest = isLoopbackUrl(primaryUrl) || isLoopbackUrl(fallbackUrl),
+    )
+
     internal var clockMillis: () -> Long = System::currentTimeMillis
 
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -51,7 +67,7 @@ class FanboxExchangeRateClient(
         .followSslRedirects(false)
         .addNetworkInterceptor { chain ->
             val req = chain.request()
-            if (!isAllowedFxUrl(req.url)) {
+            if (!isAllowedFxUrl(req.url, allowLoopbackForTest)) {
                 throw IOException("Blocked disallowed FX endpoint: ${req.url.host}")
             }
             val clean = req.newBuilder()
@@ -192,13 +208,16 @@ class FanboxExchangeRateClient(
         const val MAX_FX_RESPONSE_BYTES = 256L * 1024L
         private val ALLOWED_FX_HOSTS = setOf("open.er-api.com", "api.frankfurter.dev")
 
-        private fun isAllowedFxUrl(url: HttpUrl): Boolean {
+        private fun isLoopbackUrl(rawUrl: String): Boolean {
+            val host = rawUrl.toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+            return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        }
+
+        private fun isAllowedFxUrl(url: HttpUrl, allowLoopback: Boolean): Boolean {
             val host = url.host.lowercase(Locale.ROOT).trimEnd('.')
-            val isLoopback = host == "localhost" ||
-                host == "127.0.0.1" ||
-                host == "::1" ||
-                runCatching { InetAddress.getByName(host).isLoopbackAddress }.getOrDefault(false)
-            if (isLoopback) return true
+            if (allowLoopback && (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]")) {
+                return true
+            }
             return url.isHttps && host in ALLOWED_FX_HOSTS
         }
 

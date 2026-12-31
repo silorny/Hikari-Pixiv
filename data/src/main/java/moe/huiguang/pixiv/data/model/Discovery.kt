@@ -20,6 +20,8 @@ data class SeriesLink(
     /** 0 = illustration, 1 = manga, -1 = novel. */
     val illustType: Int = 0,
     val pageCount: Int = 0,
+    /** Native Pixiv official title translation when returned by the endpoint. */
+    val officialTitleTranslation: OfficialTextTranslation? = null,
 )
 
 /** Series membership, as reported by `/ajax/illust/{id}` and `/ajax/novel/{id}`. */
@@ -82,7 +84,7 @@ data class TrendingTagItem(
 
 enum class SearchCategory { ILLUST, MANGA, NOVEL }
 
-/** Metadata for a novel series, from `/ajax/novel/series/{id}`. */
+/** Metadata for a novel series, from `/ajax/novel/series/{id}` or `/v1/novel/series`. */
 data class NovelSeries(
     val id: String,
     val title: String,
@@ -93,6 +95,29 @@ data class NovelSeries(
     val total: Int,
     val isConcluded: Boolean,
     val isWatched: Boolean = false,
+    val userAvatarUrl: String = "",
+    val totalCharacterCount: Int = 0,
+    val officialTranslation: WorkOfficialTranslation? = null,
+)
+
+/** Unified metadata for both manga/illust series and novel series. */
+data class SeriesDetail(
+    val id: String,
+    /** `"manga"` or `"novel"`. */
+    val kind: String,
+    val title: String,
+    val caption: String = "",
+    val coverUrl: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorAvatarUrl: String = "",
+    val total: Int = 0,
+    val isConcluded: Boolean = false,
+    val isWatched: Boolean = false,
+    val totalCharacterCount: Int = 0,
+    val createDate: String = "",
+    val firstWorkId: String = "",
+    val officialTranslation: WorkOfficialTranslation? = null,
 )
 
 /** Latest episode snapshot of a watched manga or novel series. */

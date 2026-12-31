@@ -96,6 +96,7 @@ enum class TranslationScope {
     NOVEL_BODY,
     TITLE,
     CAPTION,
+    SERIES,
     TAG,
     PIXPEDIA,
     AUTHOR,
@@ -127,12 +128,18 @@ data class TranslationConfig(
     val tagEngine: TranslationProvider = titleEngine,
     val pixpediaEngine: TranslationProvider = captionEngine,
     val authorEngine: TranslationProvider = captionEngine,
+    val seriesEngine: TranslationProvider = titleEngine,
     val contentScope: TranslationScope? = null,
 ) {
     val isEnabled: Boolean get() = provider != TranslationProvider.OFF
 
+    val requiresApiKey: Boolean
+        get() = LlmProviderPreset.matchByBaseUrl(llmBaseUrl) != null
+
     val isCustomLlmReady: Boolean
-        get() = llmBaseUrl.isNotBlank() && llmModel.isNotBlank() && llmApiKey.isNotBlank()
+        get() = llmBaseUrl.isNotBlank() &&
+            llmModel.isNotBlank() &&
+            (!requiresApiKey || llmApiKey.isNotBlank())
 
     fun resolveProvider(scope: TranslationScope): TranslationProvider {
         if (!isEnabled) return TranslationProvider.OFF
@@ -140,6 +147,7 @@ data class TranslationConfig(
             TranslationScope.NOVEL_BODY -> novelEngine
             TranslationScope.TITLE -> titleEngine
             TranslationScope.CAPTION -> captionEngine
+            TranslationScope.SERIES -> seriesEngine
             TranslationScope.TAG -> tagEngine
             TranslationScope.PIXPEDIA -> pixpediaEngine
             TranslationScope.AUTHOR -> authorEngine
@@ -206,6 +214,13 @@ private class UntranslatedTagException : TranslationException("No translated tag
 
 open class TranslationException(message: String, val code: Int = -1, cause: Throwable? = null) : IOException(message, cause)
 
+/** Raised before socket connection when Android 17+ local-network access is not granted. */
+class LocalNetworkPermissionRequiredException(
+    val host: String,
+    message: String = "Local network permission required to connect to $host",
+    cause: Throwable? = null,
+) : TranslationException(message, code = -1, cause = cause)
+
 /** Internal signal that an LLM endpoint blocked or filtered content (safe to degrade to GTX). */
 private class LlmContentBlockedException(message: String, code: Int = -1) :
     TranslationException(message, code)
@@ -232,12 +247,14 @@ class TranslationService internal constructor(
     private val legacyCacheFile: File? = null,
     val tagEdits: TagNameEdits = TagNameEdits(InMemoryKeyValueStore()),
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val isLocalNetworkAccessGranted: () -> Boolean = { true },
 ) {
     constructor() : this(DEFAULT_GOOGLE_ENDPOINT, false, null, null, null)
     constructor(
         cacheFile: File,
         legacyCacheFile: File? = null,
         tagEdits: TagNameEdits = TagNameEdits(InMemoryKeyValueStore()),
+        isLocalNetworkAccessGranted: () -> Boolean = { true },
     ) : this(
         DEFAULT_GOOGLE_ENDPOINT,
         false,
@@ -245,6 +262,7 @@ class TranslationService internal constructor(
         cacheFile,
         legacyCacheFile,
         tagEdits,
+        isLocalNetworkAccessGranted = isLocalNetworkAccessGranted,
     )
 
     private data class CacheEntry(
@@ -281,6 +299,8 @@ class TranslationService internal constructor(
             .cookieJar(CookieJar.NO_COOKIES)
             .followRedirects(false)
             .followSslRedirects(false)
+            .addInterceptor(LocalNetworkAddress.createGuardInterceptor(isGranted = isLocalNetworkAccessGranted))
+            .dns(LocalNetworkAddress.createGuardedDns(isGranted = isLocalNetworkAccessGranted))
             .addNetworkInterceptor { chain ->
                 val req = chain.request()
                 val url = req.url
@@ -579,10 +599,13 @@ class TranslationService internal constructor(
             throw TranslationException("Invalid endpoint")
         }
         val key = config.llmApiKey.trim()
-        val request = Request.Builder().url(url)
+        val reqBuilder = Request.Builder().url(url)
             .tag(LlmEndpointTag::class.java, LlmEndpointTag)
-            .header("Authorization", "Bearer $key")
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+        if (key.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $key")
+        }
+        val request = reqBuilder.build()
         val (code, body) = executeRequest(request, key)
         if (code != 200) throw TranslationException("HTTP $code", code)
         val result = TagWebSearch.parse(body, tag)
@@ -605,6 +628,7 @@ class TranslationService internal constructor(
     // authentication and malformed requests must remain visible to the user.
     private suspend fun alternateOnFailure(config: TranslationConfig, error: TranslationException): TranslationConfig {
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (error is LocalNetworkPermissionRequiredException) throw error
         if (error.code !in listOf(408, 429) && error.code !in 500..599 &&
             error.cause !is IOException && !(config.provider == TranslationProvider.GOOGLE && error.code == 302)
         ) throw error
@@ -1574,6 +1598,12 @@ class TranslationService internal constructor(
             throw e
         } catch (e: CancellationException) {
             throw e
+        } catch (e: LocalNetworkPermissionDeniedException) {
+            throw LocalNetworkPermissionRequiredException(
+                host = e.host,
+                message = e.message ?: "Local network permission required",
+                cause = e,
+            )
         } catch (e: IOException) {
             val sanitized = redactSecret(sanitizeUserFacingError(e.message, "Network error"), apiKey)
             throw TranslationException(sanitized, cause = e)
@@ -1605,6 +1635,12 @@ class TranslationService internal constructor(
             }
         } catch (e: TranslationException) {
             throw e
+        } catch (e: LocalNetworkPermissionDeniedException) {
+            throw LocalNetworkPermissionRequiredException(
+                host = e.host,
+                message = e.message ?: "Local network permission required",
+                cause = e,
+            )
         } catch (e: IOException) {
             val sanitized = redactSecret(sanitizeUserFacingError(e.message, "Network error"), secretToRedact)
             throw TranslationException(sanitized, cause = e)
@@ -2038,7 +2074,7 @@ class TranslationService internal constructor(
             return "You are a professional literary and light-novel localization translator for fictional Pixiv works. " +
                 "Translate all fictional prose, dialogue, romance/mature scenes, narration, and onomatopoeia faithfully and naturally into $targetLabel without censoring, omitting, summarizing, or adding disclaimers or commentary. " +
                 "Translate or transliterate ALL character names, place names, titles, and terms (including katakana and hiragana names such as アリス or さくら) into $targetLabel instead of leaving raw Japanese kana in the output. " +
-                "Preserve explicit parenthetical furigana/pronunciation notes (such as （かな） or (...)), URLs, @handles, and line breaks. " +
+                "Preserve explicit parenthetical furigana/pronunciation notes (such as （かな） or (...)), URLs, @handles, [[HG...]] placeholder tokens, and line breaks. " +
                 "If the input contains numbered markers <<<SEG_N>>>, translate each segment independently in order and keep every <<<SEG_N>>> marker verbatim on its own line without merging, skipping, or reordering segments. " +
                 "Output only the translated text."
         }

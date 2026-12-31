@@ -19,9 +19,9 @@ class HomeFeedCache(private val store: KeyValueStore) {
 
     fun load(ownerId: String?): HomeFeed? {
         val raw = store.getString(KEY) ?: return null
-        val owner = runCatching { JSONObject(raw).optString("owner") }.getOrNull()
-        if (owner != (ownerId ?: GUEST)) return null
-        return HomeFeedCodec.decode(runCatching { JSONObject(raw).optString("feed") }.getOrNull())
+        val payload = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (payload.optString("owner") != (ownerId ?: GUEST)) return null
+        return HomeFeedCodec.decode(payload.optString("feed"))
     }
 
     fun save(ownerId: String?, feed: HomeFeed) {

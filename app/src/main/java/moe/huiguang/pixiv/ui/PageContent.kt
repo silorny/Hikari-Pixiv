@@ -43,6 +43,7 @@ import moe.huiguang.pixiv.ui.download.DownloadSettingsScreen
 import moe.huiguang.pixiv.ui.fanbox.FanboxCommentsScreen
 import moe.huiguang.pixiv.ui.fanbox.FanboxCreatorScreen
 import moe.huiguang.pixiv.ui.fanbox.FanboxHomeScreen
+import moe.huiguang.pixiv.ui.fanbox.FanboxPlanScreen
 import moe.huiguang.pixiv.ui.fanbox.FanboxPostScreen
 import moe.huiguang.pixiv.ui.fanbox.FanboxHistoryScreen
 import moe.huiguang.pixiv.ui.fanbox.FanboxSettingsScreen
@@ -56,14 +57,17 @@ import moe.huiguang.pixiv.ui.profile.ProfileListScreen
 import moe.huiguang.pixiv.ui.reader.ReaderScreen
 import moe.huiguang.pixiv.ui.search.SearchResultsScreen
 import moe.huiguang.pixiv.ui.series.SeriesScreen
+import moe.huiguang.pixiv.ui.series.WatchedSeriesScreen
 import moe.huiguang.pixiv.ui.settings.AppearanceSettingsScreen
 import moe.huiguang.pixiv.ui.settings.AutomationSettingsScreen
 import moe.huiguang.pixiv.ui.settings.ContentFilterScreen
+import moe.huiguang.pixiv.ui.settings.ExternalLinksSettingsScreen
+import moe.huiguang.pixiv.ui.settings.InteractionSettingsScreen
 import moe.huiguang.pixiv.ui.settings.LanguageSettingsScreen
 import moe.huiguang.pixiv.ui.settings.NetworkSettingsScreen
 import moe.huiguang.pixiv.ui.settings.NotificationSettingsScreen
 import moe.huiguang.pixiv.ui.settings.QualitySettingsScreen
-import moe.huiguang.pixiv.ui.settings.SettingsScreen
+import moe.huiguang.pixiv.ui.settings.SettingsSplitHost
 import moe.huiguang.pixiv.ui.settings.ShareFormatScreen
 import moe.huiguang.pixiv.ui.settings.StorageManagementScreen
 import moe.huiguang.pixiv.ui.settings.TranslationSettingsScreen
@@ -116,7 +120,7 @@ fun PageContent(
                 settings = container.settings,
                 onBack = onBack,
                 onLogin = { onOpen(Route.Login) },
-                onOpenAuthor = { uid -> onOpen(Route.Author(uid)) },
+                onOpenAuthor = { uid -> onOpen(Route.Author(uid, fromComments = true)) },
                 authorId = route.authorId,
                 initialCommentsDisabled = route.commentsDisabled,
                 initialTotalComments = if (route.kind == "novel") {
@@ -160,6 +164,7 @@ fun PageContent(
                     onOpenFanboxPost = { postId -> onOpen(Route.FanboxPost(postId)) },
                     settings = container.settings,
                     translation = container.translation,
+                    favorites = container.favorites,
                 )
 
                 "manga" -> MangaDetailScreen(
@@ -195,6 +200,7 @@ fun PageContent(
                     onOpenFanboxCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
                     onOpenFanboxPost = { postId -> onOpen(Route.FanboxPost(postId)) },
                     translation = container.translation,
+                    favorites = container.favorites,
                 )
 
                 else -> IllustDetailScreen(
@@ -230,6 +236,7 @@ fun PageContent(
                     onOpenFanboxCreator = { creatorId -> onOpen(Route.FanboxCreator(creatorId)) },
                     onOpenFanboxPost = { postId -> onOpen(Route.FanboxPost(postId)) },
                     translation = container.translation,
+                    favorites = container.favorites,
                 )
             }
 
@@ -381,6 +388,16 @@ fun PageContent(
                 onOpenNovelImages = { novelId, page -> onOpen(Route.NovelImageViewer(novelId, page)) },
             )
 
+            is Route.WatchedSeries -> WatchedSeriesScreen(
+                api = container.api,
+                favorites = container.favorites,
+                settings = container.settings,
+                onBack = onBack,
+                onOpenSeries = { kind, seriesId, startId ->
+                    onOpen(Route.Series(kind, seriesId, startId))
+                },
+            )
+
             is Route.Series -> SeriesScreen(
                 kind = route.kind,
                 seriesId = route.seriesId,
@@ -388,6 +405,10 @@ fun PageContent(
                 api = container.api,
                 settings = container.settings,
                 translation = container.translation,
+                favorites = container.favorites,
+                onOpenWatchedSeries = { onOpen(Route.WatchedSeries) },
+                onOpenAuthor = { uid -> onOpen(Route.Author(uid)) },
+                onOpenMediaPreview = { imageUrl, tag -> onOpen(Route.MediaPreview(imageUrl, tag)) },
                 onBack = onBack,
                 onOpen = { link ->
                     if (route.kind == "novel") {
@@ -408,6 +429,7 @@ fun PageContent(
 
             is Route.Author -> AuthorScreen(
                 userId = route.id,
+                fromComments = route.fromComments,
                 api = container.api,
                 engagement = container.engagement,
                 onBack = onBack,
@@ -485,30 +507,20 @@ fun PageContent(
                 onOpenLogin = { onOpen(Route.Login) },
             )
 
-            Route.Settings -> SettingsScreen(
-                settings = container.settings,
-                downloadManager = container.downloadManager,
-                storageInspector = container.storageInspector,
+            Route.Settings -> SettingsSplitHost(
+                container = container,
+                onOpen = onOpen,
                 onBack = onBack,
-                onOpenAbout = { onOpen(Route.About) },
-                onClearCaches = { container.clearCaches() },
-                onOpenStorageManagement = { onOpen(Route.StorageManagement) },
-                onOpenWebDavSync = { onOpen(Route.WebDavSync) },
-                onOpenNetworkSettings = { onOpen(Route.NetworkSettings) },
-                onOpenLogin = { onOpen(Route.Login) },
-                onOpenAccountManagement = { onOpen(Route.AccountManagement) },
-                onOpenAccountInfo = { onOpen(Route.AccountInfo) },
-                onOpenContentFilter = { onOpen(Route.ContentFilter) },
-                onOpenBlockedTags = { onOpen(Route.TagBookmarks(initialTab = 1)) },
-                onOpenQualitySettings = { onOpen(Route.QualitySettings) },
-                onOpenShareFormat = { onOpen(Route.ShareFormat) },
-                onOpenDownloadSettings = { onOpen(Route.DownloadSettings) },
-                onOpenNotificationSettings = { onOpen(Route.NotificationSettings) },
-                onOpenLanguageSettings = { onOpen(Route.LanguageSettings) },
-                onOpenTranslationSettings = { onOpen(Route.TranslationSettings) },
-                onOpenAppearanceSettings = { onOpen(Route.AppearanceSettings) },
-                onOpenAutomationSettings = { onOpen(Route.AutomationSettings) },
-                onOpenViewerToolbarSettings = { onOpen(Route.ViewerToolbarSettings) },
+            )
+
+            Route.InteractionSettings -> InteractionSettingsScreen(
+                settings = container.settings,
+                onBack = onBack,
+            )
+
+            Route.ExternalLinksSettings -> ExternalLinksSettingsScreen(
+                settings = container.settings,
+                onBack = onBack,
             )
 
             Route.AppearanceSettings -> AppearanceSettingsScreen(
@@ -521,10 +533,12 @@ fun PageContent(
                 onBack = onBack,
             )
 
-            Route.TranslationSettings, Route.TranslationProfiles, is Route.TranslationEditor -> TranslationSettingsScreen(
+            Route.TranslationSettings, Route.TranslationContentScopes, Route.TranslationProfiles, is Route.TranslationEditor -> TranslationSettingsScreen(
                 managing = route == Route.TranslationProfiles,
+                customizingScopes = route == Route.TranslationContentScopes,
                 editorId = (route as? Route.TranslationEditor)?.profileId,
                 onManage = { onOpen(Route.TranslationProfiles) },
+                onOpenContentScopes = { onOpen(Route.TranslationContentScopes) },
                 onEdit = { id -> onOpen(Route.TranslationEditor(id)) },
                 settings = container.settings,
                 translation = container.translation,
@@ -546,6 +560,24 @@ fun PageContent(
                 settings = container.settings,
                 notifications = container.notifications,
                 onBack = onBack,
+            )
+
+            Route.BrowseHistorySettings -> moe.huiguang.pixiv.ui.settings.BrowseHistoryManagementScreen(
+                settings = container.settings,
+                onBack = onBack,
+                onOpenHistory = { onOpen(Route.History) },
+            )
+
+            Route.HomeWidgetsSettings -> moe.huiguang.pixiv.ui.settings.HomeWidgetsSettingsScreen(
+                container = container,
+                onBack = onBack,
+                onOpenWidgetConfig = { appWidgetId -> onOpen(Route.WidgetConfig(appWidgetId)) },
+            )
+
+            is Route.WidgetConfig -> moe.huiguang.pixiv.widget.WidgetConfigScreen(
+                appWidgetId = route.appWidgetId,
+                onBack = onBack,
+                onSaved = onBack,
             )
 
             Route.StorageManagement -> StorageManagementScreen(
@@ -748,12 +780,25 @@ fun PageContent(
                 settings = container.settings,
                 onBack = onBack,
                 onOpenPost = { postId -> onOpen(Route.FanboxPost(postId)) },
+                onOpenPlan = { cid, pid -> onOpen(Route.FanboxPlanDetail(cid, pid)) },
                 onOpenAuthor = { uid -> onOpen(Route.Author(uid)) },
                 onOpenImagePreview = { urls, index ->
                     openFanboxImagePreview(urls, index, "fanbox_creator_${route.creatorId}", container.fanboxGalleryCache, onOpen)
                 },
                 translation = container.translation,
                 pixivApi = container.api,
+            )
+
+            is Route.FanboxPlanDetail -> FanboxPlanScreen(
+                creatorId = route.creatorId,
+                planId = route.planId,
+                api = container.fanboxApi,
+                settings = container.settings,
+                onBack = onBack,
+                onOpenImagePreview = { urls, index ->
+                    openFanboxImagePreview(urls, index, "fanbox_plan_${route.planId}", container.fanboxGalleryCache, onOpen)
+                },
+                translation = container.translation,
             )
 
             is Route.FanboxPost -> FanboxPostScreen(

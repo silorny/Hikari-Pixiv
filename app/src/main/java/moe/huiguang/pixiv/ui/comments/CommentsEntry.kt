@@ -65,7 +65,11 @@ private val EntryActionShape = CachedCouiShape(12.dp, 3f)
 private val PreviewStampShape = CachedCouiShape(10.dp, 3f)
 
 /** Owned by the detail page, so scrolling the lazy card out of view does not refetch it. */
-internal class CommentPreview(signedIn: Boolean, initialDisabled: Boolean = false) {
+internal class CommentPreview(
+    signedIn: Boolean,
+    initialDisabled: Boolean = false,
+    initialEmojiMap: Map<String, String> = emptyMap(),
+) {
     var request by mutableIntStateOf(0)
     var refreshOnReturn = false
     var returnedFromComments = false
@@ -79,7 +83,7 @@ internal class CommentPreview(signedIn: Boolean, initialDisabled: Boolean = fals
             else -> R.string.comments_login
         },
     )
-    var emojiMap by mutableStateOf<Map<String, String>>(emptyMap())
+    var emojiMap by mutableStateOf(initialEmojiMap)
 }
 
 @Composable
@@ -91,7 +95,13 @@ internal fun rememberCommentPreview(
     commentsDisabled: Boolean = false,
     knownTotal: Int? = null,
 ): CommentPreview {
-    val preview = remember(api, workId, novel, account) { CommentPreview(account != null, commentsDisabled) }
+    val preview = remember(api, workId, novel, account) {
+        CommentPreview(
+            signedIn = account != null,
+            initialDisabled = commentsDisabled,
+            initialEmojiMap = api.peekCachedCommentEmojis()?.asSlugMap().orEmpty(),
+        )
+    }
     if (commentsDisabled && !preview.disabled) {
         preview.disabled = true
         if (preview.first == null && (preview.hint == R.string.preview_empty || preview.hint == R.string.comments_login)) {
@@ -355,6 +365,8 @@ private fun PreviewRow(
                     url = comment.stampUrl,
                     contentDescription = stringResource(R.string.comments_stamp),
                     contentScale = ContentScale.Fit,
+                    maxDecodeSizePx = COMMENT_STAMP_DECODE_PX,
+                    cacheKey = commentStampCacheKey(comment.stampUrl),
                     modifier = Modifier.size(68.dp).clip(PreviewStampShape),
                 )
             } else if (comment.stampId != null) {

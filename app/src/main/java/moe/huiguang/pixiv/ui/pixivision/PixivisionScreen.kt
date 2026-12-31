@@ -16,6 +16,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -147,6 +148,7 @@ import moe.huiguang.pixiv.ui.author.AuthorLinkChip
 import moe.huiguang.pixiv.ui.author.AuthorLinkPlatform
 import moe.huiguang.pixiv.ui.author.authorLinkFromUrl
 import moe.huiguang.pixiv.ui.common.CategoryBadge
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 import moe.huiguang.pixiv.ui.common.ExternalLinkConfirmDialog
 import moe.huiguang.pixiv.ui.common.InlineTranslationController
 import moe.huiguang.pixiv.ui.common.IntroCard
@@ -573,6 +575,7 @@ fun PixivisionScreen(
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 PixivisionHeaderSection(
+                                    parentScroll = headerScroll,
                                     detail = detail,
                                     accentColor = colors.accent,
                                     colors = colors,
@@ -646,6 +649,7 @@ fun PixivisionScreen(
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 PixivisionHeaderSection(
+                                    parentScroll = headerScroll,
                                     detail = detail,
                                     accentColor = colors.accent,
                                     colors = colors,
@@ -703,6 +707,7 @@ fun PixivisionScreen(
                                         verticalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
                                         PixivisionHeaderSection(
+                                            parentScroll = editorialListState,
                                             detail = detail,
                                             accentColor = colors.accent,
                                             colors = colors,
@@ -749,6 +754,7 @@ fun PixivisionScreen(
                                         verticalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
                                         PixivisionHeaderSection(
+                                            parentScroll = gridState,
                                             detail = detail,
                                             accentColor = colors.accent,
                                             colors = colors,
@@ -1416,6 +1422,7 @@ private fun PixivisionRelatedArticleCard(
 
 @Composable
 private fun PixivisionHeaderSection(
+    parentScroll: ScrollableState,
     detail: PixivisionDetail,
     accentColor: androidx.compose.ui.graphics.Color,
     colors: com.itos.coui.layout.CouiPageColors,
@@ -1540,6 +1547,7 @@ private fun PixivisionHeaderSection(
     // 5. 简介（白色圆角卡片 + 蓝色展开简介 ChipTab）
     if (detail.intro.isNotEmpty()) {
         IntroCard(
+            parentScroll = parentScroll,
             text = detail.intro,
             colors = colors,
             collapsedLines = 6,
@@ -1755,7 +1763,8 @@ private fun PixivisionTopBar(
                         translationY = (1f - resolvedProgress) * topRisePx
                     },
             )
-            Box {
+            val menuBounds = rememberTopBarMenuBounds(offsetY = 8.dp)
+            Box(menuBounds.anchorModifier) {
                 CircleTopBarButton(
                     icon = CouiIcons.Filled.More,
                     contentDescription = stringResource(R.string.action_more),
@@ -1767,7 +1776,7 @@ private fun PixivisionTopBar(
                 Menu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.widthIn(min = 168.dp),
+                    modifier = menuBounds.menuModifier(minWidth = 168.dp),
                     offset = DpOffset(0.dp, 8.dp),
                     items = listOf(
                         CouiMenuItem(value = 0, text = stringResource(R.string.detail_open_browser)),

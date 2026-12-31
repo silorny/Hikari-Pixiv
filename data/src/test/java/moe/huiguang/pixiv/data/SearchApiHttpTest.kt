@@ -1,7 +1,12 @@
 package moe.huiguang.pixiv.data
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import moe.huiguang.pixiv.data.model.BookmarkScanMode
 import moe.huiguang.pixiv.data.model.SearchAiFilter
 import moe.huiguang.pixiv.data.model.SearchBookmarkPresets
@@ -17,9 +22,168 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class SearchApiHttpTest {
+
+    @Test
+    fun `official preview arrives before counts and does not poison the shared cache`() = runBlocking {
+        val calls = AtomicInteger()
+        val slowCounts = CountDownLatch(1)
+        val cover = "https://example.test/official.jpg"
+        val workers = Executors.newFixedThreadPool(3)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = workers
+            createContext("/ajax/search/") { ex ->
+                calls.incrementAndGet()
+                val body = if ("/tags/" in ex.requestURI.path) {
+                    """{"body":{"pixpedia":{"image":"$cover"}}}"""
+                } else {
+                    slowCounts.await(30, TimeUnit.SECONDS)
+                    """{"body":{"illustManga":{"total":7},"novel":{"total":2}}}"""
+                }.toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val api = PixivApi(baseUrl = "http://127.0.0.1:${server.address.port}")
+            val ready = CompletableDeferred<String>()
+            val first = async { api.tagSuggestionPreview("Sky", countDelayMillis = 120L) { ready.complete(it) } }
+            assertEquals(cover, withTimeout(10_000) { ready.await() })
+            val second = async(start = CoroutineStart.UNDISPATCHED) { api.tagSuggestionPreview("#sky") }
+            assertTrue(second.isActive)
+            first.cancelAndJoin()
+            slowCounts.countDown()
+            val result = withTimeout(10_000) { second.await() }
+            assertEquals(9, result?.totalWorks)
+            assertEquals(cover, result?.officialCoverUrl)
+            assertEquals(result, api.tagSuggestionPreview("SKY"))
+            assertEquals(3, calls.get())
+        } finally {
+            slowCounts.countDown()
+            server.stop(0)
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `leaving after the official cover skips both counts and a later search can retry`() = runBlocking {
+        val tagCalls = AtomicInteger()
+        val countCalls = AtomicInteger()
+        val cover = "https://example.test/official.jpg"
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/ajax/search/") { ex ->
+                val body = if ("/tags/" in ex.requestURI.path) {
+                    tagCalls.incrementAndGet()
+                    """{"body":{"pixpedia":{"image":"$cover"}}}"""
+                } else {
+                    countCalls.incrementAndGet()
+                    """{"body":{"illustManga":{"total":3},"novel":{"total":2}}}"""
+                }.toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val api = PixivApi(baseUrl = "http://127.0.0.1:${server.address.port}")
+            val ready = CompletableDeferred<String>()
+            val reader = async { api.tagSuggestionPreview("Sky", countDelayMillis = 60_000L) { ready.complete(it) } }
+            assertEquals(cover, withTimeout(10_000) { ready.await() })
+            reader.cancelAndJoin()
+            assertTrue(reader.isCancelled)
+            assertEquals(1, tagCalls.get())
+            assertEquals(0, countCalls.get())
+            val result = withTimeout(10_000) { api.tagSuggestionPreview("#SKY") }
+            assertEquals(5, result?.totalWorks)
+            assertEquals(cover, result?.officialCoverUrl)
+            assertEquals(result, api.tagSuggestionPreview("sky"))
+            assertEquals(2, tagCalls.get())
+            assertEquals(2, countCalls.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `a rate limit on any preview endpoint releases both readers while the others are stalled`() = runBlocking {
+        for (limited in listOf("artworks", "novels", "tags")) {
+            val ready = CountDownLatch(4)
+            val release = CountDownLatch(1)
+            val workers = Executors.newFixedThreadPool(3)
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                executor = workers
+                createContext("/ajax/search/") { ex ->
+                    ready.countDown()
+                    if ("/$limited/" in ex.requestURI.path) {
+                        // Both readers and all three HTTP calls must be active before the 429.
+                        ready.await(30, TimeUnit.SECONDS)
+                        ex.sendResponseHeaders(429, -1)
+                    } else {
+                        release.await(30, TimeUnit.SECONDS)
+                    }
+                    ex.close()
+                }
+                start()
+            }
+            try {
+                val api = PixivApi(baseUrl = "http://127.0.0.1:${server.address.port}")
+                suspend fun request(showCover: Boolean): Int? = try {
+                    if (showCover) {
+                        api.tagSuggestionPreview("Sky") { error("Stalled tag must not emit a cover") }
+                    } else {
+                        api.tagSuggestionPreview("#sky")
+                    }
+                    null
+                } catch (e: PixivException) {
+                    e.code
+                }
+                val preview = async(start = CoroutineStart.UNDISPATCHED) { request(true) }
+                val metadata = async(start = CoroutineStart.UNDISPATCHED) { request(false) }
+                ready.countDown()
+                withTimeout(10_000) {
+                    assertEquals(limited, 429, preview.await())
+                    assertEquals(limited, 429, metadata.await())
+                }
+                assertEquals(0L, ready.count)
+            } finally {
+                release.countDown()
+                server.stop(0)
+                workers.shutdownNow()
+            }
+        }
+    }
+
+    @Test
+    fun `missing preview uses popular cover and never reports an arbitrary first image early`() = runBlocking {
+        val cover = "https://example.test/popular.jpg"
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/ajax/search/") { ex ->
+                val body = if ("/artworks/" in ex.requestURI.path) {
+                    """{"body":{"popular":{"permanent":[{"url":"$cover"}]},"illustManga":{"total":4}}}"""
+                } else """{"body":{}}"""
+                ex.sendResponseHeaders(200, body.length.toLong())
+                ex.responseBody.use { it.write(body.toByteArray()) }
+            }
+            start()
+        }
+        try {
+            val api = PixivApi(baseUrl = "http://127.0.0.1:${server.address.port}")
+            val result = withTimeout(5_000) {
+                api.tagSuggestionPreview("Sky", countDelayMillis = 60_000L) { error("Unexpected early cover") }
+            }
+            assertEquals(cover, result?.officialCoverUrl)
+            assertEquals(4, result?.totalWorks)
+        } finally {
+            server.stop(0)
+        }
+    }
 
     @Test
     fun `web search rejects invalid responses and accepts a valid empty page on retry`() = runBlocking {
@@ -563,6 +727,236 @@ class SearchApiHttpTest {
                 server.stop(0)
             }
         }
+
+    @Test
+    fun `tag preview shares in flight requests while one reader leaves and scopes cached results`() = runBlocking {
+        val calls = AtomicInteger()
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/ajax/search/") { ex ->
+                calls.incrementAndGet()
+                started.complete(Unit)
+                release.await(10, TimeUnit.SECONDS)
+                val body = """{"body":{"illustManga":{"total":7},"novel":{"total":2}}}""".toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            var owner = "A"
+            var now = 1_000L
+            val api = PixivApi(
+                baseUrl = "http://127.0.0.1:${server.address.port}",
+                oauthUserIdProvider = { owner }, oauthTokenProvider = { null }, oauthRefreshTokenProvider = { null },
+                cookieProvider = { null }, clockMillis = { now },
+            )
+            val first = async { api.tagSuggestionPreview("Sky") }
+            withTimeout(5_000) { started.await() }
+            val second = async(start = CoroutineStart.UNDISPATCHED) { api.tagSuggestionPreview("#sKy") }
+            first.cancelAndJoin()
+            assertTrue(second.isActive)
+            release.countDown()
+            val metadata = withTimeout(5_000) { second.await() }
+            assertEquals(9, metadata?.totalWorks)
+            assertEquals(metadata, api.tagSuggestionPreview(" sky "))
+            assertEquals(3, calls.get())
+            api.tagSuggestionPreview("sky", SearchRatingFilter.ALL)
+            assertEquals(6, calls.get())
+            owner = "B"
+            api.tagSuggestionPreview("sky")
+            assertEquals(9, calls.get())
+            now += 600_001L
+            api.tagSuggestionPreview("sky")
+            assertEquals(12, calls.get())
+            api.clearSeriesCache()
+            api.tagSuggestionPreview("sky")
+            assertEquals(15, calls.get())
+        } finally {
+            release.countDown()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `tag preview retries immediately after its last reader leaves a delayed request`() = runBlocking {
+        val calls = AtomicInteger()
+        val firstBatchStarted = CompletableDeferred<Unit>()
+        val releaseOldResponse = CountDownLatch(1)
+        val workers = Executors.newFixedThreadPool(4)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = workers
+            createContext("/ajax/search/") { ex ->
+                val number = calls.incrementAndGet()
+                if (number == 3) firstBatchStarted.complete(Unit)
+                // Keep one old response outstanding until the replacement has completed.
+                if (number <= 3 && ex.requestURI.path.startsWith("/ajax/search/artworks/")) {
+                    releaseOldResponse.await(15, TimeUnit.SECONDS)
+                    ex.close()
+                    return@createContext
+                }
+                val body = """{"body":{"illustManga":{"total":8},"novel":{"total":2}}}""".toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val api = PixivApi(
+                baseUrl = "http://127.0.0.1:${server.address.port}",
+                oauthTokenProvider = { null }, oauthRefreshTokenProvider = { null }, cookieProvider = { null },
+            )
+            val first = async(start = CoroutineStart.UNDISPATCHED) { api.tagSuggestionPreview("Sky") }
+            val second = async(start = CoroutineStart.UNDISPATCHED) { api.tagSuggestionPreview("#sky") }
+            withTimeout(5_000) { firstBatchStarted.await() }
+            second.cancelAndJoin()
+            assertTrue(first.isActive)
+            first.cancelAndJoin()
+            val replacement = withTimeout(5_000) { api.tagSuggestionPreview(" SKY ") }
+            assertEquals(10, replacement?.totalWorks)
+            assertEquals(replacement, api.tagSuggestionPreview("sky"))
+            assertEquals(6, calls.get())
+        } finally {
+            releaseOldResponse.countDown()
+            server.stop(0)
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `tag preview does not cache a rate limit as a missing cover or retry during cooldown`() = runBlocking {
+        val calls = AtomicInteger()
+        val limited = AtomicBoolean(true)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/ajax/search/") { ex ->
+                calls.incrementAndGet()
+                val body = """{"body":{"illustManga":{"total":4}}}""".toByteArray()
+                ex.sendResponseHeaders(if (limited.get()) 429 else 200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            var now = 1_000L
+            val api = PixivApi(
+                baseUrl = "http://127.0.0.1:${server.address.port}",
+                oauthTokenProvider = { null }, oauthRefreshTokenProvider = { null }, clockMillis = { now },
+            )
+            // Keep counts queued so a cancelled sibling cannot reach the server
+            // after we start measuring requests during the cooldown.
+            suspend fun previewError() = runCatching {
+                withTimeout(10_000) {
+                    api.tagSuggestionPreview("Sky", countDelayMillis = 60_000L) { error("Unexpected cover on 429") }
+                }
+            }.exceptionOrNull()
+            assertEquals(429, (previewError() as? PixivException)?.code)
+            assertEquals(1, calls.get())
+            limited.set(false)
+            assertEquals(429, (previewError() as? PixivException)?.code)
+            assertEquals(1, calls.get())
+            now += 60_001L
+            assertEquals(4, api.tagSuggestionPreview("Sky")?.totalWorks)
+            assertEquals(4, calls.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `cover lookup requests only Pixpedia on hit and leaves full tag counts available`() = runBlocking {
+        val calls = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val cover = "https://example.test/sky.jpg"
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/ajax/search/") { ex ->
+                calls.add(ex.requestURI.toString())
+                val body = when {
+                    "/tags/" in ex.requestURI.path -> """{"body":{"pixpedia":{"image":"$cover"}}}"""
+                    "/artworks/" in ex.requestURI.path -> """{"body":{"illustManga":{"total":5}}}"""
+                    else -> """{"body":{"novel":{"total":2}}}"""
+                }.toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val api = PixivApi(baseUrl = "http://127.0.0.1:${server.address.port}", cookieProvider = { null })
+            assertEquals(cover, api.officialTagCover("Blue Sky"))
+            assertEquals(listOf("/ajax/search/tags/Blue%20Sky?lang=zh"), calls.toList())
+            val metadata = api.tagMetadata("Blue Sky", SearchRatingFilter.SAFE)
+            assertEquals(cover, metadata?.officialCoverUrl)
+            assertEquals(7, metadata?.totalWorks)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `missing Pixpedia cover keeps guest and signed in popular fallback without novel requests`() = runBlocking {
+        val calls = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/ajax/search/") { ex ->
+                calls.add(ex.requestURI.toString())
+                val body = when (ex.requestURI.path) {
+                    "/ajax/search/artworks/Sky" -> """{"body":{"popular":{"permanent":[{"url":"p"}],"recent":[{"url":"r"}]}}}"""
+                    "/ajax/search/artworks/Sea" -> """{"body":{"popular":{"recent":[{"url":"r"}]}}}"""
+                    "/ajax/search/artworks/Lake" -> """{"body":{"illustManga":{"data":[{"id":"1","url":"unfiltered"}]}}}"""
+                    else -> """{"body":{"pixpedia":{"image":"null"}}}"""
+                }.toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val guest = PixivApi(baseUrl = base, cookieProvider = { null })
+            val signedIn = PixivApi(baseUrl = base, cookieProvider = { "dummy=1" })
+            assertEquals("p", guest.officialTagCover("Sky"))
+            assertEquals("r", signedIn.officialTagCover("Sea"))
+            assertEquals(null, signedIn.officialTagCover("Lake"))
+            assertEquals(6, calls.size)
+            assertTrue(calls.none { "/novels/" in it })
+            assertTrue(calls.any { "/artworks/Sky?" in it && "&mode=all&" in it })
+            assertTrue(calls.any { "/artworks/Sea?" in it && "&mode=safe&" in it })
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `cancelling a stalled cover lookup releases the row and allows a fresh lookup`() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val calls = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/ajax/search/") { ex ->
+                calls.add(ex.requestURI.path)
+                if (started.complete(Unit)) {
+                    release.await(30, TimeUnit.SECONDS)
+                    ex.close()
+                } else {
+                    val body = """{"body":{"pixpedia":{"image":"new"}}}""".toByteArray()
+                    ex.sendResponseHeaders(200, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
+                }
+            }
+            start()
+        }
+        try {
+            val api = PixivApi(baseUrl = "http://127.0.0.1:${server.address.port}", cookieProvider = { null })
+            val first = async { api.officialTagCover("Sky") }
+            withTimeout(5_000) { started.await() }
+            withTimeout(5_000) { first.cancelAndJoin() }
+            release.countDown()
+            assertEquals("new", withTimeout(5_000) { api.officialTagCover("Sky") })
+            assertEquals(List(2) { "/ajax/search/tags/Sky" }, calls.toList())
+        } finally {
+            release.countDown()
+            server.stop(0)
+        }
+    }
 
     @Test
     fun `tagCoverPreview caches web cover lookups cleanly`() =

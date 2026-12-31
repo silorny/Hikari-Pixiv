@@ -116,13 +116,16 @@ import moe.huiguang.pixiv.design.components.UserCard
 import moe.huiguang.pixiv.design.components.WorkRow
 import moe.huiguang.pixiv.design.components.listMaxDecodeSizePx
 import moe.huiguang.pixiv.design.components.resolveListThumbUrl
+import moe.huiguang.pixiv.design.components.resolveWorkRowThumbUrl
 import moe.huiguang.pixiv.design.components.softClickable
 import moe.huiguang.pixiv.design.components.touchAction
 import moe.huiguang.pixiv.design.components.touchSelection
 import moe.huiguang.pixiv.design.icons.LucideThin
 import moe.huiguang.pixiv.design.shape.CachedCouiShape
+import moe.huiguang.pixiv.ui.common.rememberTopBarMenuBounds
 
 private const val AUTOCOMPLETE_DEBOUNCE_MS = 300L
+private const val TAG_COUNT_GRACE_MS = 120L
 private const val DIRECT_PREVIEW_DEBOUNCE_MS = 650L
 private const val AUTOCOMPLETE_RATE_LIMIT_COOLDOWN_MS = 60_000L
 private const val MAX_KEYWORD_ENTITY_SUGGESTIONS = 3
@@ -147,6 +150,7 @@ internal data class DirectPreviewInfo(
     val blurCover: Boolean = false,
     val hiddenByFilter: Boolean = false,
     val resolvedCategory: SearchCategory? = null,
+    val fullCoverUrl: String = "",
 )
 
 private data class DirectProbeRaw(
@@ -200,6 +204,7 @@ internal fun buildDirectWorkPreview(
         title = item.title.trim(),
         subtitle = subtitle,
         coverUrl = item.thumbUrl,
+        fullCoverUrl = if (item.category == SearchCategory.NOVEL) item.fullUrl else "",
         blurCover = contentFilter.shouldBlur(item.xRestrict, item.aiType),
         resolvedCategory = item.category,
     )
@@ -404,6 +409,7 @@ internal fun mergeSuggestions(
     resolvedMetadata: Map<String, TagMetadata> = emptyMap(),
     includeTagSuggestions: Boolean = true,
     maxTotal: Int = 14,
+    earlyCovers: Map<String, String> = emptyMap(),
 ): List<SearchSuggestion> {
     if (local.firstOrNull()?.kind == SearchSuggestionKind.DIRECT) {
         return local
@@ -431,7 +437,7 @@ internal fun mergeSuggestions(
             meta?.englishName?.trim().orEmpty().ifEmpty { remoteTranslations[lower].orEmpty() }
         }
         val officialOrFallback = meta?.officialCoverUrl?.trim().orEmpty()
-        val enrichedCover = officialOrFallback.ifEmpty { item.coverUrl }
+        val enrichedCover = officialOrFallback.ifEmpty { earlyCovers[lower] ?: item.coverUrl }
         val enrichedTotal = meta?.totalWorks ?: item.totalWorks
         return if (enrichedSecondary != item.secondaryText ||
             enrichedCover != item.coverUrl ||
@@ -471,7 +477,7 @@ internal fun mergeSuggestions(
             text = clean,
             secondaryText = trans,
             kind = SearchSuggestionKind.REMOTE,
-            coverUrl = meta?.officialCoverUrl?.trim().orEmpty(),
+            coverUrl = meta?.officialCoverUrl?.trim().orEmpty().ifEmpty { earlyCovers[lower].orEmpty() },
             totalWorks = meta?.totalWorks ?: 0,
         )
     }
@@ -528,7 +534,9 @@ internal fun rememberSearchAutocompleteController(
     settingsState: SettingsState,
     trendingTags: List<TrendingTagItem> = emptyList(),
     relatedWorks: List<SearchItem> = emptyList(),
-): SearchAutocompleteState {
+): SearchAutocompleteState = key(
+    api, settingsState.session?.userId, settingsState.session?.isOAuth, settingsState.session?.hasCookie,
+) {
     val includeTagSuggestions = mode.tagScope || committedTokens.isNotEmpty()
     val target = remember(draftInput, committedTokens) {
         if (committedTokens.isEmpty() && SearchIntentParser.parse(draftInput) !is SearchIntent.Text) {
@@ -575,6 +583,8 @@ internal fun rememberSearchAutocompleteController(
 
     var rateLimitedUntilMs by remember { mutableLongStateOf(0L) }
     val resolvedMetadata = remember { mutableStateMapOf<String, TagMetadata>() }
+    // Keep a usable cover if the counts are rate-limited, only for the current input.
+    val earlyCovers = remember(enabled, draftInput, committedTokens, mode) { mutableStateMapOf<String, String>() }
     val resolvingCoverState = remember { mutableStateMapOf<String, Boolean>() }
     val directPreviewCache = remember { LinkedHashMap<String, DirectProbeRaw>() }
     val directPreviewMap = remember { mutableStateMapOf<Pair<SearchIntent.Kind, String>, DirectPreviewInfo>() }
@@ -707,18 +717,19 @@ internal fun rememberSearchAutocompleteController(
         }
     }
 
-    // Remote tag autocomplete (and cover enrichment for top candidates).
-    LaunchedEffect(tokenKey) {
-        if (tokenKey.isEmpty()) {
-            remoteLoading = false
-            return@LaunchedEffect
-        }
-        val now = System.currentTimeMillis()
-        if (now < rateLimitedUntilMs) {
-            remoteLoading = false
-            return@LaunchedEffect
-        }
+    // One debounce for both typed tags and their covers, including local-only related tags.
+    var countDeadlineMs by remember(enabled, draftInput, committedTokens, mode) { mutableLongStateOf(0L) }
+    LaunchedEffect(enabled, draftInput, committedTokens, mode) {
+        remoteLoading = false
+        if (!enabled || !includeTagSuggestions || (tokenKey.isEmpty() && !showingRelatedTags)) return@LaunchedEffect
         delay(AUTOCOMPLETE_DEBOUNCE_MS)
+        if (System.currentTimeMillis() < rateLimitedUntilMs) return@LaunchedEffect
+        // A single grace period overlaps the text lookup and all queued candidates.
+        val deadline = android.os.SystemClock.elapsedRealtime() + TAG_COUNT_GRACE_MS
+        if (tokenKey.isEmpty()) {
+            countDeadlineMs = deadline
+            return@LaunchedEffect
+        }
         remoteLoading = true
         try {
             val fetched = api.searchTagAutocomplete(word = tokenKey, limit = 10)
@@ -733,6 +744,8 @@ internal fun rememberSearchAutocompleteController(
             // Keep local suggestions visible without disrupting active typing.
         } finally {
             remoteLoading = false
+            // Wait for the merged list so transient history matches don't start three requests each.
+            countDeadlineMs = deadline
         }
     }
 
@@ -804,80 +817,16 @@ internal fun rememberSearchAutocompleteController(
         emptyList()
     }
 
-    // Enrich top visible tag suggestions with official cover (or first work fallback) and total works count.
-    val coverRequestTags = remember(local, matchingRemote, includeTagSuggestions) {
-        if (!includeTagSuggestions) return@remember emptyList()
-        val candidateNames = ArrayList<String>()
-        val seen = HashSet<String>()
-        local.forEach { s ->
-            if (s.kind != SearchSuggestionKind.DIRECT &&
-                s.kind != SearchSuggestionKind.HISTORY &&
-                !resolvedMetadata.containsKey(s.text.lowercase()) &&
-                seen.add(s.text.lowercase())
-            ) {
-                candidateNames += s.text
-            }
-        }
-        matchingRemote.forEach { t ->
-            val key = t.tag.lowercase()
-            if (!resolvedMetadata.containsKey(key) && seen.add(key)) {
-                candidateNames += t.tag
-            }
-        }
-        local.forEach { s ->
-            if (s.kind == SearchSuggestionKind.HISTORY &&
-                !resolvedMetadata.containsKey(s.text.lowercase()) &&
-                seen.add(s.text.lowercase())
-            ) {
-                candidateNames += s.text
-            }
-        }
-        candidateNames.take(MAX_REMOTE_TAG_COVERS)
-    }
-
-    LaunchedEffect(enabled, coverRequestTags) {
-        if (!enabled || coverRequestTags.isEmpty()) return@LaunchedEffect
-        if (System.currentTimeMillis() < rateLimitedUntilMs) return@LaunchedEffect
-        val gate = Semaphore(2)
-        coverRequestTags.forEach { resolvingCoverState[it.lowercase()] = true }
-        try {
-            coroutineScope {
-                coverRequestTags.map { tag ->
-                    async {
-                        val keyLower = tag.lowercase()
-                        gate.withPermit {
-                            try {
-                                if (System.currentTimeMillis() >= rateLimitedUntilMs) {
-                                    val meta = api.tagSuggestionPreview(tag) ?: TagMetadata(tag = tag)
-                                    resolvedMetadata[keyLower] = meta
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: PixivException) {
-                                if (e.code == 429) {
-                                    rateLimitedUntilMs = System.currentTimeMillis() + AUTOCOMPLETE_RATE_LIMIT_COOLDOWN_MS
-                                }
-                            } catch (_: Exception) {
-                                // Leave placeholder cover silently.
-                            } finally {
-                                resolvingCoverState.remove(keyLower)
-                            }
-                        }
-                    }
-                }.forEach { it.await() }
-            }
-        } finally {
-            coverRequestTags.forEach { resolvingCoverState.remove(it.lowercase()) }
-        }
-    }
-
     val directPreviewsSnapshot = directPreviewMap.toMap()
+    val metadataSnapshot = resolvedMetadata.toMap()
+    val earlySnapshot = earlyCovers.toMap()
     val merged = remember(
         local,
         matchingRemote,
         committedTokens,
         settingsState.contentFilter,
-        resolvedMetadata.size,
+        metadataSnapshot,
+        earlySnapshot,
         includeTagSuggestions,
         directPreviewsSnapshot,
     ) {
@@ -886,10 +835,50 @@ internal fun rememberSearchAutocompleteController(
             remote = matchingRemote,
             committedTokens = committedTokens,
             contentFilter = settingsState.contentFilter,
-            resolvedMetadata = resolvedMetadata.toMap(),
+            resolvedMetadata = metadataSnapshot,
+            earlyCovers = earlySnapshot,
             includeTagSuggestions = includeTagSuggestions,
         )
         applyDirectPreviews(base, directPreviewsSnapshot)
+    }
+
+    // Key requests by displayed tag so a change in one candidate doesn't restart its neighbours.
+    val coverGate = remember { Semaphore(2) }
+    if (countDeadlineMs != 0L) {
+        for (suggestion in merged.take(MAX_REMOTE_TAG_COVERS)) {
+            if (suggestion.kind == SearchSuggestionKind.DIRECT) continue
+            val tag = suggestion.text
+            val lower = tag.lowercase()
+            key(lower) {
+                LaunchedEffect(Unit) {
+                    if (lower in resolvedMetadata || System.currentTimeMillis() < rateLimitedUntilMs) return@LaunchedEffect
+                    resolvingCoverState[lower] = true
+                    try {
+                        coverGate.withPermit {
+                            if (System.currentTimeMillis() >= rateLimitedUntilMs) {
+                                val remaining = (countDeadlineMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                                val metadata = api.tagSuggestionPreview(tag, countDelayMillis = remaining) { earlyCovers[lower] = it }
+                                if (metadata != null) {
+                                    resolvedMetadata[lower] = metadata
+                                    earlyCovers.remove(lower)
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        earlyCovers.remove(lower)
+                        throw e
+                    } catch (e: PixivException) {
+                        if (e.code == 429) {
+                            rateLimitedUntilMs = System.currentTimeMillis() + AUTOCOMPLETE_RATE_LIMIT_COOLDOWN_MS
+                        }
+                    } catch (_: Exception) {
+                        // Keep any cover already delivered for this input.
+                    } finally {
+                        resolvingCoverState.remove(lower)
+                    }
+                }
+            }
+        }
     }
 
     val (activeAuthors, activeAuthorsRequireLogin) = if (
@@ -909,7 +898,7 @@ internal fun rememberSearchAutocompleteController(
 
     val resolvingTagsSnapshot = resolvingCoverState.keys.toSet()
 
-    return remember(
+    remember(
         merged,
         showingRelatedTags,
         remoteLoading,
@@ -1048,7 +1037,9 @@ internal fun SearchAutocompleteColumnContent(
                         val padBottom = if (multiWorks && index == works.lastIndex) 2.dp else 0.dp
                         Box(Modifier.padding(top = padTop, bottom = padBottom)) {
                             WorkRow(
+                                isNovel = item.category == SearchCategory.NOVEL,
                                 thumbUrl = item.thumbUrl,
+                                fullUrl = item.fullUrl,
                                 title = item.title,
                                 author = item.userName,
                                 meta = metaParts,
@@ -1269,17 +1260,17 @@ private fun DirectSuggestionCover(
     colors: CouiPageColors,
 ) {
     val isAuthor = intent.kind == SearchIntent.Kind.AUTHOR || preview?.isAvatar == true
+    val isNovel = intent.kind == SearchIntent.Kind.NOVEL || preview?.resolvedCategory == SearchCategory.NOVEL
     val shape = if (isAuthor) CircleShape else SuggestionCoverShape
-    val rawCover = preview?.coverUrl.orEmpty()
-    val showImage = preview?.status == DirectPreviewStatus.FOUND &&
-        !preview.hiddenByFilter &&
-        rawCover.isNotBlank()
-    val resolvedUrl = remember(rawCover, listQuality, showImage) {
-        if (showImage) resolveListThumbUrl(rawCover, listQuality) else ""
+    val resolvedUrl = remember(preview, listQuality, isNovel) {
+        if (preview?.status == DirectPreviewStatus.FOUND && !preview.hiddenByFilter) {
+            resolveWorkRowThumbUrl(preview.coverUrl, preview.fullCoverUrl, listQuality, isNovel)
+        } else ""
     }
+    val showImage = preview != null && resolvedUrl.isNotBlank()
     Box(
         modifier = Modifier
-            .size(60.dp)
+            .size(width = 60.dp, height = if (isNovel) 90.dp else 60.dp)
             .clip(shape)
             .background(
                 if (showImage) colors.background else colors.accent.copy(alpha = if (dark) 0.18f else 0.10f),
@@ -1290,7 +1281,7 @@ private fun DirectSuggestionCover(
             showImage -> RetryableImage(
                 url = resolvedUrl,
                 contentDescription = preview.title.ifBlank { intent.id },
-                contentScale = ContentScale.Crop,
+                contentScale = if (isNovel) ContentScale.Fit else ContentScale.Crop,
                 placeholderColor = colors.background.copy(alpha = 0.5f),
                 allowRgb565 = listQuality != ImageQuality.ORIGINAL,
                 maxDecodeSizePx = listMaxDecodeSizePx(listQuality),
@@ -1472,7 +1463,8 @@ private fun MultiTagTokenStrip(
             ) {
                 Text(text = stringResource(R.string.search_multitag_add), kind = CouiTextKind.ItemValue, color = colors.accent, maxLines = 1)
             }
-            Box {
+            val menuBounds = rememberTopBarMenuBounds(offsetY = 4.dp)
+            Box(menuBounds.anchorModifier) {
                 var expanded by remember { mutableStateOf(false) }
                 val scopes = remember { listOf(SearchMode.TAG, SearchMode.EXACT, SearchMode.TITLE, SearchMode.ALL) }
                 SearchPanelButton(Modifier.height(32.dp), backdrop, dark, onClick = { expanded = true }) {
@@ -1484,6 +1476,7 @@ private fun MultiTagTokenStrip(
                     expanded = expanded,
                     onDismissRequest = { expanded = false },
                     showSelectionCheckmark = true,
+                    modifier = menuBounds.menuModifier(minWidth = 160.dp),
                     offset = DpOffset(0.dp, 4.dp),
                     items = scopes.mapIndexed { index, mode ->
                         CouiMenuItem(index, stringResource(mode.scopeLabel()), selected = scope == mode)

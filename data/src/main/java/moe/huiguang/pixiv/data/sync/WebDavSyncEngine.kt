@@ -174,6 +174,9 @@ class WebDavSyncEngine(
                         )
                     }
                     favorites.replaceFollowedSeries(stringList(json.optJSONArray("followedSeries")).toSet())
+                    if (json.has("followedMangaSeries")) {
+                        favorites.replaceFollowedMangaSeries(stringList(json.optJSONArray("followedMangaSeries")).toSet())
+                    }
                     syncedModules.add("history")
                 }
                 decodedRemote[FILE_DOWNLOAD_MANIFEST]?.let { json ->
@@ -223,6 +226,9 @@ class WebDavSyncEngine(
                         )
                     }
                     favorites.mergeFollowedSeries(stringList(json.optJSONArray("followedSeries")).toSet())
+                    if (json.has("followedMangaSeries")) {
+                        favorites.mergeFollowedMangaSeries(stringList(json.optJSONArray("followedMangaSeries")).toSet())
+                    }
                 }
                 decodedRemote[FILE_DOWNLOAD_MANIFEST]?.let { json ->
                     settings.applySyncDownloadManifestJson(json, merge = true)
@@ -277,6 +283,7 @@ class WebDavSyncEngine(
             .put("fanboxHistory", encodeHistoryList(fanboxHistory))
             .put("fanboxSearchHistory", JSONArray(fanboxSearchHistory))
             .put("followedSeries", JSONArray(favorites.followedSeries.value.toList()))
+            .put("followedMangaSeries", JSONArray(favorites.followedMangaSeries.value.toList()))
             .toString()
         val historyOut = encodeModule(historyPayload, config.passphrase, FILE_HISTORY, encryptRegular)
         client.putFile(creds, "$dir/$FILE_HISTORY", historyOut)

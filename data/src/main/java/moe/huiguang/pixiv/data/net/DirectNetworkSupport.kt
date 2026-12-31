@@ -54,7 +54,12 @@ data class DirectProbeResult(
 
 class DirectNetworkSupport(
     private val configProvider: () -> DirectNetworkConfig,
+    private val isVpnActiveProvider: () -> Boolean,
 ) {
+    constructor(configProvider: () -> DirectNetworkConfig) : this(
+        configProvider = configProvider,
+        isVpnActiveProvider = { false },
+    )
     private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
     private val echCache = ConcurrentHashMap<String, EchCacheEntry>()
 
@@ -82,6 +87,14 @@ class DirectNetworkSupport(
 
     fun currentConfig(): DirectNetworkConfig = configProvider()
 
+    fun isVpnActive(): Boolean = runCatching { isVpnActiveProvider() }.getOrDefault(false)
+
+    fun isYieldedToVpn(config: DirectNetworkConfig = configProvider()): Boolean =
+        config.enabled && config.autoYieldOnVpn && isVpnActive()
+
+    fun isEffectivelyEnabled(config: DirectNetworkConfig = configProvider()): Boolean =
+        config.enabled && !isYieldedToVpn(config)
+
     val trustManager: X509TrustManager by lazy {
         val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         tmf.init(null as KeyStore?)
@@ -98,16 +111,24 @@ class DirectNetworkSupport(
     val dns: Dns = DirectBypassDns()
 
     val sslSocketFactory: SSLSocketFactory by lazy {
-        DirectBypassSocketFactory(baseSslSocketFactory, configProvider, ::getOrFetchEchConfigList)
+        DirectBypassSocketFactory(
+            delegate = baseSslSocketFactory,
+            configProvider = configProvider,
+            effectiveEnabledProvider = ::isEffectivelyEnabled,
+            echConfigProvider = ::getOrFetchEchConfigList,
+        )
     }
 
-    val hostnameVerifier: HostnameVerifier = DirectHostnameVerifier(configProvider)
+    val hostnameVerifier: HostnameVerifier = DirectHostnameVerifier(
+        configProvider = configProvider,
+        effectiveEnabledProvider = ::isEffectivelyEnabled,
+    )
 
     val imageMirrorInterceptor: Interceptor = Interceptor { chain ->
         val request = chain.request()
         val config = configProvider()
         val mirror = config.normalizedImageMirrorHost
-        if (config.enabled &&
+        if (isEffectivelyEnabled(config) &&
             mirror != null &&
             request.isHttps &&
             isImageMirrorSourceHost(request.url.host)
@@ -128,7 +149,7 @@ class DirectNetworkSupport(
 
     fun isAllowedImageMirrorHost(host: String): Boolean {
         val config = configProvider()
-        if (!config.enabled) return false
+        if (!isEffectivelyEnabled(config)) return false
         val mirror = config.normalizedImageMirrorHost ?: return false
         return normalizeHost(host) == mirror
     }
@@ -153,7 +174,7 @@ class DirectNetworkSupport(
         withContext(Dispatchers.IO) {
             clearDnsCache()
             val config = configProvider()
-            val activeMirror = if (config.enabled) config.normalizedImageMirrorHost else null
+            val activeMirror = if (isEffectivelyEnabled(config)) config.normalizedImageMirrorHost else null
             val probeClient = client.newBuilder()
                 .followRedirects(false)
                 .followSslRedirects(false)
@@ -224,11 +245,13 @@ class DirectNetworkSupport(
             .build()
         else -> {
             val targetHost = activeMirror ?: host
-            Request.Builder()
+            val builder = Request.Builder()
                 .url("https://$targetHost/")
-                .header("Referer", PixivApi.REFERER)
                 .head()
-                .build()
+            if (activeMirror == null) {
+                builder.header("Referer", PixivApi.REFERER)
+            }
+            builder.build()
         }
     }
 
@@ -241,7 +264,7 @@ class DirectNetworkSupport(
     private inner class DirectBypassDns : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val config = configProvider()
-            if (!config.enabled) {
+            if (!isEffectivelyEnabled(config)) {
                 return Dns.SYSTEM.lookup(hostname)
             }
             val normalizedHost = normalizeHost(hostname)
@@ -343,7 +366,7 @@ class DirectNetworkSupport(
         return try {
             dohClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
-                val body = response.body.string()
+                val body = readLimitedBody(response, MAX_DOH_RESPONSE_BYTES) ?: return null
                 parseDohJsonAddresses(body)
             }
         } catch (_: Exception) {
@@ -369,7 +392,8 @@ class DirectNetworkSupport(
             val parsed = try {
                 dohClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@use null
-                    parseDohEchConfigBase64(response.body.string())
+                    val body = readLimitedBody(response, MAX_DOH_RESPONSE_BYTES) ?: return@use null
+                    parseDohEchConfigBase64(body)
                 }
             } catch (_: Exception) {
                 null
@@ -405,6 +429,7 @@ class DirectNetworkSupport(
 
     companion object {
         private const val DOH_TIMEOUT_SECONDS = 3L
+        private const val MAX_DOH_RESPONSE_BYTES = 256L * 1024L
         private const val PROBE_TIMEOUT_SECONDS = 8L
         private const val MIN_CACHE_TTL_SECONDS = 60L
         private const val MAX_CACHE_TTL_SECONDS = 1_800L
@@ -511,6 +536,8 @@ class DirectNetworkSupport(
         private val MIRROR_STRIPPED_HEADERS = listOf(
             "Cookie",
             "Authorization",
+            "Referer",
+            "Accept-Language",
             "X-Csrf-Token",
             "Origin",
             "X-Requested-With",
@@ -518,6 +545,15 @@ class DirectNetworkSupport(
             "App-OS-Version",
             "App-Version",
         )
+
+        private fun readLimitedBody(response: okhttp3.Response, maxBytes: Long): String? {
+            val declared = response.body.contentLength()
+            if (declared > maxBytes) return null
+            val source = response.body.source()
+            source.request(maxBytes + 1L)
+            if (source.buffer.size > maxBytes) return null
+            return source.buffer.readUtf8()
+        }
 
         fun isDirectTargetHost(host: String): Boolean =
             normalizeHost(host) in DIRECT_TARGET_HOSTS
@@ -673,6 +709,7 @@ class DirectNetworkSupport(
 
 private class DirectHostnameVerifier(
     private val configProvider: () -> DirectNetworkConfig,
+    private val effectiveEnabledProvider: (DirectNetworkConfig) -> Boolean,
 ) : HostnameVerifier {
     private val defaultVerifier: HostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
 
@@ -680,7 +717,7 @@ private class DirectHostnameVerifier(
         if (hostname.isNullOrBlank() || session == null) return false
         if (defaultVerifier.verify(hostname, session)) return true
         val config = configProvider()
-        if (!(config.enabled && config.sniBypassEnabled && DirectNetworkSupport.isEmptySniTargetHost(hostname))) {
+        if (!(effectiveEnabledProvider(config) && config.sniBypassEnabled && DirectNetworkSupport.isEmptySniTargetHost(hostname))) {
             return false
         }
         val leaf = runCatching {
@@ -704,6 +741,7 @@ private class DirectHostnameVerifier(
 private class DirectBypassSocketFactory(
     private val delegate: SSLSocketFactory,
     private val configProvider: () -> DirectNetworkConfig,
+    private val effectiveEnabledProvider: (DirectNetworkConfig) -> Boolean,
     private val echConfigProvider: (DirectNetworkConfig) -> ByteArray?,
 ) : SSLSocketFactory() {
 
@@ -715,7 +753,7 @@ private class DirectBypassSocketFactory(
 
     override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket {
         val config = configProvider()
-        if (config.enabled && config.sniBypassEnabled) {
+        if (effectiveEnabledProvider(config) && config.sniBypassEnabled) {
             if (DirectNetworkSupport.isEchTargetHost(host)) {
                 val rawSsl = delegate.createSocket(s, host, port, autoClose)
                 if (rawSsl is SSLSocket) {

@@ -13,6 +13,7 @@ import moe.huiguang.pixiv.data.media.ImageDownloader
 import moe.huiguang.pixiv.data.net.PixivApi
 import moe.huiguang.pixiv.data.net.TranslationService
 import moe.huiguang.pixiv.data.repo.EngagementRepository
+import moe.huiguang.pixiv.data.store.FavoriteStore
 import moe.huiguang.pixiv.data.store.MangaProgressStore
 import moe.huiguang.pixiv.data.store.SettingsStore
 import moe.huiguang.pixiv.design.icons.LucideThin
@@ -46,6 +47,7 @@ fun IllustDetailScreen(
     onOpenFanboxCreator: (String) -> Unit = {},
     onOpenFanboxPost: (String) -> Unit = {},
     translation: TranslationService? = null,
+    favorites: FavoriteStore? = null,
 ) {
     val controller = rememberArtworkDetailController(
         workId = workId,
@@ -73,6 +75,7 @@ fun IllustDetailScreen(
             onOpenFanboxCreator = onOpenFanboxCreator,
             onOpenFanboxPost = onOpenFanboxPost,
             translation = translation,
+            favorites = favorites,
         )
         return
     }
@@ -94,5 +97,6 @@ fun IllustDetailScreen(
         primaryViewIcon = { _, _ -> LucideThin.Maximize2 },
         primaryViewDescription = { _, _ -> stringResource(R.string.detail_action_view_image) },
         translation = translation,
+        favorites = favorites,
     )
 }

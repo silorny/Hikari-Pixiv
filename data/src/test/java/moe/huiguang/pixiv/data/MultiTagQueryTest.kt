@@ -12,6 +12,37 @@ import org.junit.Test
 class MultiTagQueryTest {
 
     @Test
+    fun `splitting a work tag produces ordered alternatives without changing literal search`() {
+        val literal = "海/夜(背景)"
+        assertFalse(MultiTagQuery.isCompoundTagQuery(literal))
+        assertEquals(listOf(SearchTagToken(literal)), MultiTagQuery.parseTokens(literal))
+        val query = requireNotNull(MultiTagQuery.fromSlashSeparatedTag(literal))
+        assertTrue(MultiTagQuery.isCompoundTagQuery(query))
+        assertEquals(
+            listOf(SearchTagToken("海", anyOf = true), SearchTagToken("夜(背景)", anyOf = true)),
+            MultiTagQuery.parseTokens(query),
+        )
+        assertEquals("海 OR 夜(背景)", MultiTagQuery.toPixivQuery(query))
+        assertEquals("风景 (海 OR 夜(背景))", MultiTagQuery.toPixivQuery("风景 $query"))
+        assertTrue(MultiTagQuery.matchesExactTags(listOf("海"), query))
+        assertTrue(MultiTagQuery.matchesExactTags(listOf("夜(背景)"), query))
+        assertTrue(MultiTagQuery.matchesExactTags(listOf("海", "夜(背景)"), query))
+        assertFalse(MultiTagQuery.matchesExactTags(listOf("山"), query))
+    }
+
+    @Test
+    fun `slash action ignores empty and repeated parts and keeps spaces inside a tag together`() {
+        assertEquals(
+            "~#Blue_sky ~#星 ~#海",
+            MultiTagQuery.fromSlashSeparatedTag(" / #Blue sky　// 星 /blue_SKY/海/星/ "),
+        )
+        assertNull(MultiTagQuery.fromSlashSeparatedTag("Blue sky"))
+        assertNull(MultiTagQuery.fromSlashSeparatedTag(" /  // "))
+        assertNull(MultiTagQuery.fromSlashSeparatedTag(" /海/ "))
+        assertNull(MultiTagQuery.fromSlashSeparatedTag("Sky/#sky"))
+    }
+
+    @Test
     fun `parentheses in tag names survive editing grouping and explicit milestone tags`() {
         assertFalse(MultiTagQuery.isCompoundTagQuery("角色(作品)"))
         val raw = "角色(作品) -夜(背景) ~#朝(时段) ~#夕(时段)"

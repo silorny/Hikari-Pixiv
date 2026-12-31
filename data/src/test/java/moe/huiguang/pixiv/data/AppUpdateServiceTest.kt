@@ -658,6 +658,144 @@ class AppUpdateServiceTest {
         assertEquals(parsed["en"], release.releaseNotesFor("ar-SA"))
     }
 
+    @Test
+    fun `v0_4_3 four-language release notes parse cleanly with ar falling back to en`() {
+        val body = """
+            <details open>
+            <summary>简体中文</summary>
+
+            ### ✨ 新增功能与体验升级
+            - 桌面小组件：新增「绘光画框」与「快捷发现栏」桌面小组件及专属设置页，支持高清人像防裁切、宽版分栏虚化、自动更新与默认关闭的 R-18 开关。
+            - 设置页焕新与大屏适配：全新分组卡片与彩色图标样式，顶部新增设置搜索栏；平板与横屏支持双栏分屏（保留旧版单栏开关）并居中显示弹窗。
+            - 系列追更与详情升级：「系列追更」迁至「我的」并支持新话提醒；系列详情页与作品详情系列卡片全面改版，新增完整封面头图、阅读进度条与快捷追更；翻译范围新增「系列内容」并优先使用 Pixiv 官方系列翻译。
+            - 浏览历史管理：新增 5 档保留上限调节（含无痕与不限制），调小上限时温和折叠超出记录而非直接删除，支持随时手动清理。
+            - 免代理直连与本地网络：免代理直连支持检测到 VPN 时自动让位；自定义大模型与 WebDAV 适配 Android 17 本地网络权限，且自定义大模型支持无 API 密钥的本地服务。
+            - FANBOX 联动：作品详情页自动识别简介中的 FANBOX 链接并展示关联卡片，新增应用内「赞助套餐」详情页。
+            - 看图与搜索体验：插画全屏查看默认画质改为原图；含「/」分隔的复合标签新增「以多标签搜索」入口；优化长简介展开与收起过渡动效。
+            - 隐私、安全与合规：强化小组件隐私同意校验与缓存清理、图床镜像剥离来源与语言信息、网页登录双向绑定改为默认关闭，补充 Mozilla Public Suffix List 许可声明并更新五语隐私说明。
+
+            ### ⚡ 流畅度与性能优化
+            - 综合优化首页启动速度、瀑布流与大图预加载、漫画拖动与小说翻页响应，以及标签页和搜索建议的加载效率。
+
+            ### 🐛 问题修复
+            - FANBOX：修复进入投稿评论区时导致页面崩溃的问题，以及深色模式下创作者主页资料卡片透出头图背景的问题。
+            - 首页推荐：修复推荐来源设为 App 端并开启 R-18 混排时 R-18 作品沉底的问题，以及各分栏下拉刷新互相干扰的问题。
+            - 作品详情与评论：修复作品详情页简介卡片收起按钮无法点击的问题，以及评论区表情与贴纸未被本地缓存的问题。
+            - 小说与横屏体验：修复横屏状态下点击小说阅读器工具栏无响应、弹出菜单上半部分被状态栏裁剪，以及小说类列表封面被上下裁剪的问题。
+            - 浏览历史：修复浏览期间历史列表位置不稳定的问题，以及从评论区点进作者主页后仍被记入浏览历史的问题。
+            - 翻译服务：初步修复自定义大模型翻译服务无法接入 HTTP 协议接口的问题，同时修复翻译作品简介丢失超链接、翻译评论破坏表情代码的问题。
+            - 图片与网络：修复免代理直连页图床镜像菜单出现多余空白选中项的问题，以及图片加载失败后点击重试未重新刷新的问题。
+
+            </details>
+
+            <details>
+            <summary>繁體中文（香港）</summary>
+
+            ### ✨ 新增功能與體驗升級
+            - 主畫面小工具：新增「繪光畫框」與「快捷探索列」主畫面小工具及專屬設定頁，支援高畫質人像防裁切、寬版分欄模糊、自動更新與預設關閉的 R-18 開關。
+            - 設定頁煥新與大螢幕適配：全新分組卡片與彩色圖示樣式，頂部新增設定搜尋列；平板與橫向支援雙欄分屏（保留舊版單欄開關）並置中顯示彈窗。
+            - 系列追更與詳情升級：「系列追更」遷至「我的」並支援新話提醒；系列詳情頁與作品詳情系列卡片全面改版，新增完整封面頭圖、閱讀進度條與快捷追更；翻譯範圍新增「系列內容」並優先使用 Pixiv 官方系列翻譯。
+            - 瀏覽歷史管理：新增 5 檔保留上限調節（含無痕與不限制），調小上限時溫和摺疊超出紀錄而非直接刪除，支援隨時手動清理。
+            - 免代理直連與本地網路：免代理直連支援偵測到 VPN 時自動讓位；自訂大模型與 WebDAV 適配 Android 17 本地網路權限，且自訂大模型支援無 API 金鑰的本機服務。
+            - FANBOX 聯動：作品詳情頁自動識別簡介中的 FANBOX 連結並顯示關聯卡片，新增應用程式內「贊助方案」詳情頁。
+            - 看圖與搜尋體驗：插畫全螢幕檢視預設畫質改為原圖；含「/」分隔的複合標籤新增「以多標籤搜尋」入口；優化長簡介展開與收起過渡動效。
+            - 私隱、安全與合規：強化小工具私隱同意校驗與快取清理、圖床鏡像剝離來源與語言資訊、網頁登入雙向綁定改為預設關閉，補充 Mozilla Public Suffix List 許可聲明並更新五語私隱說明。
+
+            ### ⚡ 流暢度與效能優化
+            - 綜合優化首頁啟動速度、瀑布流與大圖預載、漫畫拖動與小說翻頁回應，以及標籤頁與搜尋建議的載入效率。
+
+            ### 🐛 問題修復
+            - FANBOX：修復進入投稿留言區時導致頁面閃退的問題，以及深色模式下創作者主頁資料卡片透出頭圖背景的問題。
+            - 首頁推薦：修復推薦來源設為 App 端並開啟 R-18 混排時 R-18 作品沉底的問題，以及各分欄下拉重新整理互相干擾的問題。
+            - 作品詳情與留言：修復作品詳情頁簡介卡片收起按鈕無法點按的問題，以及留言區表情與貼圖未被本機快取的問題。
+            - 小說與橫向體驗：修復橫向狀態下點按小說閱讀器工具列無回應、彈出選單上半部分被狀態列裁切，以及小說類清單封面被上下裁切的問題。
+            - 瀏覽歷史：修復瀏覽期間歷史清單位置不穩定的問題，以及從留言區點進作者主頁後仍被計入瀏覽歷史的問題。
+            - 翻譯服務：初步修復自訂大模型翻譯服務無法接入 HTTP 協定介面的問題，同時修復翻譯作品簡介遺失超連結、翻譯留言破壞表情代碼的問題。
+            - 圖片與網路：修復免代理直連頁圖床鏡像選單出現多餘空白選取項目的問題，以及圖片載入失敗後點按重試未重新載入的問題。
+
+            </details>
+
+            <details>
+            <summary>English</summary>
+
+            ### ✨ New Features & Upgrades
+            - Home screen widgets: added "Artwork Showcase" and "Quick Discovery" widgets with a dedicated settings page, supporting HD portrait-safe framing, wide blurred split layouts, scheduled refreshes, and an R-18 toggle (off by default).
+            - Redesigned settings & large-screen layout: refreshed grouped cards and colorful icons with a top settings search bar, plus a tablet/landscape two-pane layout (with a classic single-pane toggle) and centered dialogs.
+            - Series tracking & detail overhaul: moved "Series tracking" to the "Me" tab with new-episode alerts; redesigned series pages and work-detail series cards with full-cover banners, progress bars, and quick tracking; added "Series" translation scope prioritizing Pixiv official series translations.
+            - Browse history management: added a 5-step retention slider (Incognito to Unlimited) that gently folds excess entries instead of deleting them immediately, with manual cleanup anytime.
+            - Direct Access & local network: Direct Access now yields automatically when a VPN is active; added Android 17 Local network permission support for custom LLMs and WebDAV, plus keyless local custom LLM endpoints.
+            - FANBOX integration: automatically detects FANBOX links in work descriptions as linked cards and adds an in-app "Support plan" detail page.
+            - Viewing & search: changed default full-screen illustration quality to Original, added "Search as tags" for slash-separated ("/") tags, and smoothed long description expand/collapse transitions.
+            - Privacy, security & compliance: enforced widget consent checks and cache cleanup, stripped referrer and language info on image mirrors, defaulted bidirectional web binding to off, added the Mozilla Public Suffix List notice, and updated five-language privacy disclosures.
+
+            ### ⚡ Performance & Smoothness
+            - Improved Home startup speed, feed and viewer preloading, manga scrubbing and novel page-turn responsiveness, and tag/search suggestion loading.
+
+            ### 🐛 Bug Fixes
+            - FANBOX: fixed a crash when opening post comment sections, and fixed creator profile cards letting the header background show through in dark mode.
+            - Home recommendations: fixed R-18 works sinking to the bottom when using the App source with mixed R-18 enabled, and fixed pull-to-refresh in one section affecting other sections.
+            - Work details & comments: fixed the collapse button on the work description card not responding to taps, and fixed comment emojis and stickers not being cached locally.
+            - Novels & landscape layout: fixed the novel reader toolbar not responding in landscape, popup menus being clipped at the top by the status bar in landscape, and vertical cropping of novel covers in list views.
+            - Browse history: fixed unstable scroll positions in browsing history, and fixed author visits opened from comments still being recorded in history.
+            - Translation: provided an initial fix for custom LLM translation services failing to connect over HTTP, and fixed lost hyperlinks in translated descriptions and broken emoji codes in translated comments.
+            - Images & network: fixed a stray blank selectable item in the Direct Access image mirror menu, and fixed manual retry on failed images not refreshing properly.
+
+            </details>
+
+            <details>
+            <summary>日本語</summary>
+
+            ### ✨ 新機能・アップグレード
+            - ホームウィジェット：「アートフレーム」と「クイック発見バー」および専用設定画面を追加しました。高精細な人物防トリミング構図、ワイド分割ぼかしレイアウト、自動更新、既定オフの R-18 許可スイッチに対応しています。
+            - 設定画面の刷新と大画面対応：グループカードとカラーアイコン、上部検索バーを採用し、タブレット・横画面での 2 ペイン分割（旧単一ペイン切替対応）とダイアログ中央表示に対応しました。
+            - シリーズ追っかけと詳細の刷新：「シリーズ追っかけ」を「マイページ」へ移設し新話通知に対応。シリーズ詳細と作品詳細のシリーズカードを刷新してカバー画像・進捗バー・簡易追っかけを追加し、翻訳対象に「シリーズ」を加えて Pixiv 公式シリーズ翻訳を優先表示します。
+            - 閲覧履歴の管理：5 段階の保存上限（シークレット〜無制限）を追加し、上限を下げた際は超過分を即削除せず折りたたみ、いつでも手動削除できるようにしました。
+            - 直接接続とローカルネットワーク：VPN 利用時の自動譲歩に対応し、カスタム LLM と WebDAV で Android 17 のローカルネットワーク権限に対応。API キー不要のローカルカスタム LLM も利用できます。
+            - FANBOX 連携：作品詳細の説明文内にある FANBOX リンクを関連カードとして自動表示し、アプリ内「支援プラン」詳細画面を追加しました。
+            - 閲覧・検索体験：全画面イラスト表示の初期画質をオリジナルに変更し、「/」区切りタグに「複数タグで検索」を追加、長い説明文の開閉アニメーションも滑らかにしました。
+            - プライバシー・セキュリティ・コンプライアンス：ウィジェットの同意確認とキャッシュ連動消去を強化し、画像ミラーの参照元・言語情報除去、Web ログイン双方向連携の既定オフ化、Mozilla Public Suffix List 表記追加と 5 言語のプライバシー説明更新を行いました。
+
+            ### ⚡ パフォーマンス・快適性の改善
+            - ホームの起動速度、一覧・ビューアーの先読み、漫画のシーク操作や小説のページめくり応答性、タグページと検索候補の読み込み効率を総合的に改善しました。
+
+            ### 🐛 不具合修正
+            - FANBOX：投稿のコメント欄を開いた際に画面がクラッシュする問題、およびダークモード時にクリエイタープロフィールカードへヘッダー画像が透過する問題を修正しました。
+            - ホームおすすめ：おすすめの取得元をアプリ版にして R-18 混在表示を有効にした際、R-18 作品が一覧の末尾に沈んでしまう問題、および各セクションの引き下げ更新が互いに干渉する問題を修正しました。
+            - 作品詳細・コメント：作品詳細の説明カードで折りたたみボタンがタップできない問題、およびコメントの絵文字・スタンプが端末内にキャッシュされない問題を修正しました。
+            - 小説・横画面操作：横画面時に小説リーダーのツールバーをタップしても反応しない問題、ポップアップメニューの上部がステータスバーで切れる問題、および小説一覧でカバー画像の上下が切り取られる問題を修正しました。
+            - 閲覧履歴：閲覧中に履歴一覧の表示位置が不安定になる問題、およびコメント欄から作者ページを開いた際も閲覧履歴に記録される問題を修正しました。
+            - 翻訳機能：カスタム LLM 翻訳で HTTP プロトコルに接続できない問題を暫定的に修正し、作品説明文の翻訳時にハイパーリンクが失われる問題およびコメント翻訳時に絵文字コードが崩れる問題も修正しました。
+            - 画像・ネットワーク：直接接続画面の画像ミラー選択メニューに不要な空白の選択項目が表示される問題、および読み込み失敗した画像を手動再試行しても再読み込みされない問題を修正しました。
+
+            </details>
+        """.trimIndent()
+        val parsed = AppUpdateService.parseLocalizedChangelogs(body)
+        assertEquals(setOf("zh-CN", "zh-HK", "en", "ja"), parsed.keys)
+        for ((lang, text) in parsed) {
+            assertFalse("$lang leaked <details>", text.contains("<details", ignoreCase = true))
+            assertFalse("$lang leaked <summary>", text.contains("<summary", ignoreCase = true))
+            assertTrue("$lang missing bullet points", text.contains("• "))
+        }
+        val escapedBody = body.replace("\n", "\\n").replace("\"", "\\\"")
+        val json = """
+            [
+              {
+                "tag_name": "v0.4.3",
+                "published_at": "2026-12-31T15:00:00Z",
+                "html_url": "https://github.com/silorny/Hikari-Pixiv/releases/tag/v0.4.3",
+                "body": "$escapedBody",
+                "assets": []
+              }
+            ]
+        """.trimIndent()
+        val release = AppUpdateService.parseReleases(json).single()
+        assertEquals(parsed["zh-CN"], release.releaseNotesFor("zh-CN"))
+        assertEquals(parsed["zh-HK"], release.releaseNotesFor("zh-HK"))
+        assertEquals(parsed["en"], release.releaseNotesFor("en"))
+        assertEquals(parsed["ja"], release.releaseNotesFor("ja-JP"))
+        assertEquals(parsed["en"], release.releaseNotesFor("ar-SA"))
+    }
+
     @Test(expected = java.io.IOException::class)
     fun `parseAtomReleases rejects doctype XXE payloads`() {
         val malicious = """<!DOCTYPE feed [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><feed xmlns="http://www.w3.org/2005/Atom"/>"""

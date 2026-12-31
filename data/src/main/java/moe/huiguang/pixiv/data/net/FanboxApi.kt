@@ -95,6 +95,7 @@ class FanboxApi(
     private val creatorCardMetaCache = ConcurrentHashMap<String, CachedCreatorCardMeta>()
     private val creatorRecentPostsCache = ConcurrentHashMap<String, CachedCreatorPosts>()
     private val creatorPageUrlsCache = ConcurrentHashMap<String, CachedPageUrls>()
+    private val creatorPlansCache = ConcurrentHashMap<String, List<FanboxPlan>>()
     private val creatorMetaSemaphore = Semaphore(permits = 2)
     private val pixivFanboxPostsSemaphore = Semaphore(permits = 2)
     @Volatile
@@ -282,6 +283,7 @@ class FanboxApi(
         creatorCardMetaCache.clear()
         creatorRecentPostsCache.clear()
         creatorPageUrlsCache.clear()
+        creatorPlansCache.clear()
         cachedCsrfToken = null
         cachedSelfUser = null
         fanboxCookieJar.clear()
@@ -343,7 +345,16 @@ class FanboxApi(
             val plan = parsePlan(obj, fallbackCreatorId = cleanId)
             if (plan.id.isNotEmpty()) out += plan
         }
+        creatorPlansCache[cleanId] = out
         out
+    }
+
+    suspend fun plan(creatorId: String, planId: String): FanboxPlan? = withContext(Dispatchers.IO) {
+        val cleanCreator = creatorId.trim()
+        val cleanPlanId = planId.trim()
+        if (!CREATOR_ID_REGEX.matches(cleanCreator) || cleanPlanId.isEmpty()) return@withContext null
+        creatorPlansCache[cleanCreator]?.firstOrNull { it.id == cleanPlanId }?.let { return@withContext it }
+        plans(cleanCreator).firstOrNull { it.id == cleanPlanId }
     }
 
     suspend fun creatorPosts(
@@ -485,7 +496,7 @@ class FanboxApi(
         if (resp.code == 403) {
             debugLogger?.invoke(
                 "post.info HTTP 403 postId=$cleanId hasCookie=${!sessionCookieProvider().isNullOrBlank()} " +
-                    "body=${resp.body.replace(Regex("\\s+"), " ").take(180)}",
+                    "body=${sanitizeUserFacingError(resp.body, "")}",
             )
             // If an authenticated session is blocked by a FANBOX/Cloudflare rule, probe public
             // `post.info` without FANBOXSESSID before falling back to WebView (never weakens auth:
@@ -550,7 +561,7 @@ class FanboxApi(
             resp = executeGet(endpointUrl("creator.listFollowing"))
         }
         if (resp.code != 200) {
-            debugLogger?.invoke("followingCreators HTTP ${resp.code} body=${resp.body.replace(Regex("\\s+"), " ").take(160)}")
+            debugLogger?.invoke("followingCreators HTTP ${resp.code} body=${sanitizeUserFacingError(resp.body, "")}")
             throw IOException("FANBOX relationship.listFollowing failed with HTTP ${resp.code}")
         }
         val root = parseJsonObject(resp.body)

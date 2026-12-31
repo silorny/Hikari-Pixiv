@@ -35,7 +35,7 @@ internal class TagCovers(private val api: PixivApi, private val filter: ContentF
     suspend fun load(tag: String): String? = permits.withPermit {
         urls[tag]?.let { return@withPermit it }
         try {
-            val official = api.tagMetadata(tag, SearchRatingFilter.SAFE)?.officialCoverUrl
+            val official = api.officialTagCover(tag)
             val url = official?.takeIf { it.isNotBlank() } ?: run {
                 val allowed = filter.withoutBlockedTag(tag)
                 api.searchArtworksPage(tag, SearchMode.TAG, limit = 12, rating = SearchRatingFilter.SAFE)
